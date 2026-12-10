@@ -1,6 +1,7 @@
 package com.hizvoice.filemanger.ui.browse
 
 import android.content.Intent
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -231,7 +232,7 @@ private fun openEntry(entry: FileEntry, onOpenTextFile: (File) -> Unit, onInfo: 
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun FileRow(
     entry: FileEntry,
