@@ -1,0 +1,118 @@
+package com.hizvoice.filemanger.data
+
+import android.os.Environment
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Own, clean-room file backend for Files.
+ * No copied GPL code: plain java.io.File + MediaStore-free listing for V1.
+ * TODO V1: add MediaStore for fast Recent / categories on large libraries,
+ * and a Rust/C++ core for fast search if needed.
+ */
+data class FileEntry(
+    val file: File,
+    val name: String = file.name,
+    val isDirectory: Boolean = file.isDirectory,
+    val sizeBytes: Long = if (file.isDirectory) 0L else file.length(),
+    val lastModified: Long = file.lastModified(),
+    val extension: String = file.extension.lowercase(Locale.ROOT)
+) {
+    val dateText: String
+        get() = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(lastModified))
+
+    val sizeText: String
+        get() = formatSize(sizeBytes)
+
+    companion object {
+        fun formatSize(bytes: Long): String {
+            if (bytes < 1024) return "$bytes B"
+            val units = arrayOf("KB", "MB", "GB", "TB")
+            var value = bytes.toDouble()
+            var unit = 0
+            while (value >= 1024 && unit < units.size - 1) {
+                value /= 1024
+                unit++
+            }
+            return "%.1f %s".format(value, units[unit])
+        }
+    }
+}
+
+enum class FileCategory(val label: String, val extensions: Set<String>) {
+    IMAGES("Images", setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "bmp")),
+    VIDEOS("Videos", setOf("mp4", "mkv", "webm", "mov", "avi", "3gp")),
+    AUDIO("Audio", setOf("mp3", "flac", "wav", "ogg", "m4a", "aac")),
+    DOCUMENTS("Documents", setOf("pdf", "txt", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "md")),
+    DOWNLOADS("Downloads", emptySet()),
+    APKS("APKs", setOf("apk", "xapk", "apks", "apkm")),
+    ARCHIVES("Archives", setOf("zip", "7z", "rar", "tar", "gz", "xz", "bz2"))
+}
+
+enum class SortOrder { NAME, SIZE, DATE_NEWEST, DATE_OLDEST }
+
+object FileRepository {
+
+    fun internalStorageRoot(): File =
+        Environment.getExternalStorageDirectory()
+
+    fun downloadsDir(): File =
+        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+
+    /** List one folder, sorted. Returns empty list (not a crash) if unreadable. */
+    fun listDir(dir: File, sort: SortOrder = SortOrder.NAME): List<FileEntry> {
+        val files = try {
+            dir.listFiles() ?: return emptyList()
+        } catch (_: SecurityException) {
+            return emptyList()
+        }
+        val entries = files
+            .filter { !it.name.startsWith(".") }
+            .map { FileEntry(it) }
+        return when (sort) {
+            SortOrder.NAME -> entries.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
+            SortOrder.SIZE -> entries.sortedByDescending { it.sizeBytes }
+            SortOrder.DATE_NEWEST -> entries.sortedByDescending { it.lastModified }
+            SortOrder.DATE_OLDEST -> entries.sortedBy { it.lastModified }
+        }
+    }
+
+    /** Recent files under a root, newest first. Capped — do not walk the whole
+     *  phone on the main thread in V1; V2 moves this to a worker / Rust core. */
+    fun recentFiles(root: File, limit: Int = 50): List<FileEntry> {
+        val found = mutableListOf<FileEntry>()
+        fun walk(dir: File, depth: Int) {
+            if (depth > 2 || found.size >= limit) return
+            val children = try { dir.listFiles() } catch (_: SecurityException) { null } ?: return
+            for (child in children) {
+                if (child.isDirectory) {
+                    if (!child.name.startsWith(".")) walk(child, depth + 1)
+                } else {
+                    found += FileEntry(child)
+                }
+                if (found.size >= limit) return
+            }
+        }
+        walk(root, 0)
+        return found.sortedByDescending { it.lastModified }.take(limit)
+    }
+
+    fun search(root: File, query: String, limit: Int = 100): List<FileEntry> {
+        if (query.isBlank()) return emptyList()
+        val lower = query.lowercase()
+        val found = mutableListOf<FileEntry>()
+        fun walk(dir: File, depth: Int) {
+            if (depth > 3 || found.size >= limit) return
+            val children = try { dir.listFiles() } catch (_: SecurityException) { null } ?: return
+            for (child in children) {
+                if (child.name.lowercase().contains(lower)) found += FileEntry(child)
+                if (child.isDirectory && !child.name.startsWith(".")) walk(child, depth + 1)
+                if (found.size >= limit) return
+            }
+        }
+        walk(root, 0)
+        return found
+    }
+}
