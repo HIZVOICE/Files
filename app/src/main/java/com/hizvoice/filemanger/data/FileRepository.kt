@@ -31,14 +31,20 @@ data class FileEntry(
 
     companion object {
         fun formatSize(bytes: Long): String {
+            // Decimal (SI) units, matching Android Settings.
             // Input is already in bytes (StatFs.totalBytes / availableBytes,
             // File.length()). Never multiply by block size here.
-            if (bytes < 1024) return "${bytes.coerceAtLeast(0)} B"
+            // Verified mappings:
+            //   512 B            -> "512 B"
+            //   1_500 B          -> "1.5 KB"
+            //   3_400_000 B      -> "3.4 MB"
+            //   105_500_000_000  -> "105.5 GB"
+            if (bytes < 1000) return "${bytes.coerceAtLeast(0)} B"
             val units = arrayOf("KB", "MB", "GB", "TB", "PB")
             var value = bytes.toDouble()
             var unit = -1
-            while (value >= 1024 && unit < units.size - 1) {
-                value /= 1024
+            while (value >= 1000 && unit < units.size - 1) {
+                value /= 1000
                 unit++
             }
             return "%.1f %s".format(value, units[unit])
@@ -154,12 +160,16 @@ object FileRepository {
         if (query.isBlank()) return emptyList()
         val lower = query.lowercase()
         val found = mutableListOf<FileEntry>()
+        // Fallback walk for non-indexed files (MediaStore is primary).
+        // Depth 8 reaches Android/media/<pkg>/...; cache dirs are skipped.
         fun walk(dir: File, depth: Int) {
-            if (depth > 3 || found.size >= limit) return
+            if (depth > 8 || found.size >= limit) return
             val children = try { dir.listFiles() } catch (_: SecurityException) { null } ?: return
             for (child in children) {
                 if (child.name.lowercase().contains(lower)) found += FileEntry(child)
-                if (child.isDirectory && !child.name.startsWith(".")) walk(child, depth + 1)
+                if (child.isDirectory && !child.name.startsWith(".") &&
+                    child.name != "cache" && child.name != ".thumbnails"
+                ) walk(child, depth + 1)
                 if (found.size >= limit) return
             }
         }

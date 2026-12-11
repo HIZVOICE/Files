@@ -97,18 +97,30 @@ private val cleanTools = listOf(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CleanScreen() {
+fun CleanScreen(onBarVisibilityChange: (Boolean) -> Unit = {}) {
     val context = LocalContext.current
     var message by remember { mutableStateOf<String?>(null) }
     var selected by remember { mutableStateOf<CleanTool?>(null) }
     val storage = remember {
         FileRepository.storageVolumes(context).firstOrNull()
     }
+    val scrollState = rememberScrollState()
+    androidx.compose.runtime.LaunchedEffect(scrollState) {
+        var last = 0
+        androidx.compose.runtime.snapshotFlow { scrollState.value }.collect { value ->
+            when {
+                value == 0 -> onBarVisibilityChange(true)
+                value > last -> onBarVisibilityChange(false)
+                value < last -> onBarVisibilityChange(true)
+            }
+            last = value
+        }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
         Text("Clean", style = MaterialTheme.typography.headlineMedium)

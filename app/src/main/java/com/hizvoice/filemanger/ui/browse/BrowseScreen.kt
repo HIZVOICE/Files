@@ -1,9 +1,14 @@
 package com.hizvoice.filemanger.ui.browse
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.webkit.MimeTypeMap
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,69 +19,103 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DriveFileMove
+import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SdCard
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SearchBar
 import androidx.compose.material3.SearchBarDefaults
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import com.hizvoice.filemanger.data.FileCategory
 import com.hizvoice.filemanger.data.FileEntry
 import com.hizvoice.filemanger.data.FileRepository
+import com.hizvoice.filemanger.data.MediaStoreRepository
 import com.hizvoice.filemanger.data.Permissions
 import com.hizvoice.filemanger.data.SortOrder
 import com.hizvoice.filemanger.data.StorageInfo
 import com.hizvoice.filemanger.rom.PayloadBinStub
 import com.hizvoice.filemanger.ui.share.ShareSheet
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 
 /**
- * Browse (V0.1.1 redesign from Hizvoice's phone feedback):
- * Material3 SearchBar, storage cards with remaining space, 2-column
- * category grid, per-file Share sheet (apps / FTP / copy path).
+ * Browse (V0.1.3):
+ * - MediaStore-backed categories / Recent / Search (deep media counts right)
+ * - Per-file overflow menu: Open with, Copy, Move, Select, Share, Rename,
+ *   Delete, Properties; clipboard with Paste bar + progress
+ * - Back-gesture ladder; bottom bar hides on scroll down, returns on up
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BrowseScreen(onOpenTextFile: (File) -> Unit) {
+fun BrowseScreen(
+    onOpenTextFile: (File) -> Unit,
+    onBarVisibilityChange: (Boolean) -> Unit = {}
+) {
     val context = LocalContext.current
-    val volumes = remember { FileRepository.storageVolumes(context) }
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    var refreshKey by remember { mutableIntStateOf(0) }
+    val volumes = remember(refreshKey) { FileRepository.storageVolumes(context) }
     val internalRoot = volumes.firstOrNull()?.root ?: FileRepository.internalStorageRoot()
     val roots = remember(volumes) { volumes.map { it.root } }
 
@@ -89,6 +128,16 @@ fun BrowseScreen(onOpenTextFile: (File) -> Unit) {
     var shareFiles by remember { mutableStateOf<List<File>?>(null) }
     val selected = remember { mutableStateListOf<File>() }
 
+    // Clipboard for Copy / Move -> Paste
+    var clipboard by remember { mutableStateOf<List<File>>(emptyList()) }
+    var clipboardMove by remember { mutableStateOf(false) }
+    var pasteProgress by remember { mutableStateOf<PasteProgress?>(null) }
+    var pasteJob by remember { mutableStateOf<Job?>(null) }
+
+    var renameTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var deleteTargets by remember { mutableStateOf<List<File>?>(null) }
+    var propertiesTarget by remember { mutableStateOf<FileEntry?>(null) }
+
     var entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
     var recent by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
     var categoryCounts by remember { mutableStateOf<Map<FileCategory, Int>>(emptyMap()) }
@@ -97,20 +146,78 @@ fun BrowseScreen(onOpenTextFile: (File) -> Unit) {
     val atHome = query.isBlank() && categoryFilter == null &&
         roots.any { it.absolutePath == currentDir.absolutePath }
 
-    LaunchedEffect(currentDir, query, sort, categoryFilter, roots) {
+    fun showMessage(message: String) {
+        scope.launch { snackbarHostState.showSnackbar(message) }
+    }
+
+    fun refresh() { refreshKey++ }
+
+    LaunchedEffect(currentDir, query, sort, categoryFilter, roots, refreshKey) {
         entries = withContext(Dispatchers.IO) {
             when {
-                query.isNotBlank() -> roots.flatMap { FileRepository.search(it, query) }
-                categoryFilter != null -> FileRepository.filesByCategory(roots, categoryFilter!!, sort)
+                query.isNotBlank() -> {
+                    val fromStore = MediaStoreRepository.search(context, query)
+                    val fromWalk = roots.flatMap { FileRepository.search(it, query) }
+                    (fromStore + fromWalk).distinctBy { it.file.absolutePath }
+                }
+                categoryFilter != null -> {
+                    val fromStore = MediaStoreRepository.category(context, categoryFilter!!)
+                    val list = fromStore.ifEmpty {
+                        FileRepository.filesByCategory(roots, categoryFilter!!, sort)
+                    }
+                    FileRepository.sortEntries(list, sort)
+                }
                 else -> FileRepository.listDir(currentDir, sort)
             }
         }
     }
-    LaunchedEffect(internalRoot) {
-        recent = withContext(Dispatchers.IO) { FileRepository.recentFiles(internalRoot, 10) }
+    LaunchedEffect(refreshKey) {
+        recent = withContext(Dispatchers.IO) {
+            MediaStoreRepository.recent(context, 10)
+                .ifEmpty { FileRepository.recentFiles(internalRoot, 10) }
+        }
+        categoryCounts = withContext(Dispatchers.IO) {
+            val fromStore = MediaStoreRepository.counts(context)
+            if (fromStore.values.all { it == 0 }) FileRepository.categoryCounts(roots) else fromStore
+        }
     }
-    LaunchedEffect(roots) {
-        categoryCounts = withContext(Dispatchers.IO) { FileRepository.categoryCounts(roots) }
+
+    // ---- Back-gesture ladder -------------------------------------------
+    val canGoBack = searchExpanded || selected.isNotEmpty() ||
+        categoryFilter != null || query.isNotBlank() || !atHome
+    BackHandler(enabled = canGoBack) {
+        when {
+            searchExpanded -> searchExpanded = false
+            selected.isNotEmpty() -> selected.clear()
+            categoryFilter != null -> categoryFilter = null
+            query.isNotBlank() -> query = ""
+            !atHome -> {
+                val parent = currentDir.parentFile
+                currentDir = if (parent == null || roots.none {
+                        currentDir.absolutePath.startsWith(it.absolutePath)
+                    }
+                ) internalRoot else parent
+            }
+        }
+    }
+
+    // ---- Auto-hide bottom bar on scroll --------------------------------
+    val listState = rememberLazyListState()
+    LaunchedEffect(listState) {
+        var lastIndex = 0
+        var lastOffset = 0
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .collect { (index, offset) ->
+                when {
+                    index == 0 && offset == 0 -> onBarVisibilityChange(true)
+                    index > lastIndex || (index == lastIndex && offset > lastOffset) ->
+                        onBarVisibilityChange(false)
+                    index < lastIndex || (index == lastIndex && offset < lastOffset) ->
+                        onBarVisibilityChange(true)
+                }
+                lastIndex = index
+                lastOffset = offset
+            }
     }
 
     fun openEntry(entry: FileEntry) {
@@ -122,205 +229,390 @@ fun BrowseScreen(onOpenTextFile: (File) -> Unit) {
         }
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        // All Files Access — Android 11+, asked in context, in Browse only.
-        if (!hasAccess) {
-            item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text("All Files Access needed", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "Files needs All Files Access to list and copy files everywhere on Android 11+.",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Button(
-                            onClick = { context.startActivity(Permissions.allFilesAccessIntent(context)) },
-                            modifier = Modifier.padding(top = 8.dp)
-                        ) { Text("Grant access") }
+    fun openWith(entry: FileEntry) {
+        if (entry.isDirectory) { openEntry(entry); return }
+        try {
+            val uri = FileProvider.getUriForFile(
+                context, "${context.packageName}.fileprovider", entry.file
+            )
+            val mime = context.contentResolver.getType(uri)
+                ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(entry.extension)
+                ?: "*/*"
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "Open with"))
+        } catch (_: ActivityNotFoundException) {
+            infoMessage = "No app found to open ${entry.name}."
+        } catch (_: IllegalArgumentException) {
+            infoMessage = "Cannot open ${entry.name} from this location."
+        }
+    }
+
+    fun startPaste() {
+        val sources = clipboard
+        if (sources.isEmpty()) return
+        val move = clipboardMove
+        val destDir = currentDir
+        pasteJob = scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    pasteFiles(sources, destDir, move) { progress ->
+                        withContext(Dispatchers.Main) { pasteProgress = progress }
+                    }
+                }
+                pasteProgress = null
+                clipboard = emptyList()
+                selected.clear()
+                refresh()
+                showMessage(result)
+            } catch (_: CancellationException) {
+                pasteProgress = null
+                refresh()
+                showMessage("Paste cancelled")
+            }
+        }
+    }
+
+    fun rowActions(entry: FileEntry) = RowActions(
+        onOpen = { openEntry(entry) },
+        onOpenWith = { openWith(entry) },
+        onCopy = {
+            clipboard = listOf(entry.file); clipboardMove = false
+            showMessage("Copied — open a folder and tap Paste")
+        },
+        onMove = {
+            clipboard = listOf(entry.file); clipboardMove = true
+            showMessage("Move ready — open the destination and tap Paste")
+        },
+        onSelect = { if (!selected.contains(entry.file)) selected.add(entry.file) },
+        onShare = { shareFiles = listOf(entry.file) },
+        onRename = { renameTarget = entry },
+        onDelete = { deleteTargets = listOf(entry.file) },
+        onProperties = { propertiesTarget = entry }
+    )
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (!hasAccess) {
+                item {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text("All Files Access needed", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Files needs All Files Access to list and copy files everywhere on Android 11+.",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Button(
+                                onClick = { context.startActivity(Permissions.allFilesAccessIntent(context)) },
+                                modifier = Modifier.padding(top = 8.dp)
+                            ) { Text("Grant access") }
+                        }
                     }
                 }
             }
-        }
 
-        item {
-            SearchBar(
-                inputField = {
-                    SearchBarDefaults.InputField(
-                        query = query,
-                        onQueryChange = { query = it },
-                        onSearch = { searchExpanded = false },
-                        expanded = searchExpanded,
-                        onExpandedChange = { searchExpanded = it },
-                        placeholder = { Text("Search files") },
-                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                        trailingIcon = {
-                            if (query.isNotEmpty()) {
-                                IconButton(onClick = { query = "" }) {
-                                    Icon(Icons.Filled.Close, contentDescription = "Clear search")
+            item {
+                SearchBar(
+                    inputField = {
+                        SearchBarDefaults.InputField(
+                            query = query,
+                            onQueryChange = { query = it },
+                            onSearch = { searchExpanded = false },
+                            expanded = searchExpanded,
+                            onExpandedChange = { searchExpanded = it },
+                            placeholder = { Text("Search files") },
+                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                            trailingIcon = {
+                                if (query.isNotEmpty()) {
+                                    IconButton(onClick = { query = "" }) {
+                                        Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                                    }
                                 }
                             }
-                        }
-                    )
-                },
-                expanded = searchExpanded,
-                onExpandedChange = { searchExpanded = it },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                // Expanded search shows live results; tap one to open it.
-                if (query.isBlank()) {
-                    Text(
-                        "Type to search across storage",
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(16.dp)
-                    )
-                } else {
-                    LazyColumn(modifier = Modifier.fillMaxSize()) {
-                        items(entries) { entry ->
-                            FileRow(
-                                entry = entry,
-                                isSelected = selected.contains(entry.file),
-                                onToggleSelect = { toggleSelect(selected, entry.file) },
-                                onOpen = {
-                                    searchExpanded = false
-                                    openEntry(entry)
-                                },
-                                onShare = { shareFiles = listOf(entry.file) }
-                            )
+                        )
+                    },
+                    expanded = searchExpanded,
+                    onExpandedChange = { searchExpanded = it },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (query.isBlank()) {
+                        Text(
+                            "Type to search across storage",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(16.dp)
+                        )
+                    } else {
+                        LazyColumn(modifier = Modifier.fillMaxSize()) {
+                            items(entries) { entry ->
+                                FileRow(
+                                    entry = entry,
+                                    isSelected = selected.contains(entry.file),
+                                    actions = rowActions(entry).copy(onOpen = {
+                                        searchExpanded = false
+                                        openEntry(entry)
+                                    })
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
 
-        if (atHome) {
-            item {
-                Text("Storage", style = MaterialTheme.typography.titleMedium)
-            }
-            items(volumes) { volume ->
-                StorageCard(volume) {
-                    currentDir = volume.root
-                    categoryFilter = null
-                }
-            }
-
-            item {
-                Text("Categories", style = MaterialTheme.typography.titleMedium)
-            }
-            item {
-                CategoryGrid(categoryCounts) { category ->
-                    if (category == FileCategory.DOWNLOADS) {
-                        currentDir = FileRepository.downloadsDir()
+            if (atHome) {
+                item { Text("Storage", style = MaterialTheme.typography.titleMedium) }
+                items(volumes) { volume ->
+                    StorageCard(volume) {
+                        currentDir = volume.root
                         categoryFilter = null
-                    } else {
+                    }
+                }
+                item { Text("Categories", style = MaterialTheme.typography.titleMedium) }
+                item {
+                    CategoryGrid(categoryCounts) { category ->
                         categoryFilter = if (categoryFilter == category) null else category
                     }
                 }
             }
-        }
 
-        // Sort + active category filter
-        item {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                TextButton(onClick = { sort = SortOrder.NAME }) { Text("Name") }
-                TextButton(onClick = { sort = SortOrder.DATE_NEWEST }) { Text("Newest") }
-                TextButton(onClick = { sort = SortOrder.SIZE }) { Text("Largest") }
-                Spacer(modifier = Modifier.weight(1f))
-                categoryFilter?.let { category ->
-                    Text(category.label, style = MaterialTheme.typography.labelLarge)
-                    IconButton(onClick = { categoryFilter = null }) {
-                        Icon(Icons.Filled.Close, contentDescription = "Clear category")
-                    }
-                }
-            }
-        }
-
-        // Multi-select action bar
-        if (selected.isNotEmpty()) {
             item {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("${selected.size} selected", style = MaterialTheme.typography.titleMedium)
-                    IconButton(onClick = { shareFiles = selected.toList() }) {
-                        Icon(Icons.Filled.Share, contentDescription = "Share selected")
-                    }
-                    IconButton(onClick = {
-                        // TODO V1: move to Recycle Bin (30 days), not permanent delete.
-                        infoMessage = "Delete moves to the Recycle Bin in V1 — not permanent yet."
-                    }) { Icon(Icons.Filled.Delete, contentDescription = "Delete") }
-                    TextButton(onClick = { selected.clear() }) { Text("Clear") }
-                }
-            }
-        }
-
-        // Breadcrumb / up navigation
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (!atHome && categoryFilter == null && query.isBlank()) {
-                    IconButton(onClick = {
-                        currentDir = currentDir.parentFile ?: internalRoot
-                    }) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = "Up")
+                    TextButton(onClick = { sort = SortOrder.NAME }) { Text("Name") }
+                    TextButton(onClick = { sort = SortOrder.DATE_NEWEST }) { Text("Newest") }
+                    TextButton(onClick = { sort = SortOrder.SIZE }) { Text("Largest") }
+                    Spacer(modifier = Modifier.weight(1f))
+                    categoryFilter?.let { category ->
+                        Text(category.label, style = MaterialTheme.typography.labelLarge)
+                        IconButton(onClick = { categoryFilter = null }) {
+                            Icon(Icons.Filled.Close, contentDescription = "Clear category")
+                        }
                     }
                 }
-                Text(
-                    when {
-                        query.isNotBlank() -> "Search: $query"
-                        categoryFilter != null -> categoryFilter!!.label
-                        else -> currentDir.absolutePath
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.weight(1f)
-                )
             }
-        }
 
-        if (atHome && recent.isNotEmpty()) {
+            if (selected.isNotEmpty()) {
+                item {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("${selected.size} selected", style = MaterialTheme.typography.titleMedium)
+                        Spacer(modifier = Modifier.weight(1f))
+                        IconButton(onClick = {
+                            clipboard = selected.toList(); clipboardMove = false
+                            selected.clear()
+                            showMessage("Copied — open a folder and tap Paste")
+                        }) { Icon(Icons.Filled.ContentCopy, contentDescription = "Copy selected") }
+                        IconButton(onClick = {
+                            clipboard = selected.toList(); clipboardMove = true
+                            selected.clear()
+                            showMessage("Move ready — open the destination and tap Paste")
+                        }) { Icon(Icons.Filled.DriveFileMove, contentDescription = "Move selected") }
+                        IconButton(onClick = { shareFiles = selected.toList() }) {
+                            Icon(Icons.Filled.Share, contentDescription = "Share selected")
+                        }
+                        IconButton(onClick = { deleteTargets = selected.toList() }) {
+                            Icon(Icons.Filled.Delete, contentDescription = "Delete selected")
+                        }
+                        TextButton(onClick = { selected.clear() }) { Text("Clear") }
+                    }
+                }
+            }
+
+            if (clipboard.isNotEmpty() && categoryFilter == null && query.isBlank()) {
+                item {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Filled.ContentPaste, contentDescription = null)
+                            Text(
+                                "${clipboard.size} item(s) to ${if (clipboardMove) "move" else "copy"} here",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f).padding(start = 8.dp)
+                            )
+                            TextButton(onClick = { startPaste() }) { Text("Paste") }
+                            TextButton(onClick = { clipboard = emptyList() }) { Text("Cancel") }
+                        }
+                    }
+                }
+            }
+
             item {
-                Text("Recent", style = MaterialTheme.typography.titleMedium)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (!atHome && categoryFilter == null && query.isBlank()) {
+                        IconButton(onClick = {
+                            currentDir = currentDir.parentFile ?: internalRoot
+                        }) {
+                            Icon(Icons.Filled.ArrowBack, contentDescription = "Up")
+                        }
+                    }
+                    Text(
+                        when {
+                            query.isNotBlank() -> "Search: $query"
+                            categoryFilter != null -> categoryFilter!!.label
+                            else -> currentDir.absolutePath
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
-            items(recent.take(5)) { entry ->
+
+            if (atHome && recent.isNotEmpty()) {
+                item { Text("Recent", style = MaterialTheme.typography.titleMedium) }
+                items(recent.take(5)) { entry ->
+                    FileRow(
+                        entry = entry,
+                        isSelected = selected.contains(entry.file),
+                        actions = rowActions(entry)
+                    )
+                }
+                item { Text("All files", style = MaterialTheme.typography.titleMedium) }
+            }
+
+            if (entries.isEmpty()) {
+                item {
+                    Text(
+                        if (hasAccess) "Nothing here" else "Grant All Files Access to see files",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                }
+            }
+
+            items(entries) { entry ->
                 FileRow(
                     entry = entry,
                     isSelected = selected.contains(entry.file),
-                    onToggleSelect = { toggleSelect(selected, entry.file) },
-                    onOpen = { openEntry(entry) },
-                    onShare = { shareFiles = listOf(entry.file) }
+                    actions = rowActions(entry)
                 )
-            }
-            item {
-                Text("All files", style = MaterialTheme.typography.titleMedium)
             }
         }
 
-        if (entries.isEmpty()) {
-            item {
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp)
+        )
+    }
+
+    // ---- Dialogs --------------------------------------------------------
+    renameTarget?.let { entry ->
+        var newName by remember(entry.file.absolutePath) { mutableStateOf(entry.name) }
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Rename") },
+            text = {
+                OutlinedTextField(
+                    value = newName,
+                    onValueChange = { newName = it },
+                    singleLine = true,
+                    label = { Text("New name") }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val trimmed = newName.trim()
+                    renameTarget = null
+                    if (trimmed.isBlank() || trimmed.contains('/') || trimmed == entry.name) {
+                        showMessage("Rename cancelled")
+                    } else {
+                        scope.launch {
+                            val ok = withContext(Dispatchers.IO) {
+                                entry.file.renameTo(File(entry.file.parentFile, trimmed))
+                            }
+                            if (ok) { refresh(); showMessage("Renamed to $trimmed") }
+                            else showMessage("Rename failed")
+                        }
+                    }
+                }) { Text("Rename") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    deleteTargets?.let { targets ->
+        AlertDialog(
+            onDismissRequest = { deleteTargets = null },
+            title = { Text("Delete permanently?") },
+            text = {
                 Text(
-                    if (hasAccess) "Nothing here" else "Grant All Files Access to see files",
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(vertical = 12.dp)
+                    if (targets.size == 1) "\"${targets.first().name}\" will be deleted. This cannot be undone."
+                    else "${targets.size} items will be deleted. This cannot be undone."
                 )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteTargets = null
+                    scope.launch {
+                        val deleted = withContext(Dispatchers.IO) {
+                            targets.count { it.deleteRecursively() }
+                        }
+                        selected.clear()
+                        refresh()
+                        showMessage("Deleted $deleted item(s)")
+                    }
+                }) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTargets = null }) { Text("Cancel") }
             }
-        }
+        )
+    }
 
-        items(entries) { entry ->
-            FileRow(
-                entry = entry,
-                isSelected = selected.contains(entry.file),
-                onToggleSelect = { toggleSelect(selected, entry.file) },
-                onOpen = { openEntry(entry) },
-                onShare = { shareFiles = listOf(entry.file) }
-            )
-        }
+    propertiesTarget?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { propertiesTarget = null },
+            title = { Text("Properties") },
+            text = {
+                Column {
+                    Text("Name: ${entry.name}")
+                    Text("Path: ${entry.file.absolutePath}")
+                    Text("Size: ${if (entry.isDirectory) "Folder" else entry.sizeText}")
+                    Text("Modified: ${entry.dateText}")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { propertiesTarget = null }) { Text("Close") }
+            }
+        )
+    }
+
+    pasteProgress?.let { progress ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text(if (clipboardMove) "Moving…" else "Copying…") },
+            text = {
+                Column {
+                    Text(progress.currentName, style = MaterialTheme.typography.bodyMedium)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        progress = { progress.fraction },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        "${FileEntry.formatSize(progress.copiedBytes)} of ${FileEntry.formatSize(progress.totalBytes)}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { pasteJob?.cancel() }) { Text("Cancel") }
+            }
+        )
     }
 
     shareFiles?.let { files ->
@@ -341,9 +633,125 @@ fun BrowseScreen(onOpenTextFile: (File) -> Unit) {
     }
 }
 
-private fun toggleSelect(selected: MutableList<File>, file: File) {
-    if (selected.contains(file)) selected.remove(file) else selected.add(file)
+// ---- Paste engine -------------------------------------------------------
+
+private data class PasteProgress(
+    val currentName: String,
+    val copiedBytes: Long,
+    val totalBytes: Long
+) {
+    val fraction: Float
+        get() = if (totalBytes > 0) (copiedBytes.toFloat() / totalBytes).coerceIn(0f, 1f) else 0f
 }
+
+private fun totalSize(file: File): Long =
+    if (file.isDirectory) file.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    else file.length()
+
+private fun uniqueDest(destDir: File, name: String): File {
+    var candidate = File(destDir, name)
+    if (!candidate.exists()) return candidate
+    val base = name.substringBeforeLast('.', name)
+    val ext = name.substringAfterLast('.', "")
+    var i = 1
+    while (candidate.exists()) {
+        candidate = File(destDir, if (ext.isEmpty()) "$base ($i)" else "$base ($i).$ext")
+        i++
+    }
+    return candidate
+}
+
+private suspend fun copyFileChunked(
+    src: File,
+    dest: File,
+    onChunk: suspend (Long) -> Unit
+) {
+    FileInputStream(src).use { input ->
+        FileOutputStream(dest).use { output ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                coroutineContext.ensureActive()
+                val read = input.read(buffer)
+                if (read < 0) break
+                output.write(buffer, 0, read)
+                onChunk(read.toLong())
+            }
+        }
+    }
+    dest.setLastModified(src.lastModified())
+}
+
+private suspend fun pasteFiles(
+    sources: List<File>,
+    destDir: File,
+    move: Boolean,
+    onProgress: suspend (PasteProgress) -> Unit
+): String {
+    val total = sources.sumOf { totalSize(it) }.coerceAtLeast(1)
+    var copied = 0L
+    var done = 0
+    var skipped = 0
+    for (src in sources) {
+        if (!src.exists()) { skipped++; continue }
+        if (move && src.parentFile?.absolutePath == destDir.absolutePath) { skipped++; continue }
+        val dest = uniqueDest(destDir, src.name)
+        onProgress(PasteProgress(src.name, copied, total))
+        if (move && src.renameTo(dest)) {
+            copied += totalSize(dest)
+            done++
+            onProgress(PasteProgress(src.name, copied, total))
+            continue
+        }
+        try {
+            if (src.isDirectory) {
+                dest.mkdirs()
+                src.walkTopDown().forEach { item ->
+                    val relative = item.relativeTo(src).path
+                    if (relative.isEmpty()) return@forEach
+                    val target = File(dest, relative)
+                    if (item.isDirectory) {
+                        target.mkdirs()
+                    } else {
+                        target.parentFile?.mkdirs()
+                        copyFileChunked(item, target) { chunk ->
+                            copied += chunk
+                            onProgress(PasteProgress(item.name, copied, total))
+                        }
+                    }
+                }
+            } else {
+                copyFileChunked(src, dest) { chunk ->
+                    copied += chunk
+                    onProgress(PasteProgress(src.name, copied, total))
+                }
+            }
+            if (move) src.deleteRecursively()
+            done++
+        } catch (e: CancellationException) {
+            dest.deleteRecursively()
+            throw e
+        } catch (_: Exception) {
+            dest.deleteRecursively()
+            skipped++
+        }
+    }
+    val verb = if (move) "Moved" else "Copied"
+    return if (skipped == 0) "$verb $done item(s)" else "$verb $done item(s), $skipped skipped"
+}
+
+// ---- Rows ---------------------------------------------------------------
+
+private data class RowActions(
+    val onOpen: () -> Unit,
+    val onOpenWith: () -> Unit,
+    val onCopy: () -> Unit,
+    val onMove: () -> Unit,
+    val onSelect: () -> Unit,
+    val onShare: () -> Unit,
+    val onRename: () -> Unit,
+    val onDelete: () -> Unit,
+    val onProperties: () -> Unit
+)
 
 @Composable
 private fun StorageCard(volume: StorageInfo, onClick: () -> Unit) {
@@ -411,18 +819,18 @@ private fun categoryIcon(category: FileCategory): ImageVector = when (category) 
 }
 
 private fun openFile(entry: FileEntry, onOpenTextFile: (File) -> Unit, onInfo: (String) -> Unit) {
-    if (entry.isDirectory) return // folders are navigated by the caller, not here
+    if (entry.isDirectory) return
     when {
         PayloadBinStub.isPayloadBin(entry.file) ->
             onInfo("payload.bin — AOSP ROM reader is a V1 TODO. It will list partitions and let you extract them.")
         entry.extension in setOf("apk", "xapk", "apks", "apkm") ->
             onInfo("${entry.name} — APK/XAPK install via the normal system installer is a V1 TODO. It will ask for Install Unknown Apps permission first.")
         entry.extension in setOf("mp4", "mkv", "mp3", "flac", "wav") ->
-            onInfo("${entry.name} — VLC player with resume + background play is a V1 TODO.")
+            onInfo("${entry.name} — VLC player with resume + background play is a V1 TODO. Use ⋮ → Open with to play it in another app meanwhile.")
         entry.extension in setOf("doc", "docx", "ppt", "pptx", "xls", "xlsx") ->
-            onInfo("${entry.name} — Office reader is a V2 TODO.")
+            onInfo("${entry.name} — Office reader is a V2 TODO. Use ⋮ → Open with meanwhile.")
         entry.extension in setOf("txt", "md") -> onOpenTextFile(entry.file)
-        else -> onInfo("${entry.name} — no built-in viewer for this type yet.")
+        else -> onInfo("${entry.name} — no built-in viewer for this type yet. Use ⋮ → Open with.")
     }
 }
 
@@ -431,17 +839,15 @@ private fun openFile(entry: FileEntry, onOpenTextFile: (File) -> Unit, onInfo: (
 private fun FileRow(
     entry: FileEntry,
     isSelected: Boolean,
-    onToggleSelect: () -> Unit,
-    onOpen: () -> Unit,
-    onShare: () -> Unit
+    actions: RowActions
 ) {
-    // Folder navigation is handled by the onOpen lambda passed in from BrowseScreen.
+    var menuExpanded by remember { mutableStateOf(false) }
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(
-                onClick = onOpen,
-                onLongClick = onToggleSelect
+                onClick = actions.onOpen,
+                onLongClick = actions.onSelect
             )
     ) {
         Row(
@@ -460,8 +866,60 @@ private fun FileRow(
                 )
             }
             if (isSelected) Text("✓", style = MaterialTheme.typography.titleLarge)
-            IconButton(onClick = onShare) {
+            IconButton(onClick = actions.onShare) {
                 Icon(Icons.Filled.Share, contentDescription = "Share ${entry.name}")
+            }
+            Box {
+                IconButton(onClick = { menuExpanded = true }) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "More options for ${entry.name}")
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false }
+                ) {
+                    if (!entry.isDirectory) {
+                        DropdownMenuItem(
+                            text = { Text("Open with") },
+                            leadingIcon = { Icon(Icons.Filled.OpenInNew, contentDescription = null) },
+                            onClick = { menuExpanded = false; actions.onOpenWith() }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Copy") },
+                        leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
+                        onClick = { menuExpanded = false; actions.onCopy() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Move") },
+                        leadingIcon = { Icon(Icons.Filled.DriveFileMove, contentDescription = null) },
+                        onClick = { menuExpanded = false; actions.onMove() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Select") },
+                        leadingIcon = { Icon(Icons.Filled.CheckCircle, contentDescription = null) },
+                        onClick = { menuExpanded = false; actions.onSelect() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Share") },
+                        leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
+                        onClick = { menuExpanded = false; actions.onShare() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Rename") },
+                        leadingIcon = { Icon(Icons.Filled.DriveFileRenameOutline, contentDescription = null) },
+                        onClick = { menuExpanded = false; actions.onRename() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Delete") },
+                        leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null) },
+                        onClick = { menuExpanded = false; actions.onDelete() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Properties") },
+                        leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null) },
+                        onClick = { menuExpanded = false; actions.onProperties() }
+                    )
+                }
             }
         }
     }

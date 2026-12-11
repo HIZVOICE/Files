@@ -13,9 +13,28 @@ else's app. Copy *features / ideas* only, reimplement them your way.
 - **Min SDK:** 30 (Android 11+), **Target SDK:** 35, **Compile SDK:** 35
 - **UI style:** Material 3 Expressive (dynamic colour on Android 12+)
 
-## What works (V0.1.1)
+## What works (V0.1.3)
 
-V0.1.1 is the redesign from the first phone test (2026-12-11):
+V0.1.3 (2026-12-11, from phone screenshots):
+
+- **File options menu (⋮)** — Open with, Copy, Move, Select, Share, Rename,
+  Delete, Properties. Copy/Move use a clipboard: open the destination folder
+  and tap **Paste** (progress dialog, cancelable, name collisions become
+  "name (1).ext"). Multi-select bar has Copy/Move/Share/Delete.
+- **Sizes fixed** — decimal units matching Android Settings (3.4 MB reads
+  3.4 MB, storage reads GB not TB).
+- **Tab bar** — proper height/insets (no clipped icons); hides while
+  scrolling down, returns on scroll up.
+- **Back gesture ladder** — back clears selection/search, climbs folders,
+  Clean → Browse; only Browse home exits.
+- **MediaStore categories** — Images/Videos/Audio/Documents/Downloads/APKs/
+  Archives, Recent and Search now use MediaStore, so WhatsApp/Telegram deep
+  media counts and shows correctly. Folder browsing stays on the File API.
+- **First-launch permissions** (V0.1.2) — All Files Access, Notifications,
+  Install unknown apps, requested up front.
+- **Clean tab** (V0.1.2) — slim storage summary + compact 2-column tiles.
+
+V0.1.1 was the redesign from the first phone test (2026-12-11):
 
 - **Browse home** — Material 3 SearchBar (live results while typing),
   **storage cards** for Internal storage and removable SD (when present)

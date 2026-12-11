@@ -1,7 +1,10 @@
 package com.hizvoice.filemanger.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -32,16 +35,13 @@ private enum class Tab(val label: String) { BROWSE("Browse"), CLEAN("Clean") }
 
 /**
  * Root Compose UI: Browse / Clean bottom tabs.
- * V0.1.1: Share tab removed (sharing lives on each file's Share action),
- * and the bar is compact (56dp, small icons/labels) for easy reach.
+ * V0.1.3: bar uses default NavigationBar height + system insets (the
+ * forced 56dp clipped icons), hides on scroll down / returns on scroll
+ * up, and back on Clean returns to Browse instead of exiting.
  */
 @Composable
 fun FilesApp() {
     val context = LocalContext.current
-    // Permissions come first: onboarding shows on first launch and
-    // whenever All Files Access is missing at open. Fully-granted
-    // returning users go straight to Browse; the Browse grant card
-    // remains as fallback if access is revoked after skipping.
     var showOnboarding by remember {
         mutableStateOf(
             !Permissions.isOnboardingSeen(context) || !Permissions.hasAllFilesAccess()
@@ -57,47 +57,65 @@ fun FilesApp() {
 
     var tab by remember { mutableStateOf(Tab.BROWSE) }
     var openTextFile by remember { mutableStateOf<File?>(null) }
+    var barVisible by remember { mutableStateOf(true) }
 
     val textFile = openTextFile
     if (textFile != null) {
+        BackHandler { openTextFile = null }
         TextReaderScreen(file = textFile, onBack = { openTextFile = null })
         return
     }
 
+    BackHandler(enabled = tab == Tab.CLEAN) {
+        tab = Tab.BROWSE
+        barVisible = true
+    }
+
     Scaffold(
         bottomBar = {
-            NavigationBar(modifier = Modifier.height(56.dp)) {
-                NavigationBarItem(
-                    selected = tab == Tab.BROWSE,
-                    onClick = { tab = Tab.BROWSE },
-                    icon = {
-                        Icon(
-                            Icons.Filled.Folder,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    },
-                    label = { Text("Browse", style = MaterialTheme.typography.labelSmall) }
-                )
-                NavigationBarItem(
-                    selected = tab == Tab.CLEAN,
-                    onClick = { tab = Tab.CLEAN },
-                    icon = {
-                        Icon(
-                            Icons.Filled.CleaningServices,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    },
-                    label = { Text("Clean", style = MaterialTheme.typography.labelSmall) }
-                )
+            AnimatedVisibility(
+                visible = barVisible,
+                enter = slideInVertically(initialOffsetY = { it }),
+                exit = slideOutVertically(targetOffsetY = { it })
+            ) {
+                NavigationBar {
+                    NavigationBarItem(
+                        selected = tab == Tab.BROWSE,
+                        onClick = { tab = Tab.BROWSE },
+                        icon = {
+                            Icon(
+                                Icons.Filled.Folder,
+                                contentDescription = null,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        },
+                        label = { Text("Browse", style = MaterialTheme.typography.labelSmall) }
+                    )
+                    NavigationBarItem(
+                        selected = tab == Tab.CLEAN,
+                        onClick = { tab = Tab.CLEAN },
+                        icon = {
+                            Icon(
+                                Icons.Filled.CleaningServices,
+                                contentDescription = null,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        },
+                        label = { Text("Clean", style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
             }
         }
     ) { padding ->
         Box(modifier = Modifier.padding(padding)) {
             when (tab) {
-                Tab.BROWSE -> BrowseScreen(onOpenTextFile = { openTextFile = it })
-                Tab.CLEAN -> CleanScreen()
+                Tab.BROWSE -> BrowseScreen(
+                    onOpenTextFile = { openTextFile = it },
+                    onBarVisibilityChange = { barVisible = it }
+                )
+                Tab.CLEAN -> CleanScreen(
+                    onBarVisibilityChange = { barVisible = it }
+                )
             }
         }
     }
