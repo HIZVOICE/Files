@@ -17,7 +17,6 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -49,6 +48,7 @@ import com.hizvoice.filemanger.data.JunkGroup
 import com.hizvoice.filemanger.data.JunkItem
 import com.hizvoice.filemanger.data.TrashItem
 import com.hizvoice.filemanger.data.TrashRepository
+import com.hizvoice.filemanger.ui.components.RoundCheckbox
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -265,7 +265,7 @@ fun JunkScreen(onBack: () -> Unit) {
                                             }
                                             .padding(horizontal = 8.dp, vertical = 6.dp)
                                     ) {
-                                        Checkbox(
+                                        RoundCheckbox(
                                             checked = isChecked,
                                             onCheckedChange = { value ->
                                                 if (value) checked.add(junk.file)
@@ -382,7 +382,7 @@ fun DuplicatesScreen(onBack: () -> Unit) {
                                             }
                                             .padding(horizontal = 8.dp, vertical = 6.dp)
                                     ) {
-                                        Checkbox(
+                                        RoundCheckbox(
                                             checked = isChecked,
                                             onCheckedChange = { value ->
                                                 if (value) checked.add(file) else checked.remove(file)

@@ -4,6 +4,11 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.webkit.MimeTypeMap
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -257,7 +262,12 @@ fun RecentScreen(
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+                // Extra bottom padding in selection mode so the
+                // floating selection bar never covers the last row.
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                    start = 16.dp, end = 16.dp, top = 16.dp,
+                    bottom = if (selected.isNotEmpty()) 92.dp else 16.dp
+                ),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (!hasAccess) {
@@ -278,38 +288,8 @@ fun RecentScreen(
                     }
                 }
 
-                if (selected.isNotEmpty()) {
-                    item {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("${selected.size} selected", style = MaterialTheme.typography.titleMedium)
-                            Spacer(modifier = Modifier.weight(1f))
-                            TextButton(onClick = {
-                                shownEntries.forEach { if (!selected.contains(it.file)) selected.add(it.file) }
-                            }) { Text("Select all") }
-                            IconButton(onClick = {
-                                clipboard = selected.toList(); clipboardMove = false
-                                selected.clear()
-                                showMessage("Copied — tap Paste to put them in Internal storage")
-                            }) { Icon(Icons.Filled.ContentCopy, contentDescription = "Copy selected") }
-                            IconButton(onClick = {
-                                clipboard = selected.toList(); clipboardMove = true
-                                selected.clear()
-                                showMessage("Move ready — tap Paste to move them to Internal storage")
-                            }) { Icon(Icons.Filled.DriveFileMove, contentDescription = "Move selected") }
-                            IconButton(onClick = { shareFiles = selected.toList() }) {
-                                Icon(Icons.Filled.Share, contentDescription = "Share selected")
-                            }
-                            IconButton(onClick = { deleteTargets = selected.toList() }) {
-                                Icon(Icons.Filled.Delete, contentDescription = "Delete selected")
-                            }
-                            TextButton(onClick = { selected.clear() }) { Text("Clear") }
-                        }
-                    }
-                }
+                // Selection actions live in the floating bottom bar
+                // (V1.0.2) — see FloatingSelectionBar overlay below.
 
                 if (clipboard.isNotEmpty()) {
                     item {
@@ -361,8 +341,41 @@ fun RecentScreen(
 
             SnackbarHost(
                 hostState = snackbarHostState,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp)
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(16.dp)
+                    .padding(bottom = if (selected.isNotEmpty()) 76.dp else 0.dp)
             )
+
+            // V1.0.2: floating selection bar pinned at the bottom,
+            // always visible while scrolling/selecting.
+            AnimatedVisibility(
+                visible = selected.isNotEmpty(),
+                enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+                exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+                modifier = Modifier.align(Alignment.BottomCenter)
+            ) {
+                FloatingSelectionBar(
+                    count = selected.size,
+                    onSelectAll = {
+                        shownEntries.forEach { if (!selected.contains(it.file)) selected.add(it.file) }
+                    },
+                    onCopy = {
+                        clipboard = selected.toList(); clipboardMove = false
+                        selected.clear()
+                        showMessage("Copied — tap Paste to put them in Internal storage")
+                    },
+                    onMove = {
+                        clipboard = selected.toList(); clipboardMove = true
+                        selected.clear()
+                        showMessage("Move ready — tap Paste to move them to Internal storage")
+                    },
+                    onShare = { shareFiles = selected.toList() },
+                    onDelete = { deleteTargets = selected.toList() },
+                    onClear = { selected.clear() },
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
+                )
+            }
         }
     }
 

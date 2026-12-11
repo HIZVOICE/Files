@@ -1,9 +1,14 @@
 package com.hizvoice.filemanger.ui.player
 
+import android.Manifest
 import android.app.Activity
-import android.content.Context
+import android.content.ComponentName
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.media.MediaMetadataRetriever
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -30,6 +35,7 @@ import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -52,18 +58,24 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.common.Timeline
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 import androidx.media3.ui.PlayerView
+import com.hizvoice.filemanger.media.PlaybackPositions
+import com.hizvoice.filemanger.media.PlaybackService
 import java.io.File
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 private val VIDEO_EXTENSIONS = setOf("mp4", "mkv", "webm", "mov", "avi", "3gp", "m4v")
@@ -76,46 +88,6 @@ fun isAudioFile(file: File): Boolean =
 
 fun isMediaFile(file: File): Boolean = isVideoFile(file) || isAudioFile(file)
 
-/** Per-file resume positions (SharedPreferences), keyed by path hash. */
-private object PlaybackPositions {
-    private const val PREFS = "playback_positions"
-
-    fun get(context: Context, file: File): Long =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getLong(file.absolutePath.hashCode().toString(), 0L)
-
-    fun put(context: Context, file: File, positionMs: Long) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit()
-            .putLong(file.absolutePath.hashCode().toString(), positionMs)
-            .apply()
-    }
-
-    /**
-     * Save the live position of [file]. A position within the last
-     * 3 seconds counts as finished and is stored as 0, so a track
-     * that played to the end restarts from the beginning next time
-     * instead of instantly skipping.
-     */
-    fun saveLive(context: Context, file: File, positionMs: Long, durationMs: Long) {
-        val value = if (durationMs > 0 && positionMs > durationMs - 3000) 0L else positionMs
-        put(context, file, value)
-    }
-}
-
-/**
- * In-session playback memory (V1.0.1): leaving the player and coming
- * back to the same queue resumes at the same track with the same
- * shuffle/repeat choices. Per-file positions persist separately in
- * [PlaybackPositions].
- */
-private object PlaybackSession {
-    var queuePaths: List<String> = emptyList()
-    var index: Int = 0
-    var shuffle: Boolean = false
-    var repeatMode: Int = Player.REPEAT_MODE_OFF
-}
-
 private fun formatDuration(durationMs: Long): String {
     if (durationMs <= 0) return ""
     val totalSeconds = durationMs / 1000
@@ -125,18 +97,52 @@ private fun formatDuration(durationMs: Long): String {
 }
 
 /**
- * Media player (V1.0.1) on Media3 ExoPlayer with a real queue.
+ * Build one queue item. Media id = file path (the service uses it to
+ * save resume positions). Audio items carry embedded artwork + artist
+ * so the media notification shows them; extraction is capped by the
+ * caller for very long queues.
+ */
+private fun buildMediaItem(file: File, withArtwork: Boolean): MediaItem {
+    val metadata = MediaMetadata.Builder().setTitle(file.name)
+    if (withArtwork && isAudioFile(file)) {
+        try {
+            val retriever = MediaMetadataRetriever()
+            retriever.setDataSource(file.absolutePath)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                ?.takeIf { it.isNotBlank() }
+                ?.let { metadata.setArtist(it) }
+            retriever.embeddedPicture?.let { bytes ->
+                metadata.setArtworkData(bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+            }
+            retriever.release()
+        } catch (_: Exception) {
+            // Artwork is decoration; a file that refuses metadata
+            // simply plays without it.
+        }
+    }
+    return MediaItem.Builder()
+        .setMediaId(file.absolutePath)
+        .setUri(android.net.Uri.fromFile(file))
+        .setMediaMetadata(metadata.build())
+        .build()
+}
+
+/**
+ * Media player (V1.0.2) on Media3 with a real queue and background
+ * audio.
  *
- * Opening a media file from any list queues that list's media files
- * in displayed order: playback auto-advances at track end, Next /
- * Previous jump between tracks, the Up next list shows what follows
- * (tap to jump), and shuffle / repeat (off / all / one) are one tap
- * away. Works for audio and video lists alike. Per-file positions
- * are saved and resumed; the queue position survives leaving and
- * re-entering the player within the session.
+ * Playback lives in [PlaybackService] (MediaSessionService); this
+ * screen connects as a MediaController. Opening a media file from
+ * any list queues that list's media files in displayed order:
+ * playback auto-advances at track end, Next / Previous jump between
+ * tracks, the Up next list shows what follows (tap to jump), and
+ * shuffle / repeat (off / all / one) are one tap away. Per-file
+ * positions are saved and resumed (the service saves them too).
  *
- * Background playback (media service) is still deferred — leaving
- * this screen stops playback; positions are kept for resume.
+ * Audio keeps playing when the user leaves this screen or the app,
+ * controlled from the media notification. Video keeps foreground
+ * behavior: it pauses when the screen is left or the app goes to
+ * background.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -149,98 +155,139 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
         if (base.any { it.absolutePath == startFile.absolutePath }) base else listOf(startFile)
     }
     val queuePaths = remember(effectiveQueue) { effectiveQueue.map { it.absolutePath } }
-    val startIndex = remember(queuePaths, startFile) {
-        if (PlaybackSession.queuePaths == queuePaths) {
-            PlaybackSession.index.coerceIn(0, effectiveQueue.lastIndex)
-        } else {
-            effectiveQueue.indexOfFirst { it.absolutePath == startFile.absolutePath }
-                .takeIf { it >= 0 } ?: 0
+    val targetIndex = remember(queuePaths, startFile) {
+        effectiveQueue.indexOfFirst { it.absolutePath == startFile.absolutePath }
+            .takeIf { it >= 0 } ?: 0
+    }
+
+    // Notification permission is requested contextually on first
+    // play (API 33+); playback continues even if it is denied.
+    val notificationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(
+                context, Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 
-    var currentIndex by remember { mutableIntStateOf(startIndex) }
+    // Connect to the playback service. The controller future is
+    // released when this screen leaves composition; the service (and
+    // its player) keeps running for background audio.
+    val controllerFuture = remember {
+        MediaController.Builder(
+            context,
+            SessionToken(context, ComponentName(context, PlaybackService::class.java))
+        ).buildAsync()
+    }
+    var controller by remember { mutableStateOf<MediaController?>(null) }
+    DisposableEffect(controllerFuture) {
+        controllerFuture.addListener(
+            { controller = controllerFuture.get() },
+            ContextCompat.getMainExecutor(context)
+        )
+        onDispose { MediaController.releaseFuture(controllerFuture) }
+    }
+
+    val player = controller
+
+    var currentIndex by remember { mutableIntStateOf(targetIndex) }
     var isPlaying by remember { mutableStateOf(true) }
-    var shuffle by remember { mutableStateOf(PlaybackSession.shuffle) }
-    var repeatMode by remember { mutableIntStateOf(PlaybackSession.repeatMode) }
+    var shuffle by remember { mutableStateOf(false) }
+    var repeatMode by remember { mutableIntStateOf(Player.REPEAT_MODE_OFF) }
     var fullscreen by remember { mutableStateOf(false) }
     var durations by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
+    var timelineVersion by remember { mutableIntStateOf(0) }
 
     val currentFile = effectiveQueue.getOrElse(currentIndex) { startFile }
     val isVideo = remember(currentFile) { isVideoFile(currentFile) }
 
-    val player = remember(queuePaths) {
-        ExoPlayer.Builder(context).build().apply {
-            val items = effectiveQueue.map { file ->
-                MediaItem.Builder()
-                    .setUri(android.net.Uri.fromFile(file))
-                    .setMediaMetadata(
-                        MediaMetadata.Builder().setTitle(file.name).build()
-                    )
-                    .build()
-            }
-            val resumeAt = PlaybackPositions.get(context, effectiveQueue[startIndex])
-            setMediaItems(items, startIndex, resumeAt)
-            shuffleModeEnabled = PlaybackSession.shuffle
-            repeatMode = PlaybackSession.repeatMode
-            prepare()
-            playWhenReady = true
+    // Load (or adopt) the queue in the service player. If the service
+    // already holds this exact queue (audio playing in background),
+    // keep it seamless: jump only when a different track was tapped.
+    LaunchedEffect(player) {
+        val p = player ?: return@LaunchedEffect
+        val existingIds = (0 until p.mediaItemCount).map {
+            p.getMediaItemAt(it).mediaId
         }
+        if (existingIds == queuePaths) {
+            shuffle = p.shuffleModeEnabled
+            repeatMode = p.repeatMode
+            currentIndex = p.currentMediaItemIndex
+            if (p.currentMediaItemIndex != targetIndex) {
+                p.seekTo(
+                    targetIndex,
+                    PlaybackPositions.get(context, effectiveQueue[targetIndex])
+                )
+            }
+            p.play()
+        } else {
+            val items = withContext(Dispatchers.IO) {
+                effectiveQueue.mapIndexed { index, file ->
+                    buildMediaItem(file, withArtwork = index < 60)
+                }
+            }
+            p.setMediaItems(
+                items,
+                targetIndex,
+                PlaybackPositions.get(context, effectiveQueue[targetIndex])
+            )
+            p.prepare()
+            p.play()
+        }
+        currentIndex = p.currentMediaItemIndex
     }
 
-    // Track changes: keep UI state, session memory and per-file
-    // resume in sync. A track reached by next/previous/auto-advance
-    // resumes at its saved position (finished tracks were saved as 0).
+    // Track changes: keep UI state and per-file resume in sync. A
+    // track reached by next/previous/auto-advance resumes at its
+    // saved position (finished tracks were saved as 0).
     DisposableEffect(player) {
-        var resumedForIndex = startIndex
+        val p = player ?: return@DisposableEffect onDispose { }
+        var resumedForIndex = targetIndex
         val listener = object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                currentIndex = player.currentMediaItemIndex
-                PlaybackSession.index = currentIndex
+                currentIndex = p.currentMediaItemIndex
                 if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT &&
-                    currentIndex != resumedForIndex
+                    currentIndex != resumedForIndex &&
+                    currentIndex in effectiveQueue.indices
                 ) {
                     resumedForIndex = currentIndex
                     val saved = PlaybackPositions.get(
                         context, effectiveQueue[currentIndex]
                     )
-                    if (saved > 1500) player.seekTo(saved)
+                    if (saved > 1500) p.seekTo(saved)
                 }
             }
 
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
             }
-        }
-        player.addListener(listener)
-        onDispose {
-            player.removeListener(listener)
-            val index = player.currentMediaItemIndex
-            if (index in effectiveQueue.indices) {
-                PlaybackPositions.saveLive(
-                    context, effectiveQueue[index],
-                    player.currentPosition, player.duration
-                )
+
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                timelineVersion++
             }
-            PlaybackSession.queuePaths = queuePaths
-            PlaybackSession.index = index.coerceIn(0, effectiveQueue.lastIndex)
-            PlaybackSession.shuffle = player.shuffleModeEnabled
-            PlaybackSession.repeatMode = player.repeatMode
-            player.release()
+        }
+        p.addListener(listener)
+        onDispose {
+            p.removeListener(listener)
+            // Video keeps foreground behavior: leaving the player
+            // screen pauses it. Audio keeps playing in background.
+            val path = p.currentMediaItem?.mediaId
+            if (path != null && isVideoFile(File(path))) {
+                p.pause()
+            }
         }
     }
 
-    // Persist the live position once a second so leaving mid-track
-    // (or the app being killed) still resumes correctly.
-    LaunchedEffect(player) {
-        while (true) {
-            delay(1000)
-            val index = player.currentMediaItemIndex
-            if (index in effectiveQueue.indices) {
-                PlaybackPositions.saveLive(
-                    context, effectiveQueue[index],
-                    player.currentPosition, player.duration
-                )
-            }
+    // App to background (Home / recents) also pauses video.
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        val path = player?.currentMediaItem?.mediaId
+        if (player != null && path != null && isVideoFile(File(path))) {
+            player.pause()
         }
     }
 
@@ -270,14 +317,14 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
     DisposableEffect(fullscreen) {
         val window = activity?.window
         if (window != null) {
-            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            val controllerInsets = WindowCompat.getInsetsController(window, window.decorView)
             if (fullscreen) {
-                controller.hide(WindowInsetsCompat.Type.systemBars())
-                controller.systemBarsBehavior =
+                controllerInsets.hide(WindowInsetsCompat.Type.systemBars())
+                controllerInsets.systemBarsBehavior =
                     WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             } else {
-                controller.show(WindowInsetsCompat.Type.systemBars())
+                controllerInsets.show(WindowInsetsCompat.Type.systemBars())
                 activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
         }
@@ -288,6 +335,50 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
                     .show(WindowInsetsCompat.Type.systemBars())
             }
         }
+    }
+
+    // Upcoming tracks in true playback order (shuffle/repeat aware),
+    // walked through the player's timeline.
+    val upNextIndices = remember(currentIndex, shuffle, repeatMode, timelineVersion, effectiveQueue, player) {
+        val result = mutableListOf<Int>()
+        val timeline = player?.currentTimeline
+        if (timeline != null && !timeline.isEmpty) {
+            var next = timeline.getNextWindowIndex(currentIndex, repeatMode, shuffle)
+            while (next != C.INDEX_UNSET && result.size < effectiveQueue.size) {
+                result.add(next)
+                next = timeline.getNextWindowIndex(next, repeatMode, shuffle)
+            }
+        }
+        result
+    }
+
+    if (player == null) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = { Text(startFile.name, maxLines = 1) },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
+                        }
+                    }
+                )
+            }
+        ) { padding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator()
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text("Starting player…", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+        return
     }
 
     fun jumpTo(index: Int) {
@@ -327,21 +418,6 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
             }
         }
         return
-    }
-
-    // Upcoming tracks in true playback order (shuffle/repeat aware),
-    // walked through the player's timeline.
-    val upNextIndices = remember(currentIndex, shuffle, repeatMode, effectiveQueue) {
-        val result = mutableListOf<Int>()
-        val timeline = player.currentTimeline
-        if (!timeline.isEmpty) {
-            var next = timeline.getNextWindowIndex(currentIndex, repeatMode, shuffle)
-            while (next != C.INDEX_UNSET && result.size < effectiveQueue.size) {
-                result.add(next)
-                next = timeline.getNextWindowIndex(next, repeatMode, shuffle)
-            }
-        }
-        result
     }
 
     Scaffold(
@@ -492,8 +568,9 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
                 Text(currentFile.name, style = MaterialTheme.typography.titleMedium)
                 Text(
                     "Track ${currentIndex + 1} of ${effectiveQueue.size}. " +
-                        "Position is saved per file — reopening resumes where you " +
-                        "stopped. Playback stops when you leave this screen. " +
+                        "Audio keeps playing in the background — control it " +
+                        "from the notification. Video pauses when you leave. " +
+                        "Position is saved per file. " +
                         "Use ⋮ → Open with for another player.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant

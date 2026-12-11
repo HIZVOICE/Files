@@ -1,0 +1,261 @@
+package com.hizvoice.filemanger.ui.components
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Android
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Article
+import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.VideoFile
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import coil3.ImageLoader
+import coil3.compose.AsyncImage
+import coil3.decode.VideoFrameDecoder
+import com.hizvoice.filemanger.data.FileEntry
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/**
+ * Round selection checkbox (V1.0.2): circular outline when unchecked,
+ * filled circle with a check when selected. Replaces the square
+ * Material Checkbox everywhere selection appears (file rows, junk
+ * scan, duplicate finder).
+ */
+@Composable
+fun RoundCheckbox(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val primary = MaterialTheme.colorScheme.primary
+    val outline = MaterialTheme.colorScheme.outline
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(40.dp)
+            .toggleable(value = checked, role = Role.Checkbox) { onCheckedChange(it) }
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(24.dp)
+                .clip(CircleShape)
+                .background(if (checked) primary else Color.Transparent)
+                .border(2.dp, if (checked) primary else outline, CircleShape)
+        ) {
+            if (checked) {
+                Icon(
+                    Icons.Filled.Check,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "bmp")
+private val VIDEO_EXTENSIONS = setOf("mp4", "mkv", "webm", "mov", "avi", "3gp", "m4v")
+private val AUDIO_EXTENSIONS = setOf("mp3", "flac", "wav", "ogg", "m4a", "aac", "opus")
+private val ARCHIVE_EXTENSIONS = setOf("zip", "7z", "rar", "tar", "gz", "xz", "bz2")
+private val APK_EXTENSIONS = setOf("apk", "xapk", "apks", "apkm")
+private val TEXT_EXTENSIONS = setOf("txt", "md", "log")
+private val OFFICE_EXTENSIONS = setOf("doc", "docx", "ppt", "pptx", "xls", "xlsx", "odt", "ods", "odp")
+
+private fun typeIcon(entry: FileEntry): ImageVector = when {
+    entry.isDirectory -> Icons.Filled.Folder
+    entry.extension in IMAGE_EXTENSIONS -> Icons.Filled.Image
+    entry.extension in VIDEO_EXTENSIONS -> Icons.Filled.VideoFile
+    entry.extension in AUDIO_EXTENSIONS -> Icons.Filled.Audiotrack
+    entry.extension == "pdf" -> Icons.Filled.PictureAsPdf
+    entry.extension in ARCHIVE_EXTENSIONS -> Icons.Filled.Archive
+    entry.extension in APK_EXTENSIONS -> Icons.Filled.Android
+    entry.extension in TEXT_EXTENSIONS -> Icons.Filled.Article
+    entry.extension in OFFICE_EXTENSIONS -> Icons.Filled.Description
+    else -> Icons.Filled.InsertDriveFile
+}
+
+/** Shared Coil loader with video-frame decoding for thumbnails. */
+private var thumbnailLoaderInstance: ImageLoader? = null
+
+private fun thumbnailLoader(context: Context): ImageLoader =
+    thumbnailLoaderInstance ?: ImageLoader.Builder(context.applicationContext)
+        .components { add(VideoFrameDecoder.Factory()) }
+        .build()
+        .also { thumbnailLoaderInstance = it }
+
+/**
+ * Small in-memory cache of embedded audio artwork (path -> bitmap,
+ * null = no artwork). Capped so long lists cannot grow it forever.
+ */
+private object ArtworkCache {
+    private const val MAX_ENTRIES = 60
+    private val cache = LinkedHashMap<String, Bitmap?>()
+
+    @Synchronized
+    fun get(path: String): Bitmap?? = if (cache.containsKey(path)) cache[path] else null
+
+    @Synchronized
+    fun has(path: String): Boolean = cache.containsKey(path)
+
+    @Synchronized
+    fun put(path: String, bitmap: Bitmap?) {
+        cache[path] = bitmap
+        while (cache.size > MAX_ENTRIES) {
+            cache.remove(cache.keys.first())
+        }
+    }
+}
+
+private fun loadArtwork(file: File): Bitmap? = try {
+    val retriever = MediaMetadataRetriever()
+    retriever.setDataSource(file.absolutePath)
+    val bytes = retriever.embeddedPicture
+    retriever.release()
+    bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+} catch (_: Exception) {
+    null
+}
+
+@Composable
+private fun IconBox(icon: ImageVector, modifier: Modifier = Modifier) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(44.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(24.dp)
+        )
+    }
+}
+
+/**
+ * Leading visual for a file row (V1.0.2): real thumbnails for
+ * images and videos, embedded artwork for audio, and a distinct
+ * type icon in a tinted container for everything else. Fixed 44dp
+ * so row height stays consistent. Thumbnails load async via Coil
+ * (cached); the type icon shows behind while loading and on error.
+ */
+@Composable
+fun FileLeadingVisual(entry: FileEntry, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val shape = RoundedCornerShape(10.dp)
+    when {
+        entry.isDirectory -> IconBox(Icons.Filled.Folder, modifier)
+
+        entry.extension in IMAGE_EXTENSIONS -> {
+            Box(modifier = modifier.size(44.dp)) {
+                IconBox(Icons.Filled.Image)
+                AsyncImage(
+                    model = Uri.fromFile(entry.file),
+                    imageLoader = thumbnailLoader(context),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(shape)
+                )
+            }
+        }
+
+        entry.extension in VIDEO_EXTENSIONS -> {
+            Box(modifier = modifier.size(44.dp)) {
+                IconBox(Icons.Filled.VideoFile)
+                AsyncImage(
+                    model = Uri.fromFile(entry.file),
+                    imageLoader = thumbnailLoader(context),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(shape)
+                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary)
+                ) {
+                    Icon(
+                        Icons.Filled.PlayArrow,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(11.dp)
+                    )
+                }
+            }
+        }
+
+        entry.extension in AUDIO_EXTENSIONS -> {
+            val path = entry.file.absolutePath
+            val artwork by produceState<Bitmap?>(
+                initialValue = ArtworkCache.get(path),
+                key1 = path
+            ) {
+                if (!ArtworkCache.has(path)) {
+                    val loaded = withContext(Dispatchers.IO) { loadArtwork(entry.file) }
+                    ArtworkCache.put(path, loaded)
+                    value = loaded
+                }
+            }
+            val bitmap = artwork
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = modifier
+                        .size(44.dp)
+                        .clip(shape)
+                )
+            } else {
+                IconBox(Icons.Filled.Audiotrack, modifier)
+            }
+        }
+
+        else -> IconBox(typeIcon(entry), modifier)
+    }
+}

@@ -28,8 +28,10 @@ V1.0 (2026-12-11) — the V1 roadmap build:
 - **Media player** — Media3 ExoPlayer for video/audio in-app with a
   real queue: opening a file queues its list, playback auto-advances,
   Next/Previous, Up next list, shuffle and repeat (off/all/one), seek
-  bar, fullscreen video, per-file resume positions. (Background
-  playback service is still to come.)
+  bar, fullscreen video, per-file resume positions. Audio keeps
+  playing in the background via a MediaSessionService with a media
+  notification (artwork + transport controls); video pauses when
+  you leave the player (V1.0.2).
 - **Category counts** — cached and shown instantly on Browse return;
   refreshed silently in the background (V1.0.1).
 - **XAPK/APKS install** — split bundles install through a
@@ -109,7 +111,7 @@ V0.1.1 was the redesign from the first phone test (2026-12-11):
 Marked `TODO V1` / `TODO V2` in code comments:
 
 - **Still to come:** payload.bin partition extraction (brotli/xz ops),
-  background media playback service, background copying with progress
+  background copying with progress
   notification, auto-grouping with preview (Clean tile), ZIP/7z
   browsing, Safe Folder, favourites.
 - **V2 — Office readers** (`office/OfficeReaderStub.kt`): Word, PowerPoint,

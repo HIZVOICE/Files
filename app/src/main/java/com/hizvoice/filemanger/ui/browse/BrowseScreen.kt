@@ -4,6 +4,11 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.webkit.MimeTypeMap
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -22,6 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Archive
@@ -53,7 +59,6 @@ import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.FilterChip
@@ -69,6 +74,7 @@ import androidx.compose.material3.SearchBar
 import androidx.compose.material3.SearchBarDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -98,6 +104,8 @@ import com.hizvoice.filemanger.data.SortOrder
 import com.hizvoice.filemanger.data.StorageInfo
 import com.hizvoice.filemanger.data.TrashRepository
 import com.hizvoice.filemanger.rom.PayloadBin
+import com.hizvoice.filemanger.ui.components.FileLeadingVisual
+import com.hizvoice.filemanger.ui.components.RoundCheckbox
 import com.hizvoice.filemanger.ui.player.isMediaFile
 import com.hizvoice.filemanger.share.FtpServer
 import com.hizvoice.filemanger.ui.share.ShareSheet
@@ -459,7 +467,12 @@ fun BrowseScreen(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+            // Extra bottom padding in selection mode so the floating
+            // selection bar never covers the last row.
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                start = 16.dp, end = 16.dp, top = 16.dp,
+                bottom = if (selected.isNotEmpty()) 92.dp else 16.dp
+            ),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (!hasAccess) {
@@ -519,20 +532,60 @@ fun BrowseScreen(
                             modifier = Modifier.padding(16.dp)
                         )
                     } else {
-                        LazyColumn(modifier = Modifier.fillMaxSize()) {
-                            items(shownEntries) { entry ->
-                                FileRow(
-                                    entry = entry,
-                                    isSelected = selected.contains(entry.file),
-                                    selectionMode = selected.isNotEmpty(),
-                                    onToggleSelect = {
-                                        if (selected.contains(entry.file)) selected.remove(entry.file)
-                                        else selected.add(entry.file)
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                                    start = 16.dp, end = 16.dp, top = 8.dp,
+                                    bottom = if (selected.isNotEmpty()) 92.dp else 16.dp
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(shownEntries) { entry ->
+                                    FileRow(
+                                        entry = entry,
+                                        isSelected = selected.contains(entry.file),
+                                        selectionMode = selected.isNotEmpty(),
+                                        onToggleSelect = {
+                                            if (selected.contains(entry.file)) selected.remove(entry.file)
+                                            else selected.add(entry.file)
+                                        },
+                                        actions = rowActions(entry).copy(onOpen = {
+                                            searchExpanded = false
+                                            openEntry(entry)
+                                        })
+                                    )
+                                }
+                            }
+                            AnimatedVisibility(
+                                visible = selected.isNotEmpty(),
+                                enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+                                exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+                                modifier = Modifier.align(Alignment.BottomCenter)
+                            ) {
+                                FloatingSelectionBar(
+                                    count = selected.size,
+                                    onSelectAll = {
+                                        shownEntries.forEach {
+                                            if (!selected.contains(it.file)) selected.add(it.file)
+                                        }
                                     },
-                                    actions = rowActions(entry).copy(onOpen = {
-                                        searchExpanded = false
-                                        openEntry(entry)
-                                    })
+                                    onCopy = {
+                                        clipboard = selected.toList(); clipboardMove = false
+                                        selected.clear()
+                                        showMessage("Copied — open a folder and tap Paste")
+                                    },
+                                    onMove = {
+                                        clipboard = selected.toList(); clipboardMove = true
+                                        selected.clear()
+                                        showMessage("Move ready — open the destination and tap Paste")
+                                    },
+                                    onShare = { shareFiles = selected.toList() },
+                                    onDelete = { deleteTargets = selected.toList() },
+                                    onClear = { selected.clear() },
+                                    modifier = Modifier.padding(
+                                        start = 16.dp, end = 16.dp, bottom = 12.dp
+                                    )
                                 )
                             }
                         }
@@ -583,38 +636,8 @@ fun BrowseScreen(
                 }
             }
 
-            if (selected.isNotEmpty()) {
-                item {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("${selected.size} selected", style = MaterialTheme.typography.titleMedium)
-                        Spacer(modifier = Modifier.weight(1f))
-                        TextButton(onClick = {
-                            shownEntries.forEach { if (!selected.contains(it.file)) selected.add(it.file) }
-                        }) { Text("Select all") }
-                        IconButton(onClick = {
-                            clipboard = selected.toList(); clipboardMove = false
-                            selected.clear()
-                            showMessage("Copied — open a folder and tap Paste")
-                        }) { Icon(Icons.Filled.ContentCopy, contentDescription = "Copy selected") }
-                        IconButton(onClick = {
-                            clipboard = selected.toList(); clipboardMove = true
-                            selected.clear()
-                            showMessage("Move ready — open the destination and tap Paste")
-                        }) { Icon(Icons.Filled.DriveFileMove, contentDescription = "Move selected") }
-                        IconButton(onClick = { shareFiles = selected.toList() }) {
-                            Icon(Icons.Filled.Share, contentDescription = "Share selected")
-                        }
-                        IconButton(onClick = { deleteTargets = selected.toList() }) {
-                            Icon(Icons.Filled.Delete, contentDescription = "Delete selected")
-                        }
-                        TextButton(onClick = { selected.clear() }) { Text("Clear") }
-                    }
-                }
-            }
+            // Selection actions live in the floating bottom bar
+            // (V1.0.2) — see FloatingSelectionBar overlay below.
 
             if (clipboard.isNotEmpty() && categoryFilter == null && query.isBlank()) {
                 item {
@@ -694,8 +717,43 @@ fun BrowseScreen(
 
         SnackbarHost(
             hostState = snackbarHostState,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp)
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(16.dp)
+                .padding(bottom = if (selected.isNotEmpty()) 76.dp else 0.dp)
         )
+
+        // V1.0.2: floating selection bar pinned at the bottom,
+        // always visible while scrolling/selecting. It overlays the
+        // list (bottom content padding keeps the last row clear) and
+        // sits above the tab bar; tab-bar auto-hide never hides it.
+        AnimatedVisibility(
+            visible = selected.isNotEmpty(),
+            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            FloatingSelectionBar(
+                count = selected.size,
+                onSelectAll = {
+                    shownEntries.forEach { if (!selected.contains(it.file)) selected.add(it.file) }
+                },
+                onCopy = {
+                    clipboard = selected.toList(); clipboardMove = false
+                    selected.clear()
+                    showMessage("Copied — open a folder and tap Paste")
+                },
+                onMove = {
+                    clipboard = selected.toList(); clipboardMove = true
+                    selected.clear()
+                    showMessage("Move ready — open the destination and tap Paste")
+                },
+                onShare = { shareFiles = selected.toList() },
+                onDelete = { deleteTargets = selected.toList() },
+                onClear = { selected.clear() },
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
+            )
+        }
         }
     }
 
@@ -1125,15 +1183,14 @@ internal fun FileRow(
             modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp)
         ) {
             if (selectionMode) {
-                Checkbox(
+                RoundCheckbox(
                     checked = isSelected,
                     onCheckedChange = { onToggleSelect() }
                 )
             }
-            Icon(
-                if (entry.isDirectory) Icons.Filled.Folder else Icons.Filled.InsertDriveFile,
-                contentDescription = null
-            )
+            // V1.0.2: real thumbnails / per-type icons instead of one
+            // generic document icon for everything.
+            FileLeadingVisual(entry)
             Column(modifier = Modifier.weight(1f).padding(start = 12.dp)) {
                 Text(entry.name, style = MaterialTheme.typography.bodyLarge)
                 Text(
@@ -1211,6 +1268,70 @@ internal fun FileRow(
                     }
                 }
                 Spacer(modifier = Modifier.height(24.dp))
+            }
+        }
+    }
+}
+
+/**
+ * Floating selection bar (V1.0.2): pinned at the bottom above the
+ * tab bar, always visible while scrolling/selecting. Carries the
+ * count, Select all, Copy, Move, Share, Delete (to Recycle Bin)
+ * and Clear. Shared by Browse (incl. search results) and Recent.
+ */
+@Composable
+internal fun FloatingSelectionBar(
+    count: Int,
+    onSelectAll: () -> Unit,
+    onCopy: () -> Unit,
+    onMove: () -> Unit,
+    onShare: () -> Unit,
+    onDelete: () -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 3.dp,
+        shadowElevation = 8.dp
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+        ) {
+            Text(
+                "$count selected",
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                modifier = Modifier.padding(start = 8.dp)
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            TextButton(
+                onClick = onSelectAll,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                    horizontal = 6.dp, vertical = 0.dp
+                )
+            ) { Text("Select all", maxLines = 1) }
+            IconButton(onClick = onCopy, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Filled.ContentCopy, contentDescription = "Copy selected")
+            }
+            IconButton(onClick = onMove, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Filled.DriveFileMove, contentDescription = "Move selected")
+            }
+            IconButton(onClick = onShare, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Filled.Share, contentDescription = "Share selected")
+            }
+            IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    Icons.Filled.Delete,
+                    contentDescription = "Delete selected",
+                    tint = MaterialTheme.colorScheme.error
+                )
+            }
+            IconButton(onClick = onClear, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Filled.Close, contentDescription = "Clear selection")
             }
         }
     }
