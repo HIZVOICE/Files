@@ -174,6 +174,16 @@ fun BrowseScreen(
     var propertiesTarget by remember { mutableStateOf<FileEntry?>(null) }
 
     var entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
+    // V1.0.1: entries/loadedKey are screen-local remember state, so
+    // they reset whenever Browse leaves composition; without the
+    // process-lifetime BrowseEntriesCache (bottom of this file) every
+    // return rendered entries=emptyList() as "Nothing here" until the
+    // load landed. shownEntries only ever holds the list for the
+    // exact current key, so a folder can never show the previous
+    // folder's files, and "Nothing here" renders only after a load
+    // for that key has completed. (Fix ported from the verified
+    // counts-fix prep, 2026-12-11.)
+    var loadedKey by remember { mutableStateOf<BrowseEntriesKey?>(null) }
     // V1.0.1: start from the persisted counts so the grid shows real
     // numbers instantly (cold start and returns from the player); the
     // recount below refreshes silently. countsLoaded only gates the
@@ -187,14 +197,50 @@ fun BrowseScreen(
     val atHome = query.isBlank() && categoryFilter == null &&
         roots.any { it.absolutePath == currentDir.absolutePath }
 
+    // One key captures every input the entries load depends on, so
+    // the cache lookup, the load effect and the "loaded" flag can
+    // never disagree about which list is current. Sort, the hidden
+    // toggle, the mounted roots and the access grant are all in the
+    // key: changing any of them is a different list, never a stale
+    // one shown as current.
+    val entriesKey = BrowseEntriesKey(
+        folderPath = currentDir.absolutePath,
+        query = query,
+        category = categoryFilter,
+        sort = sort,
+        showHidden = showHidden,
+        hasAccess = hasAccess,
+        rootsKey = roots.joinToString("|") { it.absolutePath }
+    )
+    val cachedEntries = BrowseEntriesCache.get(entriesKey)
+    // True once any load for this exact key has completed — either
+    // in this composition (loadedKey) or earlier in this process
+    // (cache hit). Only then may an empty list read "Nothing here".
+    val entriesLoaded = loadedKey == entriesKey || cachedEntries != null
+    val shownEntries =
+        if (loadedKey == entriesKey) entries else cachedEntries ?: emptyList()
+
     fun showMessage(message: String) {
         scope.launch { snackbarHostState.showSnackbar(message) }
     }
 
-    fun refresh() { refreshKey++ }
+    fun refresh() {
+        // refresh() runs only after a mutation (paste / rename /
+        // delete), and a mutation can change any list — folder,
+        // category or search — so drop every cached list. The
+        // current list stays on screen via entries/loadedKey until
+        // the reload lands; no other view can serve a pre-mutation
+        // list afterwards.
+        BrowseEntriesCache.clear()
+        refreshKey++
+    }
 
-    LaunchedEffect(currentDir, query, sort, categoryFilter, roots, refreshKey, showHidden) {
-        entries = withContext(Dispatchers.IO) {
+    // Silent background refresh: the cached list for this key (if
+    // any) stays on screen until the fresh one lands, then swaps in
+    // and re-caches. entriesKey already carries currentDir / query /
+    // sort / categoryFilter / roots / showHidden / hasAccess.
+    LaunchedEffect(entriesKey, refreshKey) {
+        val fresh = withContext(Dispatchers.IO) {
             when {
                 query.isNotBlank() -> {
                     val fromStore = MediaStoreRepository.search(context, query, showHidden = showHidden)
@@ -211,6 +257,9 @@ fun BrowseScreen(
                 else -> FileRepository.listDir(currentDir, sort, showHidden)
             }
         }
+        BrowseEntriesCache.put(entriesKey, fresh)
+        entries = fresh
+        loadedKey = entriesKey
     }
     LaunchedEffect(refreshKey, showHidden) {
         val fresh = withContext(Dispatchers.IO) {
@@ -266,7 +315,7 @@ fun BrowseScreen(
             categoryFilter = null
         } else {
             // Queue = this list's media files in displayed order.
-            val mediaQueue = entries.filter { !it.isDirectory && isMediaFile(it.file) }
+            val mediaQueue = shownEntries.filter { !it.isDirectory && isMediaFile(it.file) }
                 .map { it.file }
             openFile(context, entry, handlers, { infoMessage = it }, mediaQueue)
         }
@@ -461,9 +510,17 @@ fun BrowseScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.padding(16.dp)
                         )
+                    } else if (shownEntries.isEmpty()) {
+                        // Same rule as the main list: "Nothing here"
+                        // only after this query's load has landed.
+                        Text(
+                            if (entriesLoaded) "Nothing here" else "Loading…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(16.dp)
+                        )
                     } else {
                         LazyColumn(modifier = Modifier.fillMaxSize()) {
-                            items(entries) { entry ->
+                            items(shownEntries) { entry ->
                                 FileRow(
                                     entry = entry,
                                     isSelected = selected.contains(entry.file),
@@ -536,7 +593,7 @@ fun BrowseScreen(
                         Text("${selected.size} selected", style = MaterialTheme.typography.titleMedium)
                         Spacer(modifier = Modifier.weight(1f))
                         TextButton(onClick = {
-                            entries.forEach { if (!selected.contains(it.file)) selected.add(it.file) }
+                            shownEntries.forEach { if (!selected.contains(it.file)) selected.add(it.file) }
                         }) { Text("Select all") }
                         IconButton(onClick = {
                             clipboard = selected.toList(); clipboardMove = false
@@ -604,17 +661,24 @@ fun BrowseScreen(
                 item { Text("All files", style = MaterialTheme.typography.titleMedium) }
             }
 
-            if (entries.isEmpty()) {
+            if (shownEntries.isEmpty()) {
                 item {
                     Text(
-                        if (hasAccess) "Nothing here" else "Grant All Files Access to see files",
+                        // "Nothing here" only once a load for this
+                        // exact key has completed; before that the
+                        // list is still loading, not empty.
+                        when {
+                            !hasAccess -> "Grant All Files Access to see files"
+                            !entriesLoaded -> "Loading…"
+                            else -> "Nothing here"
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.padding(vertical = 12.dp)
                     )
                 }
             }
 
-            items(entries) { entry ->
+            items(shownEntries) { entry ->
                 FileRow(
                     entry = entry,
                     isSelected = selected.contains(entry.file),
@@ -1184,4 +1248,54 @@ internal fun ActionChip(
             AssistChipDefaults.assistChipColors()
         }
     )
+}
+
+// ---- Entries cache (V1.0.1) ---------------------------------------------
+
+/**
+ * Everything one Browse list depends on. Two lists are the same
+ * list only when every field matches, so a cached list can never be
+ * shown for a different folder, query, category, sort, hidden
+ * setting, mounted-root set or access state.
+ */
+private data class BrowseEntriesKey(
+    val folderPath: String,
+    val query: String,
+    val category: FileCategory?,
+    val sort: SortOrder,
+    val showHidden: Boolean,
+    val hasAccess: Boolean,
+    val rootsKey: String
+)
+
+/**
+ * Last-known Browse lists for this process, keyed by
+ * [BrowseEntriesKey]. An object (not remember state) so it
+ * survives Browse leaving composition on tab/screen switches —
+ * that reset is what flashed "Nothing here" on every return.
+ * In-memory only, deliberately: folder/category/search lists are
+ * too large and too volatile to persist like the category counts.
+ * After a process restart the first load shows "Loading…" instead.
+ *
+ * Bounded: category lists cap at 300 entries and search at 200
+ * (MediaStoreRepository / FileRepository limits), a folder list is
+ * one directory's children, and at most [MAX_KEYS] lists are kept,
+ * eldest evicted first. All access is on the main thread
+ * (composition reads; the load effect writes after its IO block
+ * returns), so no synchronisation is needed. Mutations clear the
+ * whole cache via refresh() in BrowseScreen.
+ */
+private object BrowseEntriesCache {
+    private const val MAX_KEYS = 24
+    private val cache = linkedMapOf<BrowseEntriesKey, List<FileEntry>>()
+
+    fun get(key: BrowseEntriesKey): List<FileEntry>? = cache[key]
+
+    fun put(key: BrowseEntriesKey, entries: List<FileEntry>) {
+        cache.remove(key)
+        cache[key] = entries
+        while (cache.size > MAX_KEYS) cache.remove(cache.keys.first())
+    }
+
+    fun clear() = cache.clear()
 }

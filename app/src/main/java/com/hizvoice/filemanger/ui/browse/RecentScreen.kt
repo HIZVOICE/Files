@@ -85,6 +85,13 @@ fun RecentScreen(
     val internalRoot = remember { FileRepository.internalStorageRoot() }
     var sort by remember { mutableStateOf(Settings.sortOrder(context)) }
     var entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
+    // V1.0.1: same flash class as Browse — Recent leaves composition
+    // on tab switches, resetting entries to emptyList() and flashing
+    // "No recent files" until the query landed. RecentEntriesCache
+    // (bottom of file) keeps the last list per (sort, showHidden) for
+    // the process; shownEntries is only ever that key's list, and
+    // "No recent files" renders only after a load for the key.
+    var loadedKey by remember { mutableStateOf<Pair<SortOrder, Boolean>?>(null) }
 
     val selected = remember { mutableStateListOf<File>() }
     var clipboard by remember { mutableStateOf<List<File>>(emptyList()) }
@@ -104,17 +111,30 @@ fun RecentScreen(
         scope.launch { snackbarHostState.showSnackbar(message) }
     }
 
-    fun refresh() { refreshKey++ }
+    fun refresh() {
+        // Mutations (paste / rename / delete) can change the recent
+        // list; drop the cached copy before reloading.
+        RecentEntriesCache.clear()
+        refreshKey++
+    }
 
     // V1.0: hidden files off by default (Settings toggle reveals them);
     // Recent also applies the 1 KB floor inside both repositories.
     val showHidden = remember { Settings.showHidden(context) }
-    LaunchedEffect(sort, refreshKey, showHidden) {
-        entries = withContext(Dispatchers.IO) {
+    val entriesKey = sort to showHidden
+    val cachedEntries = RecentEntriesCache.get(entriesKey)
+    val entriesLoaded = loadedKey == entriesKey || cachedEntries != null
+    val shownEntries =
+        if (loadedKey == entriesKey) entries else cachedEntries ?: emptyList()
+    LaunchedEffect(entriesKey, refreshKey) {
+        val fresh = withContext(Dispatchers.IO) {
             val recent = MediaStoreRepository.recent(context, 100, showHidden)
                 .ifEmpty { FileRepository.recentFiles(internalRoot, 100, showHidden) }
             FileRepository.sortEntries(recent, sort)
         }
+        RecentEntriesCache.put(entriesKey, fresh)
+        entries = fresh
+        loadedKey = entriesKey
     }
 
     BackHandler(enabled = selected.isNotEmpty()) { selected.clear() }
@@ -191,7 +211,7 @@ fun RecentScreen(
     fun rowActions(entry: FileEntry) = RowActions(
         onOpen = {
             // Queue = Recent's media files in displayed order (V1.0.1).
-            val mediaQueue = entries.filter { !it.isDirectory && isMediaFile(it.file) }
+            val mediaQueue = shownEntries.filter { !it.isDirectory && isMediaFile(it.file) }
                 .map { it.file }
             openFile(context, entry, handlers, { infoMessage = it }, mediaQueue)
         },
@@ -268,7 +288,7 @@ fun RecentScreen(
                             Text("${selected.size} selected", style = MaterialTheme.typography.titleMedium)
                             Spacer(modifier = Modifier.weight(1f))
                             TextButton(onClick = {
-                                entries.forEach { if (!selected.contains(it.file)) selected.add(it.file) }
+                                shownEntries.forEach { if (!selected.contains(it.file)) selected.add(it.file) }
                             }) { Text("Select all") }
                             IconButton(onClick = {
                                 clipboard = selected.toList(); clipboardMove = false
@@ -311,17 +331,21 @@ fun RecentScreen(
                     }
                 }
 
-                if (entries.isEmpty()) {
+                if (shownEntries.isEmpty()) {
                     item {
                         Text(
-                            if (hasAccess) "No recent files" else "Grant All Files Access to see recent files",
+                            when {
+                                !hasAccess -> "Grant All Files Access to see recent files"
+                                !entriesLoaded -> "Loading…"
+                                else -> "No recent files"
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.padding(vertical = 12.dp)
                         )
                     }
                 }
 
-                items(entries) { entry ->
+                items(shownEntries) { entry ->
                     FileRow(
                         entry = entry,
                         isSelected = selected.contains(entry.file),
@@ -466,4 +490,22 @@ fun RecentScreen(
             confirmButton = { TextButton(onClick = { infoMessage = null }) { Text("OK") } }
         )
     }
+}
+
+/**
+ * Last-known Recent lists for this process, keyed by (sort,
+ * showHidden) — the only inputs the Recent load depends on. An
+ * object so it survives Recent leaving composition on tab
+ * switches. Main-thread access only, like BrowseEntriesCache.
+ */
+private object RecentEntriesCache {
+    private val cache = linkedMapOf<Pair<SortOrder, Boolean>, List<FileEntry>>()
+
+    fun get(key: Pair<SortOrder, Boolean>): List<FileEntry>? = cache[key]
+
+    fun put(key: Pair<SortOrder, Boolean>, entries: List<FileEntry>) {
+        cache[key] = entries
+    }
+
+    fun clear() = cache.clear()
 }
