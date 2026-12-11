@@ -13,7 +13,22 @@ else's app. Copy *features / ideas* only, reimplement them your way.
 - **Min SDK:** 30 (Android 11+), **Target SDK:** 35, **Compile SDK:** 35
 - **UI style:** Material 3 Expressive (dynamic colour on Android 12+)
 
-## What works (V0.1.3)
+## What works (V0.1.4)
+
+V0.1.4 (2026-12-11, from phone feedback):
+
+- **Top ⋮ menu** — Sort by (Name / Newest / Largest, checkmarked and
+  persisted) and **Settings** moved into a top overflow menu; the inline
+  sort row is gone.
+- **Settings screen** — Theme mode (System / Light / Dark) and a Dynamic
+  colour (Material You) toggle, applied immediately and persisted.
+- **FTP chip** — FTP left the Share sheet and now lives as a card in the
+  Categories grid; tapping it opens the FTP screen (start/stop, shows the
+  `ftp://` address and connection status, serves internal storage
+  read-only; keep Files open while transferring).
+- **Share cleanup** — folders no longer offer Share; file rows show only
+  the ⋮ button (Share lives in the file ⋮ menu); the Share sheet is now
+  system share chooser (Quick Share when available) + Copy path.
 
 V0.1.3 (2026-12-11, from phone screenshots):
 

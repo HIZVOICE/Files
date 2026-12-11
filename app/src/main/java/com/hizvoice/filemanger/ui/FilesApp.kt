@@ -25,10 +25,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.hizvoice.filemanger.data.Permissions
+import com.hizvoice.filemanger.data.ThemeMode
 import com.hizvoice.filemanger.ui.browse.BrowseScreen
 import com.hizvoice.filemanger.ui.onboarding.PermissionOnboardingScreen
 import com.hizvoice.filemanger.ui.clean.CleanScreen
+import com.hizvoice.filemanger.ui.ftp.FtpScreen
 import com.hizvoice.filemanger.ui.reader.TextReaderScreen
+import com.hizvoice.filemanger.ui.settings.SettingsScreen
 import java.io.File
 
 private enum class Tab(val label: String) { BROWSE("Browse"), CLEAN("Clean") }
@@ -38,9 +41,16 @@ private enum class Tab(val label: String) { BROWSE("Browse"), CLEAN("Clean") }
  * V0.1.3: bar uses default NavigationBar height + system insets (the
  * forced 56dp clipped icons), hides on scroll down / returns on scroll
  * up, and back on Clean returns to Browse instead of exiting.
+ * V0.1.4: Settings (theme) and FTP screens open as overlays from Browse;
+ * back returns to Browse. Theme state is owned by MainActivity.
  */
 @Composable
-fun FilesApp() {
+fun FilesApp(
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
+    dynamicColor: Boolean = true,
+    onThemeModeChange: (ThemeMode) -> Unit = {},
+    onDynamicColorChange: (Boolean) -> Unit = {}
+) {
     val context = LocalContext.current
     var showOnboarding by remember {
         mutableStateOf(
@@ -58,11 +68,31 @@ fun FilesApp() {
     var tab by remember { mutableStateOf(Tab.BROWSE) }
     var openTextFile by remember { mutableStateOf<File?>(null) }
     var barVisible by remember { mutableStateOf(true) }
+    var showSettings by remember { mutableStateOf(false) }
+    var showFtp by remember { mutableStateOf(false) }
 
     val textFile = openTextFile
     if (textFile != null) {
         BackHandler { openTextFile = null }
         TextReaderScreen(file = textFile, onBack = { openTextFile = null })
+        return
+    }
+
+    if (showSettings) {
+        BackHandler { showSettings = false }
+        SettingsScreen(
+            themeMode = themeMode,
+            dynamicColor = dynamicColor,
+            onThemeModeChange = onThemeModeChange,
+            onDynamicColorChange = onDynamicColorChange,
+            onBack = { showSettings = false }
+        )
+        return
+    }
+
+    if (showFtp) {
+        BackHandler { showFtp = false }
+        FtpScreen(onBack = { showFtp = false })
         return
     }
 
@@ -111,7 +141,9 @@ fun FilesApp() {
             when (tab) {
                 Tab.BROWSE -> BrowseScreen(
                     onOpenTextFile = { openTextFile = it },
-                    onBarVisibilityChange = { barVisible = it }
+                    onBarVisibilityChange = { barVisible = it },
+                    onOpenSettings = { showSettings = true },
+                    onOpenFtp = { showFtp = true }
                 )
                 Tab.CLEAN -> CleanScreen(
                     onBarVisibilityChange = { barVisible = it }

@@ -15,8 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Wifi
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
@@ -26,28 +24,24 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
-import com.hizvoice.filemanger.share.FtpServer
 import java.io.File
 import java.util.Locale
 
 /**
- * Per-file Share (V0.1.1) — replaces the old Share tab.
+ * Per-file Share (V0.1.1; trimmed in V0.1.4).
  *
- * Tapping Share on a file/folder opens this sheet:
+ * Files only — folders no longer offer Share (folder ⋮ menu dropped it).
  * - "Share via apps": system ACTION_SEND chooser. Quick Share appears
  *   automatically in the system sheet when the phone supports it —
  *   nothing Quick-Share-specific is hardcoded here.
- * - "FTP share": read-only FTP server (see FtpServer) for PC access.
  * - "Copy path": clipboard.
+ *
+ * FTP moved out of this sheet in V0.1.4: it now lives on its own screen
+ * behind the FTP chip in Categories (see ui/ftp/FtpScreen.kt).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -58,13 +52,6 @@ fun ShareSheet(
 ) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState()
-    var ftpAddress by remember { mutableStateOf<String?>(null) }
-    var ftpError by remember { mutableStateOf<String?>(null) }
-
-    // Dismissing the sheet stops the FTP server.
-    DisposableEffect(Unit) {
-        onDispose { FtpServer.stop() }
-    }
 
     val onlyFolders = files.isNotEmpty() && files.all { it.isDirectory }
     val title = when {
@@ -86,7 +73,7 @@ fun ShareSheet(
                 headlineContent = { Text("Share via apps") },
                 supportingContent = {
                     Text(
-                        if (onlyFolders) "Folders can't go through apps — use FTP share"
+                        if (onlyFolders) "Folders can't go through apps — select files to share"
                         else "Messages, email, Drive, Quick Share if available…"
                     )
                 },
@@ -98,47 +85,6 @@ fun ShareSheet(
                     shareViaApps(context, files) { onInfo(it) }
                     onDismiss()
                 }) { Text("Open share sheet") }
-            }
-
-            ListItem(
-                headlineContent = { Text("FTP share to PC") },
-                supportingContent = {
-                    Text(
-                        when {
-                            ftpAddress != null -> "Serving ${ftpRootFor(files).absolutePath}"
-                            ftpError != null -> ftpError!!
-                            else -> "Read-only FTP on your Wi-Fi — no account, no cloud"
-                        }
-                    )
-                },
-                leadingContent = { Icon(Icons.Filled.Wifi, contentDescription = null) },
-                modifier = Modifier.fillMaxWidth()
-            )
-            if (ftpAddress == null) {
-                TextButton(onClick = {
-                    val ip = FtpServer.start(ftpRootFor(files))
-                    if (ip != null) {
-                        ftpAddress = "ftp://$ip:${FtpServer.PORT}"
-                        ftpError = null
-                    } else {
-                        ftpError = "No Wi-Fi address found — connect to Wi-Fi and try again."
-                    }
-                }) { Text("Start FTP server") }
-            } else {
-                Text(
-                    ftpAddress!!,
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.padding(vertical = 4.dp)
-                )
-                Text(
-                    "Open this address in a PC file manager or FTP client on the same Wi-Fi. " +
-                        "Keep Files open while transferring — closing this sheet stops the server.",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Button(onClick = {
-                    FtpServer.stop()
-                    ftpAddress = null
-                }) { Text("Stop FTP server") }
             }
 
             ListItem(
@@ -160,16 +106,10 @@ fun ShareSheet(
     }
 }
 
-private fun ftpRootFor(files: List<File>): File {
-    val first = files.firstOrNull() ?: return File("/")
-    return if (files.size == 1 && first.isDirectory) first
-    else first.parentFile ?: first
-}
-
 private fun shareViaApps(context: Context, files: List<File>, onInfo: (String) -> Unit) {
     val shareable = files.filter { it.isFile }
     if (shareable.isEmpty()) {
-        onInfo("Nothing shareable selected — folders go through FTP share.")
+        onInfo("Nothing shareable selected — select files to share.")
         return
     }
     val uris = ArrayList<Uri>()

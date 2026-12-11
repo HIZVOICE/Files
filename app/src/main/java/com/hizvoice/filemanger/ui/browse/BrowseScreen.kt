@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
@@ -43,14 +44,17 @@ import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SdCard
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VideoFile
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -83,9 +87,11 @@ import com.hizvoice.filemanger.data.FileEntry
 import com.hizvoice.filemanger.data.FileRepository
 import com.hizvoice.filemanger.data.MediaStoreRepository
 import com.hizvoice.filemanger.data.Permissions
+import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.data.SortOrder
 import com.hizvoice.filemanger.data.StorageInfo
 import com.hizvoice.filemanger.rom.PayloadBinStub
+import com.hizvoice.filemanger.share.FtpServer
 import com.hizvoice.filemanger.ui.share.ShareSheet
 import java.io.File
 import java.io.FileInputStream
@@ -99,17 +105,22 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 
 /**
- * Browse (V0.1.3):
+ * Browse (V0.1.4):
+ * - Top ⋮ menu: Sort by (Name / Newest / Largest, persisted) + Settings
+ * - Categories grid + FTP chip (opens the FTP screen)
  * - MediaStore-backed categories / Recent / Search (deep media counts right)
- * - Per-file overflow menu: Open with, Copy, Move, Select, Share, Rename,
- *   Delete, Properties; clipboard with Paste bar + progress
+ * - Per-file overflow menu: Open with, Copy, Move, Select, Share (files
+ *   only — folders dropped Share), Rename, Delete, Properties; clipboard
+ *   with Paste bar + progress. Rows show only the ⋮ button.
  * - Back-gesture ladder; bottom bar hides on scroll down, returns on up
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BrowseScreen(
     onOpenTextFile: (File) -> Unit,
-    onBarVisibilityChange: (Boolean) -> Unit = {}
+    onBarVisibilityChange: (Boolean) -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+    onOpenFtp: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -123,7 +134,13 @@ fun BrowseScreen(
     var currentDir by remember { mutableStateOf(internalRoot) }
     var query by remember { mutableStateOf("") }
     var searchExpanded by remember { mutableStateOf(false) }
-    var sort by remember { mutableStateOf(SortOrder.NAME) }
+    var sort by remember { mutableStateOf(Settings.sortOrder(context)) }
+    var topMenuExpanded by remember { mutableStateOf(false) }
+
+    fun setSort(order: SortOrder) {
+        sort = order
+        Settings.setSortOrder(context, order)
+    }
     var categoryFilter by remember { mutableStateOf<FileCategory?>(null) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
     var shareFiles by remember { mutableStateOf<List<File>?>(null) }
@@ -294,7 +311,68 @@ fun BrowseScreen(
         onProperties = { propertiesTarget = entry }
     )
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        // ---- Top bar: title + ⋮ menu (Sort by / Settings) --------------
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp)
+        ) {
+            Text(
+                "Files",
+                style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.weight(1f)
+            )
+            Box {
+                IconButton(onClick = { topMenuExpanded = true }) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "More options")
+                }
+                DropdownMenu(
+                    expanded = topMenuExpanded,
+                    onDismissRequest = { topMenuExpanded = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Sort by") },
+                        onClick = {},
+                        enabled = false
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Name") },
+                        leadingIcon = {
+                            if (sort == SortOrder.NAME) {
+                                Icon(Icons.Filled.Check, contentDescription = null)
+                            }
+                        },
+                        onClick = { setSort(SortOrder.NAME); topMenuExpanded = false }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Newest") },
+                        leadingIcon = {
+                            if (sort == SortOrder.DATE_NEWEST) {
+                                Icon(Icons.Filled.Check, contentDescription = null)
+                            }
+                        },
+                        onClick = { setSort(SortOrder.DATE_NEWEST); topMenuExpanded = false }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Largest") },
+                        leadingIcon = {
+                            if (sort == SortOrder.SIZE) {
+                                Icon(Icons.Filled.Check, contentDescription = null)
+                            }
+                        },
+                        onClick = { setSort(SortOrder.SIZE); topMenuExpanded = false }
+                    )
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = { Text("Settings") },
+                        leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                        onClick = { topMenuExpanded = false; onOpenSettings() }
+                    )
+                }
+            }
+        }
+
+        Box(modifier = Modifier.weight(1f)) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -382,22 +460,24 @@ fun BrowseScreen(
                 }
                 item { Text("Categories", style = MaterialTheme.typography.titleMedium) }
                 item {
-                    CategoryGrid(categoryCounts) { category ->
-                        categoryFilter = if (categoryFilter == category) null else category
-                    }
+                    CategoryGrid(
+                        counts = categoryCounts,
+                        onCategory = { category ->
+                            categoryFilter = if (categoryFilter == category) null else category
+                        },
+                        onFtp = onOpenFtp
+                    )
                 }
             }
 
-            item {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    TextButton(onClick = { sort = SortOrder.NAME }) { Text("Name") }
-                    TextButton(onClick = { sort = SortOrder.DATE_NEWEST }) { Text("Newest") }
-                    TextButton(onClick = { sort = SortOrder.SIZE }) { Text("Largest") }
-                    Spacer(modifier = Modifier.weight(1f))
-                    categoryFilter?.let { category ->
+            // Sort lives in the top ⋮ menu (V0.1.4); this row only shows
+            // the active category with a clear button.
+            categoryFilter?.let { category ->
+                item {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Text(category.label, style = MaterialTheme.typography.labelLarge)
                         IconButton(onClick = { categoryFilter = null }) {
                             Icon(Icons.Filled.Close, contentDescription = "Clear category")
@@ -512,6 +592,7 @@ fun BrowseScreen(
             hostState = snackbarHostState,
             modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp)
         )
+        }
     }
 
     // ---- Dialogs --------------------------------------------------------
@@ -789,7 +870,8 @@ private fun StorageCard(volume: StorageInfo, onClick: () -> Unit) {
 @Composable
 private fun CategoryGrid(
     counts: Map<FileCategory, Int>,
-    onCategory: (FileCategory) -> Unit
+    onCategory: (FileCategory) -> Unit,
+    onFtp: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         FileCategory.values().toList().chunked(2).forEach { rowCategories ->
@@ -809,7 +891,23 @@ private fun CategoryGrid(
                         }
                     }
                 }
-                if (rowCategories.size == 1) Spacer(modifier = Modifier.weight(1f))
+                // Last category row (Archives) pairs with the FTP chip.
+                if (rowCategories.size == 1) {
+                    Card(
+                        modifier = Modifier.weight(1f).clickable { onFtp() }
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Icon(Icons.Filled.Wifi, contentDescription = null, modifier = Modifier.size(24.dp))
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text("FTP", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                if (FtpServer.isRunning) "Running — tap to manage"
+                                else "Share files to PC",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -873,9 +971,7 @@ private fun FileRow(
                 )
             }
             if (isSelected) Text("✓", style = MaterialTheme.typography.titleLarge)
-            IconButton(onClick = actions.onShare) {
-                Icon(Icons.Filled.Share, contentDescription = "Share ${entry.name}")
-            }
+            // V0.1.4: rows show only the ⋮ button; Share lives in the menu.
             Box {
                 IconButton(onClick = { menuExpanded = true }) {
                     Icon(Icons.Filled.MoreVert, contentDescription = "More options for ${entry.name}")
@@ -906,11 +1002,14 @@ private fun FileRow(
                         leadingIcon = { Icon(Icons.Filled.CheckCircle, contentDescription = null) },
                         onClick = { menuExpanded = false; actions.onSelect() }
                     )
-                    DropdownMenuItem(
-                        text = { Text("Share") },
-                        leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
-                        onClick = { menuExpanded = false; actions.onShare() }
-                    )
+                    // V0.1.4: folders have no Share; files share via apps.
+                    if (!entry.isDirectory) {
+                        DropdownMenuItem(
+                            text = { Text("Share") },
+                            leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
+                            onClick = { menuExpanded = false; actions.onShare() }
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("Rename") },
                         leadingIcon = { Icon(Icons.Filled.DriveFileRenameOutline, contentDescription = null) },

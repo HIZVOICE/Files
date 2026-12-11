@@ -39,10 +39,17 @@ private val DarkColors = darkColorScheme(
 
 @Composable
 fun FilesTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    themeMode: com.hizvoice.filemanger.data.ThemeMode =
+        com.hizvoice.filemanger.data.ThemeMode.SYSTEM,
     dynamicColor: Boolean = true,
     content: @Composable () -> Unit
 ) {
+    // V0.1.4: Settings picks System / Light / Dark; SYSTEM follows the phone.
+    val darkTheme = when (themeMode) {
+        com.hizvoice.filemanger.data.ThemeMode.SYSTEM -> isSystemInDarkTheme()
+        com.hizvoice.filemanger.data.ThemeMode.LIGHT -> false
+        com.hizvoice.filemanger.data.ThemeMode.DARK -> true
+    }
     val colorScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val context = LocalContext.current

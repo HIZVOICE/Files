@@ -17,9 +17,10 @@ import java.util.Locale
 import kotlin.concurrent.thread
 
 /**
- * Minimal read-only anonymous FTP server for per-file Share (V0.1.1).
+ * Minimal read-only anonymous FTP server (V0.1.1; moved to its own
+ * FTP screen in V0.1.4 — opened from the FTP chip in Categories).
  *
- * Serves one folder tree (the shared file's parent, or the shared folder)
+ * Serves one folder tree (internal storage root from the FTP screen)
  * to one client at a time over passive-mode FTP. Supported commands:
  * USER/PASS/SYST/FEAT/TYPE I/PWD/CWD/CDUP/PASV/LIST/NLST/RETR/SIZE/QUIT
  * (+ 200 replies for OPTS/MODE/STRU/NOOP). No uploads, no deletes —
@@ -40,6 +41,11 @@ object FtpServer {
 
     @Volatile
     var servedRoot: File? = null
+        private set
+
+    /** True while a client session is connected (V0.1.4 FTP screen status). */
+    @Volatile
+    var clientConnected: Boolean = false
         private set
 
     private var serverSocket: ServerSocket? = null
@@ -96,6 +102,7 @@ object FtpServer {
     private fun handleClient(client: Socket, root: File) {
         var dataListener: ServerSocket? = null
         var currentDir: File = root
+        clientConnected = true
         try {
             val reader = BufferedReader(InputStreamReader(client.getInputStream(), Charsets.UTF_8))
             val writer = BufferedWriter(OutputStreamWriter(client.getOutputStream(), Charsets.UTF_8))
@@ -236,6 +243,7 @@ object FtpServer {
         } catch (e: Exception) {
             Log.w(TAG, "FTP client session ended", e)
         } finally {
+            clientConnected = false
             try { dataListener?.close() } catch (_: Exception) { }
             try { client.close() } catch (_: Exception) { }
         }
