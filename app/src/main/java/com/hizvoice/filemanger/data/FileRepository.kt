@@ -11,9 +11,15 @@ import java.util.Locale
 
 /**
  * Own, clean-room file backend for Files.
- * No copied GPL code: plain java.io.File + MediaStore-free listing for V1.
- * TODO V1: add MediaStore for fast Recent / categories on large libraries,
- * and a Rust/C++ core for fast search if needed.
+ * Plain java.io.File listing for folder browsing; MediaStoreRepository
+ * covers categories / Recent / Search across the whole volume.
+ *
+ * V1.0 hidden-file rule (verified at every surface): dot files and dot
+ * folders are excluded by default from Browse lists, Recent, Search,
+ * category lists and category counts. Settings → "Show hidden files"
+ * (Settings.showHidden) reveals them. The Recycle Bin folder
+ * (.FilesTrash) is always excluded from Recent/Search/categories so
+ * deleted files never resurface as if they were live.
  */
 data class FileEntry(
     val file: File,
@@ -80,11 +86,38 @@ data class StorageInfo(
 
 object FileRepository {
 
+    /** Recent ignores junk below this size (thumbnails, 0-byte markers). */
+    const val RECENT_MIN_BYTES = 1024L
+
     fun internalStorageRoot(): File =
         Environment.getExternalStorageDirectory()
 
     fun downloadsDir(): File =
         Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+
+    /** True for dot files/folders (".thumbnails", ".0.jpg", ...). */
+    fun isHiddenName(name: String): Boolean = name.startsWith(".")
+
+    /** True when any path segment is hidden or the file lives in the trash. */
+    fun isHiddenPath(file: File): Boolean {
+        var current: File? = file
+        while (current != null) {
+            val name = current.name
+            if (name == TrashRepository.TRASH_DIR_NAME) return true
+            if (name.startsWith(".")) return true
+            current = current.parentFile
+        }
+        return false
+    }
+
+    private fun isInTrash(file: File): Boolean {
+        var current: File? = file
+        while (current != null) {
+            if (current.name == TrashRepository.TRASH_DIR_NAME) return true
+            current = current.parentFile
+        }
+        return false
+    }
 
     /**
      * Internal storage first, then removable volumes (SD cards) when present.
@@ -117,14 +150,14 @@ object FileRepository {
     }
 
     /** List one folder, sorted. Returns empty list (not a crash) if unreadable. */
-    fun listDir(dir: File, sort: SortOrder = SortOrder.NAME): List<FileEntry> {
+    fun listDir(dir: File, sort: SortOrder = SortOrder.NAME, showHidden: Boolean = false): List<FileEntry> {
         val files = try {
             dir.listFiles() ?: return emptyList()
         } catch (_: SecurityException) {
             return emptyList()
         }
         val entries = files
-            .filter { !it.name.startsWith(".") }
+            .filter { showHidden || !isHiddenName(it.name) }
             .map { FileEntry(it) }
         return sortEntries(entries, sort)
     }
@@ -136,17 +169,23 @@ object FileRepository {
         SortOrder.DATE_OLDEST -> entries.sortedBy { it.lastModified }
     }
 
-    /** Recent files under a root, newest first. Capped — do not walk the whole
-     *  phone on the main thread in V1; V2 moves this to a worker / Rust core. */
-    fun recentFiles(root: File, limit: Int = 50): List<FileEntry> {
+    /**
+     * Recent files under a root, newest first. Files under 1 KB and
+     * hidden files are excluded (V1.0); the trash never contributes.
+     */
+    fun recentFiles(root: File, limit: Int = 50, showHidden: Boolean = false): List<FileEntry> {
         val found = mutableListOf<FileEntry>()
         fun walk(dir: File, depth: Int) {
             if (depth > 2 || found.size >= limit) return
             val children = try { dir.listFiles() } catch (_: SecurityException) { null } ?: return
             for (child in children) {
                 if (child.isDirectory) {
-                    if (!child.name.startsWith(".")) walk(child, depth + 1)
-                } else {
+                    if (child.name != TrashRepository.TRASH_DIR_NAME &&
+                        (showHidden || !isHiddenName(child.name))
+                    ) walk(child, depth + 1)
+                } else if (child.length() >= RECENT_MIN_BYTES &&
+                    (showHidden || !isHiddenName(child.name))
+                ) {
                     found += FileEntry(child)
                 }
                 if (found.size >= limit) return
@@ -156,7 +195,7 @@ object FileRepository {
         return found.sortedByDescending { it.lastModified }.take(limit)
     }
 
-    fun search(root: File, query: String, limit: Int = 100): List<FileEntry> {
+    fun search(root: File, query: String, limit: Int = 100, showHidden: Boolean = false): List<FileEntry> {
         if (query.isBlank()) return emptyList()
         val lower = query.lowercase()
         val found = mutableListOf<FileEntry>()
@@ -166,8 +205,12 @@ object FileRepository {
             if (depth > 8 || found.size >= limit) return
             val children = try { dir.listFiles() } catch (_: SecurityException) { null } ?: return
             for (child in children) {
-                if (child.name.lowercase().contains(lower)) found += FileEntry(child)
-                if (child.isDirectory && !child.name.startsWith(".") &&
+                val hidden = isHiddenName(child.name)
+                if (child.name.lowercase().contains(lower) &&
+                    (showHidden || !hidden) && !isInTrash(child)
+                ) found += FileEntry(child)
+                if (child.isDirectory && child.name != TrashRepository.TRASH_DIR_NAME &&
+                    (showHidden || !hidden) &&
                     child.name != "cache" && child.name != ".thumbnails"
                 ) walk(child, depth + 1)
                 if (found.size >= limit) return
@@ -182,10 +225,11 @@ object FileRepository {
         roots: List<File>,
         category: FileCategory,
         sort: SortOrder = SortOrder.DATE_NEWEST,
-        limit: Int = 300
+        limit: Int = 300,
+        showHidden: Boolean = false
     ): List<FileEntry> {
         if (category == FileCategory.DOWNLOADS) {
-            return listDir(downloadsDir(), sort).filter { !it.isDirectory }.take(limit)
+            return listDir(downloadsDir(), sort, showHidden).filter { !it.isDirectory }.take(limit)
         }
         val found = mutableListOf<FileEntry>()
         fun walk(dir: File, depth: Int) {
@@ -193,8 +237,12 @@ object FileRepository {
             val children = try { dir.listFiles() } catch (_: SecurityException) { null } ?: return
             for (child in children) {
                 if (child.isDirectory) {
-                    if (!child.name.startsWith(".")) walk(child, depth + 1)
-                } else if (child.extension.lowercase(Locale.ROOT) in category.extensions) {
+                    if (child.name != TrashRepository.TRASH_DIR_NAME &&
+                        (showHidden || !isHiddenName(child.name))
+                    ) walk(child, depth + 1)
+                } else if (child.extension.lowercase(Locale.ROOT) in category.extensions &&
+                    (showHidden || !isHiddenName(child.name))
+                ) {
                     found += FileEntry(child)
                 }
                 if (found.size >= limit) return
@@ -205,7 +253,7 @@ object FileRepository {
     }
 
     /** Per-category file counts for the Browse grid (bounded walk, IO thread). */
-    fun categoryCounts(roots: List<File>, scanCap: Int = 8000): Map<FileCategory, Int> {
+    fun categoryCounts(roots: List<File>, scanCap: Int = 8000, showHidden: Boolean = false): Map<FileCategory, Int> {
         val counts = FileCategory.values().associateWith { 0 }.toMutableMap()
         var scanned = 0
         fun walk(dir: File, depth: Int) {
@@ -214,8 +262,10 @@ object FileRepository {
             for (child in children) {
                 if (scanned >= scanCap) return
                 if (child.isDirectory) {
-                    if (!child.name.startsWith(".")) walk(child, depth + 1)
-                } else {
+                    if (child.name != TrashRepository.TRASH_DIR_NAME &&
+                        (showHidden || !isHiddenName(child.name))
+                    ) walk(child, depth + 1)
+                } else if (showHidden || !isHiddenName(child.name)) {
                     scanned++
                     val ext = child.extension.lowercase(Locale.ROOT)
                     FileCategory.values().forEach { category ->
@@ -226,7 +276,7 @@ object FileRepository {
         }
         roots.forEach { walk(it, 0) }
         counts[FileCategory.DOWNLOADS] =
-            listDir(downloadsDir()).count { !it.isDirectory }
+            listDir(downloadsDir(), showHidden = showHidden).count { !it.isDirectory }
         return counts
     }
 }

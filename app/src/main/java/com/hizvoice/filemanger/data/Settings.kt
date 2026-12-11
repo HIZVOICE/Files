@@ -6,9 +6,10 @@ import android.content.Context
 enum class ThemeMode { SYSTEM, LIGHT, DARK, PURE_BLACK }
 
 /**
- * Small SharedPreferences-backed settings store (V0.1.4):
- * theme mode, dynamic colour, and the Browse sort order so choices
- * survive tab switches and app restarts.
+ * Small SharedPreferences-backed settings store:
+ * theme mode, dynamic colour, Browse sort order, and (V1.0) whether
+ * hidden files/folders are shown, so choices survive tab switches
+ * and app restarts.
  */
 object Settings {
 
@@ -16,6 +17,7 @@ object Settings {
     private const val KEY_THEME_MODE = "theme_mode"
     private const val KEY_DYNAMIC_COLOR = "dynamic_color"
     private const val KEY_SORT_ORDER = "sort_order"
+    private const val KEY_SHOW_HIDDEN = "show_hidden"
 
     fun themeMode(context: Context): ThemeMode {
         val name = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -51,6 +53,18 @@ object Settings {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_SORT_ORDER, order.name)
+            .apply()
+    }
+
+    /** V1.0: hidden (dot) files/folders are hidden by default everywhere. */
+    fun showHidden(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_SHOW_HIDDEN, false)
+
+    fun setShowHidden(context: Context, show: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_SHOW_HIDDEN, show)
             .apply()
     }
 }

@@ -53,6 +53,7 @@ import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.FilterChip
@@ -95,7 +96,9 @@ import com.hizvoice.filemanger.data.Permissions
 import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.data.SortOrder
 import com.hizvoice.filemanger.data.StorageInfo
-import com.hizvoice.filemanger.rom.PayloadBinStub
+import com.hizvoice.filemanger.data.TrashRepository
+import com.hizvoice.filemanger.rom.PayloadBin
+import com.hizvoice.filemanger.ui.player.isMediaFile
 import com.hizvoice.filemanger.share.FtpServer
 import com.hizvoice.filemanger.ui.share.ShareSheet
 import java.io.File
@@ -127,7 +130,7 @@ import kotlin.coroutines.coroutineContext
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BrowseScreen(
-    onOpenTextFile: (File) -> Unit,
+    handlers: OpenHandlers,
     onBarVisibilityChange: (Boolean) -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onOpenFtp: () -> Unit = {}
@@ -145,6 +148,10 @@ fun BrowseScreen(
     var query by remember { mutableStateOf("") }
     var searchExpanded by remember { mutableStateOf(false) }
     var sort by remember { mutableStateOf(Settings.sortOrder(context)) }
+    // V1.0: hidden files off by default; Settings toggle reveals them.
+    // Browse leaves composition while Settings is open, so this re-reads
+    // the preference when the user comes back.
+    val showHidden = remember { Settings.showHidden(context) }
     var showTopSheet by remember { mutableStateOf(false) }
 
     fun setSort(order: SortOrder) {
@@ -179,29 +186,29 @@ fun BrowseScreen(
 
     fun refresh() { refreshKey++ }
 
-    LaunchedEffect(currentDir, query, sort, categoryFilter, roots, refreshKey) {
+    LaunchedEffect(currentDir, query, sort, categoryFilter, roots, refreshKey, showHidden) {
         entries = withContext(Dispatchers.IO) {
             when {
                 query.isNotBlank() -> {
-                    val fromStore = MediaStoreRepository.search(context, query)
-                    val fromWalk = roots.flatMap { FileRepository.search(it, query) }
+                    val fromStore = MediaStoreRepository.search(context, query, showHidden = showHidden)
+                    val fromWalk = roots.flatMap { FileRepository.search(it, query, showHidden = showHidden) }
                     (fromStore + fromWalk).distinctBy { it.file.absolutePath }
                 }
                 categoryFilter != null -> {
-                    val fromStore = MediaStoreRepository.category(context, categoryFilter!!)
+                    val fromStore = MediaStoreRepository.category(context, categoryFilter!!, showHidden = showHidden)
                     val list = fromStore.ifEmpty {
-                        FileRepository.filesByCategory(roots, categoryFilter!!, sort)
+                        FileRepository.filesByCategory(roots, categoryFilter!!, sort, showHidden = showHidden)
                     }
                     FileRepository.sortEntries(list, sort)
                 }
-                else -> FileRepository.listDir(currentDir, sort)
+                else -> FileRepository.listDir(currentDir, sort, showHidden)
             }
         }
     }
-    LaunchedEffect(refreshKey) {
+    LaunchedEffect(refreshKey, showHidden) {
         categoryCounts = withContext(Dispatchers.IO) {
-            val fromStore = MediaStoreRepository.counts(context)
-            if (fromStore.values.all { it == 0 }) FileRepository.categoryCounts(roots) else fromStore
+            val fromStore = MediaStoreRepository.counts(context, showHidden)
+            if (fromStore.values.all { it == 0 }) FileRepository.categoryCounts(roots, showHidden = showHidden) else fromStore
         }
     }
 
@@ -248,7 +255,7 @@ fun BrowseScreen(
             currentDir = entry.file
             categoryFilter = null
         } else {
-            openFile(context, entry, onOpenTextFile) { infoMessage = it }
+            openFile(context, entry, handlers) { infoMessage = it }
         }
     }
 
@@ -447,6 +454,11 @@ fun BrowseScreen(
                                 FileRow(
                                     entry = entry,
                                     isSelected = selected.contains(entry.file),
+                                    selectionMode = selected.isNotEmpty(),
+                                    onToggleSelect = {
+                                        if (selected.contains(entry.file)) selected.remove(entry.file)
+                                        else selected.add(entry.file)
+                                    },
                                     actions = rowActions(entry).copy(onOpen = {
                                         searchExpanded = false
                                         openEntry(entry)
@@ -509,6 +521,9 @@ fun BrowseScreen(
                     ) {
                         Text("${selected.size} selected", style = MaterialTheme.typography.titleMedium)
                         Spacer(modifier = Modifier.weight(1f))
+                        TextButton(onClick = {
+                            entries.forEach { if (!selected.contains(it.file)) selected.add(it.file) }
+                        }) { Text("Select all") }
                         IconButton(onClick = {
                             clipboard = selected.toList(); clipboardMove = false
                             selected.clear()
@@ -589,6 +604,11 @@ fun BrowseScreen(
                 FileRow(
                     entry = entry,
                     isSelected = selected.contains(entry.file),
+                    selectionMode = selected.isNotEmpty(),
+                    onToggleSelect = {
+                        if (selected.contains(entry.file)) selected.remove(entry.file)
+                        else selected.add(entry.file)
+                    },
                     actions = rowActions(entry)
                 )
             }
@@ -641,25 +661,25 @@ fun BrowseScreen(
     deleteTargets?.let { targets ->
         AlertDialog(
             onDismissRequest = { deleteTargets = null },
-            title = { Text("Delete permanently?") },
+            title = { Text("Move to Recycle Bin?") },
             text = {
                 Text(
-                    if (targets.size == 1) "\"${targets.first().name}\" will be deleted. This cannot be undone."
-                    else "${targets.size} items will be deleted. This cannot be undone."
+                    if (targets.size == 1) "\"${targets.first().name}\" will move to the Recycle Bin and stay there for 30 days."
+                    else "${targets.size} items will move to the Recycle Bin and stay there for 30 days."
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
                     deleteTargets = null
                     scope.launch {
-                        val deleted = withContext(Dispatchers.IO) {
-                            targets.count { it.deleteRecursively() }
+                        val trashed = withContext(Dispatchers.IO) {
+                            TrashRepository.moveToTrash(targets)
                         }
                         selected.clear()
                         refresh()
-                        showMessage("Deleted $deleted item(s)")
+                        showMessage("Moved $trashed item(s) to Recycle Bin")
                     }
-                }) { Text("Delete") }
+                }) { Text("Move") }
             },
             dismissButton = {
                 TextButton(onClick = { deleteTargets = null }) { Text("Cancel") }
@@ -929,21 +949,30 @@ private fun categoryIcon(category: FileCategory): ImageVector = when (category) 
     FileCategory.ARCHIVES -> Icons.Filled.Archive
 }
 
+/** Built-in openers wired by FilesApp (text / PDF / media / payload / split install). */
+internal data class OpenHandlers(
+    val onText: (File) -> Unit,
+    val onPdf: (File) -> Unit,
+    val onMedia: (File) -> Unit,
+    val onPayload: (File) -> Unit,
+    val onInstallSplit: (File) -> Unit
+)
+
 /**
- * Opens a file with its built-in handler. APKs install via the system
- * installer (V0.1.6): without Install-unknown-apps permission the user
- * is routed to that system settings page first. Shared with Recent.
+ * Opens a file with its built-in handler (V1.0): text reader, PDF
+ * reader, Media3 player, payload.bin reader, APK + split-APK install.
+ * Without Install-unknown-apps permission the user is routed to that
+ * system settings page first. Shared with Recent.
  */
 internal fun openFile(
     context: android.content.Context,
     entry: FileEntry,
-    onOpenTextFile: (File) -> Unit,
+    handlers: OpenHandlers,
     onInfo: (String) -> Unit
 ) {
     if (entry.isDirectory) return
     when {
-        PayloadBinStub.isPayloadBin(entry.file) ->
-            onInfo("payload.bin — AOSP ROM reader is a V1 TODO. It will list partitions and let you extract them.")
+        PayloadBin.isPayloadBin(entry.file) -> handlers.onPayload(entry.file)
         entry.extension == "apk" -> {
             if (!Permissions.canInstallUnknownApps(context)) {
                 onInfo("Allow Files to install unknown apps, then tap the APK again.")
@@ -965,13 +994,19 @@ internal fun openFile(
                 }
             }
         }
-        entry.extension in setOf("xapk", "apks", "apkm") ->
-            onInfo("${entry.name} — split-APK (XAPK/APKS) install is a V1 TODO. Plain .apk files install now.")
-        entry.extension in setOf("mp4", "mkv", "mp3", "flac", "wav") ->
-            onInfo("${entry.name} — VLC player with resume + background play is a V1 TODO. Use ⋮ → Open with to play it in another app meanwhile.")
+        entry.extension in setOf("xapk", "apks", "apkm") -> {
+            if (!Permissions.canInstallUnknownApps(context)) {
+                onInfo("Allow Files to install unknown apps, then tap the file again.")
+                context.startActivity(Permissions.installUnknownAppsIntent(context))
+            } else {
+                handlers.onInstallSplit(entry.file)
+            }
+        }
+        entry.extension == "pdf" -> handlers.onPdf(entry.file)
+        isMediaFile(entry.file) -> handlers.onMedia(entry.file)
         entry.extension in setOf("doc", "docx", "ppt", "pptx", "xls", "xlsx") ->
             onInfo("${entry.name} — Office reader is a V2 TODO. Use ⋮ → Open with meanwhile.")
-        entry.extension in setOf("txt", "md") -> onOpenTextFile(entry.file)
+        entry.extension in setOf("txt", "md") -> handlers.onText(entry.file)
         else -> onInfo("${entry.name} — no built-in viewer for this type yet. Use ⋮ → Open with.")
     }
 }
@@ -981,21 +1016,31 @@ internal fun openFile(
 internal fun FileRow(
     entry: FileEntry,
     isSelected: Boolean,
-    actions: RowActions
+    actions: RowActions,
+    selectionMode: Boolean = false,
+    onToggleSelect: () -> Unit = {}
 ) {
     var showActions by remember { mutableStateOf(false) }
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(
-                onClick = actions.onOpen,
-                onLongClick = actions.onSelect
+                // In selection mode a tap toggles the checkbox instead
+                // of opening the file (V1.0).
+                onClick = { if (selectionMode) onToggleSelect() else actions.onOpen() },
+                onLongClick = { if (selectionMode) onToggleSelect() else actions.onSelect() }
             )
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp)
         ) {
+            if (selectionMode) {
+                Checkbox(
+                    checked = isSelected,
+                    onCheckedChange = { onToggleSelect() }
+                )
+            }
             Icon(
                 if (entry.isDirectory) Icons.Filled.Folder else Icons.Filled.InsertDriveFile,
                 contentDescription = null
@@ -1007,10 +1052,12 @@ internal fun FileRow(
                     style = MaterialTheme.typography.bodySmall
                 )
             }
-            if (isSelected) Text("✓", style = MaterialTheme.typography.titleLarge)
-            // Rows show only the ⋮ button; actions live in the sheet below.
-            IconButton(onClick = { showActions = true }) {
-                Icon(Icons.Filled.MoreVert, contentDescription = "More options for ${entry.name}")
+            // Rows show only the ⋮ button (hidden in selection mode);
+            // actions live in the sheet below.
+            if (!selectionMode) {
+                IconButton(onClick = { showActions = true }) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "More options for ${entry.name}")
+                }
             }
         }
     }

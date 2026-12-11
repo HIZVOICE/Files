@@ -1,5 +1,6 @@
 package com.hizvoice.filemanger.ui.clean
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,69 +42,43 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.hizvoice.filemanger.data.FileEntry
 import com.hizvoice.filemanger.data.FileRepository
+import com.hizvoice.filemanger.data.TrashRepository
 
 /**
- * Clean tab.
- * Storage summary is real (shared StatFs helper in FileRepository).
- * The four tools are placeholders for now — taps explain that honestly
- * and never delete anything yet.
- * TODO V1: real junk scan, hash-based duplicates, 30-day Recycle Bin,
- * auto-grouping with preview.
+ * Clean tab (V1.0): storage summary + four tools.
+ * Junk scan, Duplicates and Recycle Bin are real (CleanToolsScreens);
+ * every removal goes to the Recycle Bin, never straight to permanent
+ * delete. Group files remains an honest placeholder for a later
+ * update — it will always preview before moving anything.
  */
+private enum class CleanToolKind { JUNK, DUPLICATES, TRASH, GROUP }
+
 private data class CleanTool(
+    val kind: CleanToolKind,
     val title: String,
     val subtitle: String,
-    val detail: String,
-    val actionLabel: String,
-    val resultMessage: String,
     val icon: ImageVector
 )
 
 private val cleanTools = listOf(
-    CleanTool(
-        title = "Junk files",
-        subtitle = "Cache & temporary files",
-        detail = "Finds cache, temporary files and logs you can safely remove to free up space.",
-        actionLabel = "Scan junk",
-        resultMessage = "Junk scanning is coming in a later update — nothing is deleted yet.",
-        icon = Icons.Filled.CleaningServices
-    ),
-    CleanTool(
-        title = "Duplicates",
-        subtitle = "Same file, many places",
-        detail = "Finds identical copies of the same file so you can keep one and remove the rest.",
-        actionLabel = "Find duplicates",
-        resultMessage = "The duplicate finder is coming in a later update.",
-        icon = Icons.Filled.ContentCopy
-    ),
-    CleanTool(
-        title = "Recycle Bin",
-        subtitle = "Deleted files, 30 days",
-        detail = "Deleted files stay here for 30 days and can be restored to their original folder.",
-        actionLabel = "Open Recycle Bin",
-        resultMessage = "The Recycle Bin is coming in a later update.",
-        icon = Icons.Filled.RestoreFromTrash
-    ),
-    CleanTool(
-        title = "Group files",
-        subtitle = "Tidy scattered files",
-        detail = "Moves music into Music, videos into Video, and documents into their folders — always with a preview first.",
-        actionLabel = "Group files",
-        resultMessage = "Auto-grouping is coming in a later update — it will always show a preview first.",
-        icon = Icons.Filled.Folder
-    )
+    CleanTool(CleanToolKind.JUNK, "Junk files", "Cache & temporary files", Icons.Filled.CleaningServices),
+    CleanTool(CleanToolKind.DUPLICATES, "Duplicates", "Same file, many places", Icons.Filled.ContentCopy),
+    CleanTool(CleanToolKind.TRASH, "Recycle Bin", "Deleted files, 30 days", Icons.Filled.RestoreFromTrash),
+    CleanTool(CleanToolKind.GROUP, "Group files", "Tidy scattered files", Icons.Filled.Folder)
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CleanScreen(onBarVisibilityChange: (Boolean) -> Unit = {}) {
     val context = LocalContext.current
-    var message by remember { mutableStateOf<String?>(null) }
-    var selected by remember { mutableStateOf<CleanTool?>(null) }
+    var openTool by remember { mutableStateOf<CleanToolKind?>(null) }
+    var showGroupSheet by remember { mutableStateOf(false) }
     val storage = remember {
         FileRepository.storageVolumes(context).firstOrNull()
     }
+    val trashSize = remember(openTool) { TrashRepository.totalSize() }
     val scrollState = rememberScrollState()
     androidx.compose.runtime.LaunchedEffect(scrollState) {
         var last = 0
@@ -115,6 +90,25 @@ fun CleanScreen(onBarVisibilityChange: (Boolean) -> Unit = {}) {
             }
             last = value
         }
+    }
+
+    when (openTool) {
+        CleanToolKind.JUNK -> {
+            BackHandler { openTool = null }
+            JunkScreen(onBack = { openTool = null })
+            return
+        }
+        CleanToolKind.DUPLICATES -> {
+            BackHandler { openTool = null }
+            DuplicatesScreen(onBack = { openTool = null })
+            return
+        }
+        CleanToolKind.TRASH -> {
+            BackHandler { openTool = null }
+            TrashScreen(onBack = { openTool = null })
+            return
+        }
+        else -> { }
     }
 
     Column(
@@ -178,28 +172,25 @@ fun CleanScreen(onBarVisibilityChange: (Boolean) -> Unit = {}) {
                 rowTools.forEach { tool ->
                     CleanTile(
                         tool = tool,
+                        subtitle = if (tool.kind == CleanToolKind.TRASH && trashSize > 0) {
+                            "${FileEntry.formatSize(trashSize)} · 30 days"
+                        } else tool.subtitle,
                         modifier = Modifier.weight(1f)
-                    ) { selected = tool }
+                    ) {
+                        if (tool.kind == CleanToolKind.GROUP) showGroupSheet = true
+                        else openTool = tool.kind
+                    }
                 }
                 if (rowTools.size == 1) Spacer(Modifier.weight(1f))
             }
             Spacer(Modifier.height(12.dp))
         }
-
-        message?.let {
-            Text(
-                it,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp)
-            )
-        }
     }
 
-    selected?.let { tool ->
+    if (showGroupSheet) {
         val sheetState = rememberModalBottomSheetState()
         ModalBottomSheet(
-            onDismissRequest = { selected = null },
+            onDismissRequest = { showGroupSheet = false },
             sheetState = sheetState
         ) {
             Column(
@@ -208,34 +199,41 @@ fun CleanScreen(onBarVisibilityChange: (Boolean) -> Unit = {}) {
                     .padding(horizontal = 20.dp, vertical = 8.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    ToolIcon(tool.icon)
+                    ToolIcon(Icons.Filled.Folder)
                     Column(modifier = Modifier.padding(start = 12.dp)) {
-                        Text(tool.title, style = MaterialTheme.typography.titleMedium)
+                        Text("Group files", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            tool.subtitle,
+                            "Tidy scattered files",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
-                Spacer(Modifier.height(12.dp))
-                Text(tool.detail, style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    "Moves music into Music, videos into Video, and documents into their " +
+                        "folders — always with a preview first. Auto-grouping is coming in a " +
+                        "later update; nothing is moved yet.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Spacer(modifier = Modifier.height(16.dp))
                 Button(
-                    onClick = {
-                        message = tool.resultMessage
-                        selected = null
-                    },
+                    onClick = { showGroupSheet = false },
                     modifier = Modifier.fillMaxWidth()
-                ) { Text(tool.actionLabel) }
-                Spacer(Modifier.height(20.dp))
+                ) { Text("OK") }
+                Spacer(modifier = Modifier.height(20.dp))
             }
         }
     }
 }
 
 @Composable
-private fun CleanTile(tool: CleanTool, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun CleanTile(
+    tool: CleanTool,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
     Card(
         modifier = modifier
             .height(118.dp)
@@ -253,7 +251,7 @@ private fun CleanTile(tool: CleanTool, modifier: Modifier = Modifier, onClick: (
                 fontWeight = FontWeight.SemiBold
             )
             Text(
-                tool.subtitle,
+                subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

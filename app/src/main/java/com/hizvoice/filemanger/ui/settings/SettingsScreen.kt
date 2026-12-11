@@ -21,7 +21,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.data.ThemeMode
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 
 /**
  * Settings — opened from the Browse top ⋮ sheet.
@@ -36,6 +42,9 @@ fun SettingsScreen(
     onDynamicColorChange: (Boolean) -> Unit,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
+    var showHidden by remember { mutableStateOf(Settings.showHidden(context)) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -106,11 +115,43 @@ fun SettingsScreen(
         }
 
         Spacer(modifier = Modifier.height(16.dp))
+        Text("Files", style = MaterialTheme.typography.titleMedium)
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        showHidden = !showHidden
+                        Settings.setShowHidden(context, showHidden)
+                    }
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Show hidden files", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "Show dot files and hidden folders in Browse, Recent, Search and Categories",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Switch(
+                    checked = showHidden,
+                    onCheckedChange = {
+                        showHidden = it
+                        Settings.setShowHidden(context, it)
+                    }
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
         Text("About", style = MaterialTheme.typography.titleMedium)
         Spacer(modifier = Modifier.height(8.dp))
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp)) {
-                Text("Files 0.1.6", style = MaterialTheme.typography.bodyLarge)
+                Text("Files 1.0.0", style = MaterialTheme.typography.bodyLarge)
                 Text(
                     "com.hizvoice.filemanger — open-source file manager by Hizvoice",
                     style = MaterialTheme.typography.bodySmall

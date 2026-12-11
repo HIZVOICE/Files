@@ -14,6 +14,11 @@ import java.io.File
  * java.io.File (FileRepository.listDir). DATA paths are readable because
  * Files gates on All Files Access (MANAGE_EXTERNAL_STORAGE); without it
  * queries return empty and callers fall back to the File walks.
+ *
+ * V1.0: hidden filtering at this surface too — rows whose path contains
+ * a dot segment or lives under a .nomedia directory are excluded unless
+ * the user enabled Settings → "Show hidden files". Recent also applies
+ * the 1 KB size floor so thumbnail junk never lists.
  */
 object MediaStoreRepository {
 
@@ -24,24 +29,46 @@ object MediaStoreRepository {
         MediaStore.MediaColumns.DATE_MODIFIED
     )
 
+    private fun isVisible(file: File, showHidden: Boolean, nomediaCache: MutableMap<String, Boolean>): Boolean {
+        if (FileRepository.isHiddenPath(file) && !showHidden) return false
+        if (showHidden) return true
+        // .nomedia directories: media scanner honours them for the media
+        // collections, but the Files collection can still surface rows.
+        var dir = file.parentFile
+        while (dir != null) {
+            val key = dir.absolutePath
+            val hasNomedia = nomediaCache.getOrPut(key) { File(dir, ".nomedia").exists() }
+            if (hasNomedia) return false
+            dir = dir.parentFile
+        }
+        return true
+    }
+
     private fun query(
         context: Context,
         uri: Uri,
         selection: String?,
         args: Array<String>?,
-        limit: Int
+        limit: Int,
+        showHidden: Boolean,
+        minBytes: Long = 0L
     ): List<FileEntry> {
         val out = mutableListOf<FileEntry>()
+        val nomediaCache = mutableMapOf<String, Boolean>()
         try {
             context.contentResolver.query(
                 uri, PROJECTION, selection, args,
                 "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
             )?.use { cursor ->
                 val dataIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATA)
+                val sizeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
                 while (cursor.moveToNext() && out.size < limit) {
                     val path = cursor.getString(dataIdx) ?: continue
+                    if (sizeIdx >= 0 && cursor.getLong(sizeIdx) < minBytes) continue
                     val file = File(path)
-                    if (file.exists() && file.isFile) out += FileEntry(file)
+                    if (!file.exists() || !file.isFile) continue
+                    if (!isVisible(file, showHidden, nomediaCache)) continue
+                    out += FileEntry(file)
                 }
             }
         } catch (_: SecurityException) {
@@ -50,21 +77,6 @@ object MediaStoreRepository {
             return emptyList()
         }
         return out
-    }
-
-    private fun count(
-        context: Context,
-        uri: Uri,
-        selection: String?,
-        args: Array<String>?
-    ): Int = try {
-        context.contentResolver.query(
-            uri, arrayOf(MediaStore.MediaColumns._ID), selection, args, null
-        )?.use { it.count } ?: 0
-    } catch (_: SecurityException) {
-        0
-    } catch (_: IllegalArgumentException) {
-        0
     }
 
     private fun mimeSelection(mimes: List<String>): String =
@@ -107,29 +119,38 @@ object MediaStoreRepository {
         else -> null to null
     }
 
-    fun category(context: Context, category: FileCategory, limit: Int = 300): List<FileEntry> {
+    fun category(
+        context: Context,
+        category: FileCategory,
+        limit: Int = 300,
+        showHidden: Boolean = false
+    ): List<FileEntry> {
         val (selection, args) = selectionFor(category)
-        return query(context, uriFor(category), selection, args, limit)
+        return query(context, uriFor(category), selection, args, limit, showHidden)
     }
 
-    fun counts(context: Context): Map<FileCategory, Int> =
+    /** Counts honour the same hidden rule as the lists they label. */
+    fun counts(context: Context, showHidden: Boolean = false): Map<FileCategory, Int> =
         FileCategory.values().associateWith { category ->
             val (selection, args) = selectionFor(category)
-            count(context, uriFor(category), selection, args)
+            query(context, uriFor(category), selection, args, COUNT_SCAN_CAP, showHidden).size
         }
 
-    fun recent(context: Context, limit: Int = 50): List<FileEntry> =
+    private const val COUNT_SCAN_CAP = 100_000
+
+    fun recent(context: Context, limit: Int = 50, showHidden: Boolean = false): List<FileEntry> =
         query(
             context, MediaStore.Files.getContentUri("external"),
-            "${MediaStore.MediaColumns.MIME_TYPE} IS NOT NULL", null, limit
+            "${MediaStore.MediaColumns.MIME_TYPE} IS NOT NULL", null, limit,
+            showHidden, minBytes = FileRepository.RECENT_MIN_BYTES
         )
 
-    fun search(context: Context, queryText: String, limit: Int = 100): List<FileEntry> {
+    fun search(context: Context, queryText: String, limit: Int = 100, showHidden: Boolean = false): List<FileEntry> {
         if (queryText.isBlank()) return emptyList()
         return query(
             context, MediaStore.Files.getContentUri("external"),
             "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?",
-            arrayOf("%$queryText%"), limit
+            arrayOf("%$queryText%"), limit, showHidden
         )
     }
 }

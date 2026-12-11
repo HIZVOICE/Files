@@ -26,9 +26,8 @@ import kotlin.concurrent.thread
  * (+ 200 replies for OPTS/MODE/STRU/NOOP). No uploads, no deletes —
  * read-only by design.
  *
- * Limitation: this runs in-process without a foreground service, so keep
- * Files open while transferring; Android may stop the server if the app
- * is backgrounded for long. TODO V1: foreground service + notification.
+ * Lifetime: owned by FtpService (V1.0 foreground service with a
+ * persistent notification), so transfers survive backgrounding.
  */
 object FtpServer {
 

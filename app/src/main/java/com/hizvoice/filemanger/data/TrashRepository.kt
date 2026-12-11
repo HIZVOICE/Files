@@ -1,0 +1,200 @@
+package com.hizvoice.filemanger.data
+
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+
+/** One item sitting in the Recycle Bin. */
+data class TrashItem(
+    val id: String,
+    val trashedFile: File,
+    val originalPath: String,
+    val deletedAtMillis: Long,
+    val sizeBytes: Long,
+    val isDirectory: Boolean
+) {
+    val name: String get() = File(originalPath).name
+    val daysLeft: Long
+        get() {
+            val ageMs = System.currentTimeMillis() - deletedAtMillis
+            val left = TrashRepository.RETENTION_DAYS - (ageMs / 86_400_000L)
+            return left.coerceAtLeast(0)
+        }
+    val sizeText: String get() = FileEntry.formatSize(sizeBytes)
+}
+
+/**
+ * Recycle Bin (V1.0): Delete moves items here instead of destroying
+ * them. Items keep their original path + delete time in a small TSV
+ * metadata file and auto-purge after 30 days.
+ *
+ * Storage: /storage/emulated/0/.FilesTrash (dot folder, so it stays
+ * out of normal listings; FileRepository also excludes it from
+ * Recent/Search/categories explicitly). Same-volume renames make
+ * trashing instant for internal storage; cross-volume (SD) falls
+ * back to copy + delete.
+ */
+object TrashRepository {
+
+    const val TRASH_DIR_NAME = ".FilesTrash"
+    const val RETENTION_DAYS = 30L
+    private const val META_FILE = "trash_meta.tsv"
+
+    fun trashDir(): File = File(FileRepository.internalStorageRoot(), TRASH_DIR_NAME)
+
+    private fun metaFile(): File = File(trashDir(), META_FILE)
+
+    private fun sanitize(value: String): String =
+        value.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
+
+    private fun totalSize(file: File): Long =
+        if (file.isDirectory) file.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        else file.length()
+
+    private fun copyRecursively(src: File, dest: File): Boolean = try {
+        if (src.isDirectory) {
+            dest.mkdirs()
+            src.listFiles()?.forEach { child ->
+                if (!copyRecursively(child, File(dest, child.name))) return false
+            }
+            true
+        } else {
+            dest.parentFile?.mkdirs()
+            FileInputStream(src).use { input ->
+                FileOutputStream(dest).use { output -> input.copyTo(output, 64 * 1024) }
+            }
+            dest.setLastModified(src.lastModified())
+            true
+        }
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun moveFile(src: File, dest: File): Boolean {
+        dest.parentFile?.mkdirs()
+        if (src.renameTo(dest)) return true
+        if (!copyRecursively(src, dest)) {
+            dest.deleteRecursively()
+            return false
+        }
+        return src.deleteRecursively()
+    }
+
+    private fun uniqueDest(destDir: File, name: String): File {
+        var candidate = File(destDir, name)
+        if (!candidate.exists()) return candidate
+        val base = name.substringBeforeLast('.', name)
+        val ext = name.substringAfterLast('.', "")
+        var i = 1
+        while (candidate.exists()) {
+            candidate = File(destDir, if (ext.isEmpty()) "$base ($i)" else "$base ($i).$ext")
+            i++
+        }
+        return candidate
+    }
+
+    private fun readMeta(): MutableList<TrashItem> {
+        val meta = metaFile()
+        if (!meta.exists()) return mutableListOf()
+        val items = mutableListOf<TrashItem>()
+        try {
+            meta.readLines().forEach { line ->
+                val parts = line.split('\t')
+                if (parts.size < 5) return@forEach
+                val id = parts[0]
+                val deletedAt = parts[1].toLongOrNull() ?: return@forEach
+                val originalPath = parts[2]
+                val size = parts[3].toLongOrNull() ?: 0L
+                val isDir = parts[4] == "1"
+                val stored = File(trashDir(), id)
+                if (stored.exists()) {
+                    items += TrashItem(id, stored, originalPath, deletedAt, size, isDir)
+                }
+            }
+        } catch (_: Exception) {
+            // Corrupt metadata: treat bin as empty rather than crash.
+        }
+        return items
+    }
+
+    private fun writeMeta(items: List<TrashItem>) {
+        try {
+            trashDir().mkdirs()
+            metaFile().writeText(
+                items.joinToString("\n") { item ->
+                    listOf(
+                        item.id,
+                        item.deletedAtMillis.toString(),
+                        sanitize(item.originalPath),
+                        item.sizeBytes.toString(),
+                        if (item.isDirectory) "1" else "0"
+                    ).joinToString("\t")
+                }
+            )
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Moves [files] into the bin. Returns how many were trashed. */
+    fun moveToTrash(files: List<File>): Int {
+        if (files.isEmpty()) return 0
+        trashDir().mkdirs()
+        val items = readMeta()
+        var done = 0
+        var counter = 0
+        for (file in files) {
+            if (!file.exists()) continue
+            if (file.absolutePath.startsWith(trashDir().absolutePath)) continue
+            val id = "${System.currentTimeMillis()}_${counter++}__${sanitize(file.name)}"
+            val dest = File(trashDir(), id)
+            val size = totalSize(file)
+            val isDir = file.isDirectory
+            if (moveFile(file, dest)) {
+                items += TrashItem(id, dest, file.absolutePath, System.currentTimeMillis(), size, isDir)
+                done++
+            }
+        }
+        writeMeta(items)
+        return done
+    }
+
+    fun list(): List<TrashItem> =
+        readMeta().sortedByDescending { it.deletedAtMillis }
+
+    fun totalSize(): Long = list().sumOf { it.sizeBytes }
+
+    /** Restores to the original path (collision-safe). True on success. */
+    fun restore(item: TrashItem): Boolean {
+        val original = File(item.originalPath)
+        val parent = original.parentFile ?: return false
+        parent.mkdirs()
+        val dest = uniqueDest(parent, original.name)
+        if (!moveFile(item.trashedFile, dest)) return false
+        writeMeta(readMeta().filter { it.id != item.id })
+        return true
+    }
+
+    fun deleteForever(item: TrashItem): Boolean {
+        val ok = item.trashedFile.deleteRecursively()
+        writeMeta(readMeta().filter { it.id != item.id })
+        return ok
+    }
+
+    fun emptyBin(): Int {
+        val items = readMeta()
+        var done = 0
+        items.forEach { if (it.trashedFile.deleteRecursively()) done++ }
+        writeMeta(emptyList())
+        return done
+    }
+
+    /** Removes entries older than the retention window. Run on app start. */
+    fun purgeExpired(): Int {
+        val cutoff = System.currentTimeMillis() - RETENTION_DAYS * 86_400_000L
+        val items = readMeta()
+        val expired = items.filter { it.deletedAtMillis < cutoff }
+        expired.forEach { it.trashedFile.deleteRecursively() }
+        if (expired.isNotEmpty()) writeMeta(items.filter { it.deletedAtMillis >= cutoff })
+        return expired.size
+    }
+}

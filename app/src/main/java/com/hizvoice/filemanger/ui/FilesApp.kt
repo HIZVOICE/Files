@@ -39,8 +39,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.hizvoice.filemanger.data.Permissions
 import com.hizvoice.filemanger.data.ThemeMode
+import com.hizvoice.filemanger.data.TrashRepository
 import com.hizvoice.filemanger.ui.browse.BrowseScreen
+import com.hizvoice.filemanger.ui.browse.OpenHandlers
 import com.hizvoice.filemanger.ui.browse.RecentScreen
+import com.hizvoice.filemanger.ui.install.SplitInstallScreen
+import com.hizvoice.filemanger.ui.player.PlayerScreen
+import com.hizvoice.filemanger.ui.reader.PdfReaderScreen
+import com.hizvoice.filemanger.ui.rom.PayloadScreen
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.hizvoice.filemanger.ui.clean.CleanScreen
 import com.hizvoice.filemanger.ui.ftp.FtpScreen
 import com.hizvoice.filemanger.ui.reader.TextReaderScreen
@@ -90,8 +98,25 @@ fun FilesApp(
         }
     }
 
+    // V1.0: purge Recycle Bin entries older than 30 days on app start.
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) { TrashRepository.purgeExpired() }
+    }
+
     var tab by remember { mutableStateOf(Tab.BROWSE) }
     var openTextFile by remember { mutableStateOf<File?>(null) }
+    var openPdfFile by remember { mutableStateOf<File?>(null) }
+    var openMediaFile by remember { mutableStateOf<File?>(null) }
+    var openPayloadFile by remember { mutableStateOf<File?>(null) }
+    var installSplitFile by remember { mutableStateOf<File?>(null) }
+
+    val handlers = OpenHandlers(
+        onText = { openTextFile = it },
+        onPdf = { openPdfFile = it },
+        onMedia = { openMediaFile = it },
+        onPayload = { openPayloadFile = it },
+        onInstallSplit = { installSplitFile = it }
+    )
     var barVisible by remember { mutableStateOf(true) }
     var showSettings by remember { mutableStateOf(false) }
     var showFtp by remember { mutableStateOf(false) }
@@ -100,6 +125,34 @@ fun FilesApp(
     if (textFile != null) {
         BackHandler { openTextFile = null }
         TextReaderScreen(file = textFile, onBack = { openTextFile = null })
+        return
+    }
+
+    val pdfFile = openPdfFile
+    if (pdfFile != null) {
+        BackHandler { openPdfFile = null }
+        PdfReaderScreen(file = pdfFile, onBack = { openPdfFile = null })
+        return
+    }
+
+    val mediaFile = openMediaFile
+    if (mediaFile != null) {
+        BackHandler { openMediaFile = null }
+        PlayerScreen(file = mediaFile, onBack = { openMediaFile = null })
+        return
+    }
+
+    val payloadFile = openPayloadFile
+    if (payloadFile != null) {
+        BackHandler { openPayloadFile = null }
+        PayloadScreen(file = payloadFile, onBack = { openPayloadFile = null })
+        return
+    }
+
+    val splitFile = installSplitFile
+    if (splitFile != null) {
+        BackHandler { installSplitFile = null }
+        SplitInstallScreen(file = splitFile, onBack = { installSplitFile = null })
         return
     }
 
@@ -140,13 +193,13 @@ fun FilesApp(
         Box(modifier = Modifier.padding(padding)) {
             when (tab) {
                 Tab.BROWSE -> BrowseScreen(
-                    onOpenTextFile = { openTextFile = it },
+                    handlers = handlers,
                     onBarVisibilityChange = { barVisible = it },
                     onOpenSettings = { showSettings = true },
                     onOpenFtp = { showFtp = true }
                 )
                 Tab.RECENT -> RecentScreen(
-                    onOpenTextFile = { openTextFile = it },
+                    handlers = handlers,
                     onBarVisibilityChange = { barVisible = it }
                 )
                 Tab.CLEAN -> CleanScreen(

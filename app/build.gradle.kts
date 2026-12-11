@@ -12,8 +12,8 @@ android {
         applicationId = "com.hizvoice.filemanger"
         minSdk = 30
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.1.6"
+        versionCode = 8
+        versionName = "1.0.0"
     }
 
     buildTypes {
@@ -64,6 +64,10 @@ dependencies {
 
     // Coil 3 — permissive (Apache-2.0) image loading for thumbnails. V1.
     implementation("io.coil-kt.coil3:coil-compose:3.0.2")
+
+    // Media3 (Apache-2.0) — V1.0 in-app video/audio player.
+    implementation("androidx.media3:media3-exoplayer:1.4.1")
+    implementation("androidx.media3:media3-ui:1.4.1")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")

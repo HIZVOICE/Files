@@ -55,6 +55,7 @@ import com.hizvoice.filemanger.data.MediaStoreRepository
 import com.hizvoice.filemanger.data.Permissions
 import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.data.SortOrder
+import com.hizvoice.filemanger.data.TrashRepository
 import com.hizvoice.filemanger.ui.share.ShareSheet
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -72,7 +73,7 @@ import kotlinx.coroutines.withContext
  */
 @Composable
 fun RecentScreen(
-    onOpenTextFile: (File) -> Unit,
+    handlers: OpenHandlers,
     onBarVisibilityChange: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -104,10 +105,13 @@ fun RecentScreen(
 
     fun refresh() { refreshKey++ }
 
-    LaunchedEffect(sort, refreshKey) {
+    // V1.0: hidden files off by default (Settings toggle reveals them);
+    // Recent also applies the 1 KB floor inside both repositories.
+    val showHidden = remember { Settings.showHidden(context) }
+    LaunchedEffect(sort, refreshKey, showHidden) {
         entries = withContext(Dispatchers.IO) {
-            val recent = MediaStoreRepository.recent(context, 100)
-                .ifEmpty { FileRepository.recentFiles(internalRoot, 100) }
+            val recent = MediaStoreRepository.recent(context, 100, showHidden)
+                .ifEmpty { FileRepository.recentFiles(internalRoot, 100, showHidden) }
             FileRepository.sortEntries(recent, sort)
         }
     }
@@ -184,7 +188,7 @@ fun RecentScreen(
     }
 
     fun rowActions(entry: FileEntry) = RowActions(
-        onOpen = { openFile(context, entry, onOpenTextFile) { infoMessage = it } },
+        onOpen = { openFile(context, entry, handlers) { infoMessage = it } },
         onOpenWith = { openWith(entry) },
         onCopy = {
             clipboard = listOf(entry.file); clipboardMove = false
@@ -257,6 +261,9 @@ fun RecentScreen(
                         ) {
                             Text("${selected.size} selected", style = MaterialTheme.typography.titleMedium)
                             Spacer(modifier = Modifier.weight(1f))
+                            TextButton(onClick = {
+                                entries.forEach { if (!selected.contains(it.file)) selected.add(it.file) }
+                            }) { Text("Select all") }
                             IconButton(onClick = {
                                 clipboard = selected.toList(); clipboardMove = false
                                 selected.clear()
@@ -312,6 +319,11 @@ fun RecentScreen(
                     FileRow(
                         entry = entry,
                         isSelected = selected.contains(entry.file),
+                        selectionMode = selected.isNotEmpty(),
+                        onToggleSelect = {
+                            if (selected.contains(entry.file)) selected.remove(entry.file)
+                            else selected.add(entry.file)
+                        },
                         actions = rowActions(entry)
                     )
                 }
@@ -364,25 +376,25 @@ fun RecentScreen(
     deleteTargets?.let { targets ->
         AlertDialog(
             onDismissRequest = { deleteTargets = null },
-            title = { Text("Delete permanently?") },
+            title = { Text("Move to Recycle Bin?") },
             text = {
                 Text(
-                    if (targets.size == 1) "\"${targets.first().name}\" will be deleted. This cannot be undone."
-                    else "${targets.size} items will be deleted. This cannot be undone."
+                    if (targets.size == 1) "\"${targets.first().name}\" will move to the Recycle Bin and stay there for 30 days."
+                    else "${targets.size} items will move to the Recycle Bin and stay there for 30 days."
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
                     deleteTargets = null
                     scope.launch {
-                        val deleted = withContext(Dispatchers.IO) {
-                            targets.count { it.deleteRecursively() }
+                        val trashed = withContext(Dispatchers.IO) {
+                            TrashRepository.moveToTrash(targets)
                         }
                         selected.clear()
                         refresh()
-                        showMessage("Deleted $deleted item(s)")
+                        showMessage("Moved $trashed item(s) to Recycle Bin")
                     }
-                }) { Text("Delete") }
+                }) { Text("Move") }
             },
             dismissButton = {
                 TextButton(onClick = { deleteTargets = null }) { Text("Cancel") }

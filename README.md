@@ -13,7 +13,38 @@ else's app. Copy *features / ideas* only, reimplement them your way.
 - **Min SDK:** 30 (Android 11+), **Target SDK:** 35, **Compile SDK:** 35
 - **UI style:** Material 3 Expressive (dynamic colour on Android 12+)
 
-## What works (V0.1.4)
+## What works (V1.0)
+
+V1.0 (2026-12-11) — the V1 roadmap build:
+
+- **Recycle Bin (30 days)** — Delete moves items to `.FilesTrash`;
+  Clean → Recycle Bin lists them with days left, Restore, Delete
+  forever, Empty bin. Entries older than 30 days purge on app start.
+- **Real Clean tools** — Junk scan (app caches, temp files, thumbnail
+  caches, empty folders, large old files) and a hash-based duplicate
+  finder (size → partial hash → SHA-256). Everything cleaned goes to
+  the Recycle Bin, never straight to permanent delete.
+- **PDF reader** — in-app PdfRenderer viewer with zoom + page count.
+- **Media player** — Media3 ExoPlayer for video/audio in-app: seek
+  bar, fullscreen video, per-file resume positions. (Background
+  playback service is still to come.)
+- **XAPK/APKS install** — split bundles install through a
+  PackageInstaller session; OBB files copy to Android/obb/<package>/.
+- **payload.bin reader** — parses the OTA header + manifest and lists
+  partitions with sizes and SHA-256 hashes. (Extraction is not in
+  V1.0: it needs brotli/xz operation decoding.)
+- **FTP foreground service** — the FTP server now runs with a
+  persistent notification and survives backgrounding.
+- **Hidden files** — dot files/folders are hidden by default in
+  Browse, Recent, Search and Categories; Settings → "Show hidden
+  files" reveals them. Recent ignores files under 1 KB.
+- **Selection checkboxes** — multi-select shows a checkbox per row,
+  with Select all in the selection bar.
+
+V0.1.6 (2026-12-11): no welcome screen (first launch goes straight to
+the All Files Access page), Recent tab, slim tab bar, text-only chips.
+
+## Earlier: V0.1.4
 
 V0.1.4 (2026-12-11, from phone feedback):
 
@@ -73,17 +104,10 @@ V0.1.1 was the redesign from the first phone test (2026-12-11):
 
 Marked `TODO V1` / `TODO V2` in code comments:
 
-- **V1 — VLC player** (`media/VlcPlayerStub.kt`): libVLC / Media3,
-  resume + background play, media notification, Dynamic Island where supported
-- **V1 — payload.bin reader** (`rom/PayloadBinStub.kt`): AOSP ROM
-  `payload.bin` partition list + extract; hex view for other `.bin` files.
-  Delta payloads need source partitions.
-- **V1 — APK / XAPK install** via the normal system installer, asking for
-  Install Unknown Apps permission first
-- **V1 — PDF reader** (androidx.pdf), background copying with a foreground
-  service + progress notification, real junk / duplicate scan, real
-  30-day Recycle Bin. (FTP share + system share sheet landed in V0.1.1;
-  the FTP server should move to a foreground service in V1.)
+- **Still to come:** payload.bin partition extraction (brotli/xz ops),
+  background media playback service, background copying with progress
+  notification, auto-grouping with preview (Clean tile), ZIP/7z
+  browsing, Safe Folder, favourites.
 - **V2 — Office readers** (`office/OfficeReaderStub.kt`): Word, PowerPoint,
   spreadsheets — simplified view, not pixel-perfect
 - **V2 — Root** (`root/RootStub.kt`): off by default, toggle in Settings,

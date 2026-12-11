@@ -53,7 +53,20 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
-        <!-- TODO V1: foreground service for background copying with progress
-             notification. See README roadmap. -->
+        <!-- V1.0: FTP foreground service — keeps the read-only FTP
+             server alive in the background with a Stop notification. -->
+        <service
+            android:name=".share.FtpService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- V1.0: split-APK (XAPK/APKS) install results. -->
+        <receiver
+            android:name=".install.InstallResultReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.hizvoice.filemanger.INSTALL_RESULT" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

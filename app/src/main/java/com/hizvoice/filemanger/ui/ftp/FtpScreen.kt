@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import com.hizvoice.filemanger.data.FileRepository
 import com.hizvoice.filemanger.data.Permissions
 import com.hizvoice.filemanger.share.FtpServer
+import com.hizvoice.filemanger.share.FtpService
 import kotlinx.coroutines.delay
 
 /**
@@ -42,9 +43,8 @@ import kotlinx.coroutines.delay
  * FTP moved out of the per-file Share sheet: one server serving the
  * internal storage root (read-only) for PC access on the same Wi-Fi.
  *
- * Limitation (stated in the UI): the server runs in-process without a
- * foreground service, so keep Files open while transferring.
- * TODO V1: foreground service + notification.
+ * V1.0: Start/Stop drive FtpService (foreground service + notification),
+ * so the server survives backgrounding.
  */
 @Composable
 fun FtpScreen(onBack: () -> Unit) {
@@ -61,14 +61,14 @@ fun FtpScreen(onBack: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
 
     fun startServer() {
-        val ip = FtpServer.start(FileRepository.internalStorageRoot())
-        if (ip != null) {
-            address = "ftp://$ip:${FtpServer.PORT}"
-            running = true
-            error = null
-        } else {
+        // V1.0: the server runs in a foreground service with a
+        // persistent notification, so transfers survive backgrounding.
+        if (FtpServer.localIpAddress() == null) {
             error = "No Wi-Fi address found — connect to Wi-Fi and try again."
+            return
         }
+        FtpService.start(context)
+        error = null
     }
 
     // V0.1.6: notifications are requested contextually here (FTP start),
@@ -150,7 +150,7 @@ fun FtpScreen(onBack: () -> Unit) {
                 Spacer(modifier = Modifier.height(12.dp))
                 if (running) {
                     OutlinedButton(onClick = {
-                        FtpServer.stop()
+                        FtpService.stop(context)
                         running = false
                         clientConnected = false
                         address = null
@@ -171,9 +171,9 @@ fun FtpScreen(onBack: () -> Unit) {
 
         Spacer(modifier = Modifier.height(12.dp))
         Text(
-            "Keep Files open while transferring — the server runs inside the app, " +
-                "so Android may stop it if Files is closed or pushed out of memory. " +
-                "Leaving this screen does not stop the server; tap Stop server when done.",
+            "The server runs as a foreground service with a notification, so " +
+                "transfers continue while Files is in the background. Stop it here " +
+                "or from the notification when done.",
             style = MaterialTheme.typography.bodySmall
         )
     }
