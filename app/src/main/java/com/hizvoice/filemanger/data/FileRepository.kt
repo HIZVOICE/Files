@@ -69,6 +69,7 @@ data class StorageInfo(
     val usedBytes: Long get() = (totalBytes - freeBytes).coerceAtLeast(0)
     val usedFraction: Float get() = if (totalBytes > 0) (usedBytes.toFloat() / totalBytes).coerceIn(0f, 1f) else 0f
     val freeText: String get() = "${FileEntry.formatSize(freeBytes)} free of ${FileEntry.formatSize(totalBytes)}"
+    val usedText: String get() = "${FileEntry.formatSize(usedBytes)} used of ${FileEntry.formatSize(totalBytes)}"
 }
 
 object FileRepository {
