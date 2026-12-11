@@ -18,6 +18,7 @@ object Settings {
     private const val KEY_DYNAMIC_COLOR = "dynamic_color"
     private const val KEY_SORT_ORDER = "sort_order"
     private const val KEY_SHOW_HIDDEN = "show_hidden"
+    private const val KEY_CATEGORY_COUNTS = "category_counts_cache"
 
     fun themeMode(context: Context): ThemeMode {
         val name = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -65,6 +66,36 @@ object Settings {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_SHOW_HIDDEN, show)
+            .apply()
+    }
+
+    /**
+     * V1.0.1: last-known category counts, persisted so Browse can show
+     * real numbers instantly on cold start and when returning from the
+     * player/readers (Browse leaves composition while those are open,
+     * which used to reset the grid to "0 files" until the recount
+     * finished). Fresh counts replace the cache in the background.
+     */
+    fun cachedCategoryCounts(context: Context): Map<FileCategory, Int>? {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_CATEGORY_COUNTS, null) ?: return null
+        val result = mutableMapOf<FileCategory, Int>()
+        raw.split(";").forEach { part ->
+            val pieces = part.split("=")
+            if (pieces.size == 2) {
+                val category = FileCategory.entries.firstOrNull { it.name == pieces[0] }
+                val count = pieces[1].toIntOrNull()
+                if (category != null && count != null) result[category] = count
+            }
+        }
+        return result.ifEmpty { null }
+    }
+
+    fun setCachedCategoryCounts(context: Context, counts: Map<FileCategory, Int>) {
+        val raw = counts.entries.joinToString(";") { "${it.key.name}=${it.value}" }
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_CATEGORY_COUNTS, raw)
             .apply()
     }
 }

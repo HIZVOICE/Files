@@ -25,9 +25,13 @@ V1.0 (2026-12-11) — the V1 roadmap build:
   finder (size → partial hash → SHA-256). Everything cleaned goes to
   the Recycle Bin, never straight to permanent delete.
 - **PDF reader** — in-app PdfRenderer viewer with zoom + page count.
-- **Media player** — Media3 ExoPlayer for video/audio in-app: seek
+- **Media player** — Media3 ExoPlayer for video/audio in-app with a
+  real queue: opening a file queues its list, playback auto-advances,
+  Next/Previous, Up next list, shuffle and repeat (off/all/one), seek
   bar, fullscreen video, per-file resume positions. (Background
   playback service is still to come.)
+- **Category counts** — cached and shown instantly on Browse return;
+  refreshed silently in the background (V1.0.1).
 - **XAPK/APKS install** — split bundles install through a
   PackageInstaller session; OBB files copy to Android/obb/<package>/.
 - **payload.bin reader** — parses the OTA header + manifest and lists

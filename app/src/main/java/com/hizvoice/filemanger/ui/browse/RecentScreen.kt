@@ -56,6 +56,7 @@ import com.hizvoice.filemanger.data.Permissions
 import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.data.SortOrder
 import com.hizvoice.filemanger.data.TrashRepository
+import com.hizvoice.filemanger.ui.player.isMediaFile
 import com.hizvoice.filemanger.ui.share.ShareSheet
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -188,7 +189,12 @@ fun RecentScreen(
     }
 
     fun rowActions(entry: FileEntry) = RowActions(
-        onOpen = { openFile(context, entry, handlers) { infoMessage = it } },
+        onOpen = {
+            // Queue = Recent's media files in displayed order (V1.0.1).
+            val mediaQueue = entries.filter { !it.isDirectory && isMediaFile(it.file) }
+                .map { it.file }
+            openFile(context, entry, handlers, { infoMessage = it }, mediaQueue)
+        },
         onOpenWith = { openWith(entry) },
         onCopy = {
             clipboard = listOf(entry.file); clipboardMove = false

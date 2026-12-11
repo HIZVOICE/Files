@@ -174,7 +174,14 @@ fun BrowseScreen(
     var propertiesTarget by remember { mutableStateOf<FileEntry?>(null) }
 
     var entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
-    var categoryCounts by remember { mutableStateOf<Map<FileCategory, Int>>(emptyMap()) }
+    // V1.0.1: start from the persisted counts so the grid shows real
+    // numbers instantly (cold start and returns from the player); the
+    // recount below refreshes silently. countsLoaded only gates the
+    // very first load, which shows "…" instead of a false "0 files".
+    var categoryCounts by remember {
+        mutableStateOf(Settings.cachedCategoryCounts(context) ?: emptyMap())
+    }
+    var countsLoaded by remember { mutableStateOf(categoryCounts.isNotEmpty()) }
 
     val hasAccess = Permissions.hasAllFilesAccess()
     val atHome = query.isBlank() && categoryFilter == null &&
@@ -206,10 +213,13 @@ fun BrowseScreen(
         }
     }
     LaunchedEffect(refreshKey, showHidden) {
-        categoryCounts = withContext(Dispatchers.IO) {
+        val fresh = withContext(Dispatchers.IO) {
             val fromStore = MediaStoreRepository.counts(context, showHidden)
             if (fromStore.values.all { it == 0 }) FileRepository.categoryCounts(roots, showHidden = showHidden) else fromStore
         }
+        categoryCounts = fresh
+        countsLoaded = true
+        Settings.setCachedCategoryCounts(context, fresh)
     }
 
     // ---- Back-gesture ladder -------------------------------------------
@@ -255,7 +265,10 @@ fun BrowseScreen(
             currentDir = entry.file
             categoryFilter = null
         } else {
-            openFile(context, entry, handlers) { infoMessage = it }
+            // Queue = this list's media files in displayed order.
+            val mediaQueue = entries.filter { !it.isDirectory && isMediaFile(it.file) }
+                .map { it.file }
+            openFile(context, entry, handlers, { infoMessage = it }, mediaQueue)
         }
     }
 
@@ -488,6 +501,7 @@ fun BrowseScreen(
                 item {
                     CategoryGrid(
                         counts = categoryCounts,
+                        countsLoaded = countsLoaded,
                         onCategory = { category ->
                             categoryFilter = if (categoryFilter == category) null else category
                         },
@@ -896,6 +910,7 @@ private fun StorageCard(volume: StorageInfo, onClick: () -> Unit) {
 @Composable
 private fun CategoryGrid(
     counts: Map<FileCategory, Int>,
+    countsLoaded: Boolean,
     onCategory: (FileCategory) -> Unit,
     onFtp: () -> Unit
 ) {
@@ -911,7 +926,10 @@ private fun CategoryGrid(
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(category.label, style = MaterialTheme.typography.titleSmall)
                             Text(
-                                "${counts[category] ?: 0} files",
+                                // Never present "0 files" as a loading
+                                // state: before the first count lands
+                                // (and with no cache) show "…".
+                                if (countsLoaded) "${counts[category] ?: 0} files" else "…",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
@@ -953,7 +971,10 @@ private fun categoryIcon(category: FileCategory): ImageVector = when (category) 
 data class OpenHandlers(
     val onText: (File) -> Unit,
     val onPdf: (File) -> Unit,
-    val onMedia: (File) -> Unit,
+    // V1.0.1: media opens carry the queue — the current list's media
+    // files in displayed order — so the player can advance track to
+    // track instead of stopping after one file.
+    val onMedia: (File, List<File>) -> Unit,
     val onPayload: (File) -> Unit,
     val onInstallSplit: (File) -> Unit
 )
@@ -968,7 +989,8 @@ internal fun openFile(
     context: android.content.Context,
     entry: FileEntry,
     handlers: OpenHandlers,
-    onInfo: (String) -> Unit
+    onInfo: (String) -> Unit,
+    mediaQueue: List<File> = emptyList()
 ) {
     if (entry.isDirectory) return
     when {
@@ -1003,7 +1025,10 @@ internal fun openFile(
             }
         }
         entry.extension == "pdf" -> handlers.onPdf(entry.file)
-        isMediaFile(entry.file) -> handlers.onMedia(entry.file)
+        isMediaFile(entry.file) -> handlers.onMedia(
+            entry.file,
+            mediaQueue.ifEmpty { listOf(entry.file) }
+        )
         entry.extension in setOf("doc", "docx", "ppt", "pptx", "xls", "xlsx") ->
             onInfo("${entry.name} — Office reader is a V2 TODO. Use ⋮ → Open with meanwhile.")
         entry.extension in setOf("txt", "md") -> handlers.onText(entry.file)

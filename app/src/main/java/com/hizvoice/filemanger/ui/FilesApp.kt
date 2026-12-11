@@ -106,14 +106,16 @@ fun FilesApp(
     var tab by remember { mutableStateOf(Tab.BROWSE) }
     var openTextFile by remember { mutableStateOf<File?>(null) }
     var openPdfFile by remember { mutableStateOf<File?>(null) }
-    var openMediaFile by remember { mutableStateOf<File?>(null) }
+    // V1.0.1: media opens carry a queue (list's media files in order)
+    // plus the tapped start file, so playback advances track to track.
+    var openMedia by remember { mutableStateOf<Pair<List<File>, File>?>(null) }
     var openPayloadFile by remember { mutableStateOf<File?>(null) }
     var installSplitFile by remember { mutableStateOf<File?>(null) }
 
     val handlers = OpenHandlers(
         onText = { openTextFile = it },
         onPdf = { openPdfFile = it },
-        onMedia = { openMediaFile = it },
+        onMedia = { file, queue -> openMedia = queue to file },
         onPayload = { openPayloadFile = it },
         onInstallSplit = { installSplitFile = it }
     )
@@ -135,10 +137,10 @@ fun FilesApp(
         return
     }
 
-    val mediaFile = openMediaFile
-    if (mediaFile != null) {
-        BackHandler { openMediaFile = null }
-        PlayerScreen(file = mediaFile, onBack = { openMediaFile = null })
+    val media = openMedia
+    if (media != null) {
+        BackHandler { openMedia = null }
+        PlayerScreen(queue = media.first, startFile = media.second, onBack = { openMedia = null })
         return
     }
 
