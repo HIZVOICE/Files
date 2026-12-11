@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- FileProvider paths so per-file Share can hand content:// URIs to other
+     apps. root-path covers removable SD volumes, which external-path does not. -->
+<paths>
+    <external-path name="external" path="." />
+    <root-path name="root" path="." />
+    <cache-path name="cache" path="." />
+    <files-path name="files" path="." />
+</paths>

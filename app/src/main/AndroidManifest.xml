@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The ONLY XML file in this project. Android requires AndroidManifest.xml.
-     No XML layouts, themes, or values files: all UI is Jetpack Compose in Kotlin. -->
+<!-- No XML layouts, themes, or values files: all UI is Jetpack Compose in Kotlin.
+     XML here is only what Android requires: this manifest, plus
+     res/xml/file_paths.xml for the FileProvider used by per-file Share. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- Android 11+ (minSdk 30). All Files Access is requested in-app, in context,
@@ -18,6 +19,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- FTP share (per-file Share): find the Wi-Fi address to serve on. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
 
     <application
         android:allowBackup="true"
@@ -35,6 +39,18 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Per-file Share: content:// URIs for ACTION_SEND (system sheet,
+             incl. Quick Share when available). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <!-- TODO V1: foreground service for background copying with progress
              notification. See README roadmap. -->

@@ -7,23 +7,33 @@ else's app. Copy *features / ideas* only, reimplement them your way.
 - **App name:** Files
 - **Package:** `com.hizvoice.filemanger` (spelled exactly as given)
 - **Language:** Kotlin
-- **UI:** Jetpack Compose only — **NO XML layout files**. The only XML file
-  in the project is `app/src/main/AndroidManifest.xml`, which Android requires.
+- **UI:** Jetpack Compose only — **NO XML layout files**. The only XML files
+  in the project are `app/src/main/AndroidManifest.xml` (required by Android)
+  and `app/src/main/res/xml/file_paths.xml` (required by FileProvider for Share).
 - **Min SDK:** 30 (Android 11+), **Target SDK:** 35, **Compile SDK:** 35
 - **UI style:** Material 3 Expressive (dynamic colour on Android 12+)
 
-## What works in this starter (V0.1)
+## What works (V0.1.1)
 
-- **Browse tab** — file list from internal storage, with All Files Access
-  permission flow (asked in Browse, in context), categories
-  (Images, Videos, Audio, Documents, Downloads, APKs, Archives),
-  Recent files, search, sort (Name / Newest / Largest), multi-select
-  (long-press), folder navigation, sizes and dates
+V0.1.1 is the redesign from the first phone test (2026-12-11):
+
+- **Browse home** — Material 3 SearchBar (live results while typing),
+  **storage cards** for Internal storage and removable SD (when present)
+  showing remaining space with a usage bar — tap a card to browse that
+  storage — and a **2-column category grid** (Images, Videos, Audio,
+  Documents, Downloads, APKs, Archives) with file counts; tapping a
+  category filters the list. Recent files, sort (Name / Newest / Largest),
+  multi-select (long-press), folder navigation, sizes and dates.
+- **Per-file Share** — the Share button on any file/folder (or multi-select)
+  opens a sheet: **Share via apps** (system share sheet — Quick Share appears
+  automatically when the phone supports it; nothing OEM-specific hardcoded),
+  **FTP share to PC** (read-only anonymous FTP on port 2121, keep Files open
+  while transferring), and **Copy path**.
+- **Compact tab bar** — Browse + Clean only (the old Share tab is gone),
+  56dp with small icons/labels for easy reach.
 - **Built-in text reader** — tap a `.txt` / `.md` file to open it in-app
 - **Clean tab** — real storage usage bar (StatFs) plus placeholder cards
   for junk, duplicates, Recycle Bin (30 days), and auto-grouping
-- **Share tab** — universal sharing placeholders: Quick Share, system share
-  sheet, FTP / web-share to PC. No Mi Drop / Xiaomi Share, no FileDash.
 
 ## What is NOT implemented yet (TODO stubs in code)
 
@@ -38,7 +48,8 @@ Marked `TODO V1` / `TODO V2` in code comments:
   Install Unknown Apps permission first
 - **V1 — PDF reader** (androidx.pdf), background copying with a foreground
   service + progress notification, real junk / duplicate scan, real
-  30-day Recycle Bin, Quick Share / FTP wiring
+  30-day Recycle Bin. (FTP share + system share sheet landed in V0.1.1;
+  the FTP server should move to a foreground service in V1.)
 - **V2 — Office readers** (`office/OfficeReaderStub.kt`): Word, PowerPoint,
   spreadsheets — simplified view, not pixel-perfect
 - **V2 — Root** (`root/RootStub.kt`): off by default, toggle in Settings,
@@ -88,10 +99,11 @@ files-app/
     src/main/java/com/hizvoice/filemanger/
       MainActivity.kt
       ui/theme/Theme.kt                 # Material 3 Expressive, Kotlin only
-      ui/FilesApp.kt                    # Clean / Browse / Share tabs
-      ui/browse/BrowseScreen.kt
+      ui/FilesApp.kt                    # Browse / Clean tabs (compact bar)
+      ui/browse/BrowseScreen.kt         # SearchBar, storage cards, category grid
       ui/clean/CleanScreen.kt
-      ui/share/ShareScreen.kt
+      ui/share/ShareSheet.kt            # per-file Share sheet
+      share/FtpServer.kt                # read-only FTP server
       ui/reader/TextReaderScreen.kt
       data/FileRepository.kt            # clean-room file backend
       data/Permissions.kt               # All Files Access flow
@@ -113,7 +125,8 @@ licence as you choose.
 ## Roadmap
 
 - **V1:** Clean cards, Categories/Recent, Trash 30-day, ZIP/7z, light
-  viewers, Safe Folder, FTP/web-share + Quick Share, favourites,
+  viewers, Safe Folder, favourites,
   Material 3 Expressive, payload.bin reader, APK/XAPK install, VLC player
+  (FTP share + system share sheet done in V0.1.1; FTP foreground service next)
 - **V2:** Dual-pane, duplicates + Disk Map, batch rename, cloud/NAS,
   app manager, Shizuku, semantic search, scanner, gestures

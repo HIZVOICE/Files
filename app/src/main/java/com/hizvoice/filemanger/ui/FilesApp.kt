@@ -1,11 +1,14 @@
 package com.hizvoice.filemanger.ui
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -16,15 +19,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import com.hizvoice.filemanger.ui.browse.BrowseScreen
 import com.hizvoice.filemanger.ui.clean.CleanScreen
 import com.hizvoice.filemanger.ui.reader.TextReaderScreen
-import com.hizvoice.filemanger.ui.share.ShareScreen
 import java.io.File
 
-private enum class Tab(val label: String) { CLEAN("Clean"), BROWSE("Browse"), SHARE("Share") }
+private enum class Tab(val label: String) { BROWSE("Browse"), CLEAN("Clean") }
 
-/** Root Compose UI: Clean / Browse / Share bottom tabs. */
+/**
+ * Root Compose UI: Browse / Clean bottom tabs.
+ * V0.1.1: Share tab removed (sharing lives on each file's Share action),
+ * and the bar is compact (56dp, small icons/labels) for easy reach.
+ */
 @Composable
 fun FilesApp() {
     var tab by remember { mutableStateOf(Tab.BROWSE) }
@@ -38,33 +45,38 @@ fun FilesApp() {
 
     Scaffold(
         bottomBar = {
-            NavigationBar {
-                NavigationBarItem(
-                    selected = tab == Tab.CLEAN,
-                    onClick = { tab = Tab.CLEAN },
-                    icon = { Icon(Icons.Filled.CleaningServices, contentDescription = null) },
-                    label = { Text("Clean") }
-                )
+            NavigationBar(modifier = Modifier.height(56.dp)) {
                 NavigationBarItem(
                     selected = tab == Tab.BROWSE,
                     onClick = { tab = Tab.BROWSE },
-                    icon = { Icon(Icons.Filled.Folder, contentDescription = null) },
-                    label = { Text("Browse") }
+                    icon = {
+                        Icon(
+                            Icons.Filled.Folder,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    label = { Text("Browse", style = MaterialTheme.typography.labelSmall) }
                 )
                 NavigationBarItem(
-                    selected = tab == Tab.SHARE,
-                    onClick = { tab = Tab.SHARE },
-                    icon = { Icon(Icons.Filled.Share, contentDescription = null) },
-                    label = { Text("Share") }
+                    selected = tab == Tab.CLEAN,
+                    onClick = { tab = Tab.CLEAN },
+                    icon = {
+                        Icon(
+                            Icons.Filled.CleaningServices,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    label = { Text("Clean", style = MaterialTheme.typography.labelSmall) }
                 )
             }
         }
     ) { padding ->
-        androidx.compose.foundation.layout.Box(modifier = Modifier.padding(padding)) {
+        Box(modifier = Modifier.padding(padding)) {
             when (tab) {
-                Tab.CLEAN -> CleanScreen()
                 Tab.BROWSE -> BrowseScreen(onOpenTextFile = { openTextFile = it })
-                Tab.SHARE -> ShareScreen()
+                Tab.CLEAN -> CleanScreen()
             }
         }
     }
