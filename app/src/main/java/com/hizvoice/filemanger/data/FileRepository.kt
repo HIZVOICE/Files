@@ -31,10 +31,12 @@ data class FileEntry(
 
     companion object {
         fun formatSize(bytes: Long): String {
-            if (bytes < 1024) return "$bytes B"
-            val units = arrayOf("KB", "MB", "GB", "TB")
+            // Input is already in bytes (StatFs.totalBytes / availableBytes,
+            // File.length()). Never multiply by block size here.
+            if (bytes < 1024) return "${bytes.coerceAtLeast(0)} B"
+            val units = arrayOf("KB", "MB", "GB", "TB", "PB")
             var value = bytes.toDouble()
-            var unit = 0
+            var unit = -1
             while (value >= 1024 && unit < units.size - 1) {
                 value /= 1024
                 unit++
@@ -65,7 +67,7 @@ data class StorageInfo(
     val isRemovable: Boolean
 ) {
     val usedBytes: Long get() = (totalBytes - freeBytes).coerceAtLeast(0)
-    val usedFraction: Float get() = if (totalBytes > 0) usedBytes.toFloat() / totalBytes else 0f
+    val usedFraction: Float get() = if (totalBytes > 0) (usedBytes.toFloat() / totalBytes).coerceIn(0f, 1f) else 0f
     val freeText: String get() = "${FileEntry.formatSize(freeBytes)} free of ${FileEntry.formatSize(totalBytes)}"
 }
 
