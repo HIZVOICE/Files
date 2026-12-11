@@ -23,11 +23,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.data.ThemeMode
+import com.hizvoice.filemanger.root.RootShell
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Settings — opened from the Browse top ⋮ sheet.
@@ -43,7 +48,40 @@ fun SettingsScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var showHidden by remember { mutableStateOf(Settings.showHidden(context)) }
+    // V1.0.3: root mode — enabling runs the su grant check first;
+    // the toggle only sticks when root actually answers uid=0.
+    var rootEnabled by remember { mutableStateOf(Settings.rootEnabled(context)) }
+    var rootChecking by remember { mutableStateOf(false) }
+    var rootMessage by remember { mutableStateOf<String?>(null) }
+
+    fun setRoot(enabled: Boolean) {
+        if (rootChecking) return
+        if (!enabled) {
+            rootEnabled = false
+            Settings.setRootEnabled(context, false)
+            RootShell.reset()
+            rootMessage = "Root mode off — protected paths are inaccessible again."
+            return
+        }
+        if (rootChecking) return
+        rootChecking = true
+        rootMessage = "Checking root — approve the prompt from your root manager…"
+        scope.launch {
+            val granted = withContext(Dispatchers.IO) { RootShell.checkRoot() }
+            rootChecking = false
+            if (granted) {
+                rootEnabled = true
+                Settings.setRootEnabled(context, true)
+                rootMessage = "Root granted. The Root chip is now in Browse → Categories."
+            } else {
+                rootEnabled = false
+                Settings.setRootEnabled(context, false)
+                rootMessage = "Root not available — grant Files in your root manager (FinaSU), then try again."
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -147,11 +185,49 @@ fun SettingsScreen(
         }
 
         Spacer(modifier = Modifier.height(16.dp))
+        Text("Root", style = MaterialTheme.typography.titleMedium)
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { setRoot(!rootEnabled) }
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Root access", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "Browse protected paths (/, /sys/fs/pstore, /data/adb) with su. " +
+                                "Off by default; root can read and delete system files — use for pstore copies and debugging.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Switch(
+                        checked = rootEnabled,
+                        onCheckedChange = { setRoot(it) },
+                        enabled = !rootChecking
+                    )
+                }
+                rootMessage?.let { message ->
+                    Text(
+                        message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
         Text("About", style = MaterialTheme.typography.titleMedium)
         Spacer(modifier = Modifier.height(8.dp))
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp)) {
-                Text("Files 1.0.0", style = MaterialTheme.typography.bodyLarge)
+                Text("Files 1.0.3", style = MaterialTheme.typography.bodyLarge)
                 Text(
                     "com.hizvoice.filemanger — open-source file manager by Hizvoice",
                     style = MaterialTheme.typography.bodySmall

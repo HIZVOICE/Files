@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.AudioFile
@@ -101,6 +102,8 @@ import com.hizvoice.filemanger.data.SortOrder
 import com.hizvoice.filemanger.data.StorageInfo
 import com.hizvoice.filemanger.data.TrashRepository
 import com.hizvoice.filemanger.rom.PayloadBin
+import com.hizvoice.filemanger.root.RootFiles
+import com.hizvoice.filemanger.root.RootShell
 import com.hizvoice.filemanger.ui.components.FileLeadingVisual
 import com.hizvoice.filemanger.ui.components.RoundCheckbox
 import com.hizvoice.filemanger.ui.player.isMediaFile
@@ -157,6 +160,9 @@ fun BrowseScreen(
     // Browse leaves composition while Settings is open, so this re-reads
     // the preference when the user comes back.
     val showHidden = remember { Settings.showHidden(context) }
+    // V1.0.3: root mode (Settings toggle, grant-checked there).
+    // Re-read on return from Settings like showHidden.
+    val rootEnabled = remember { Settings.rootEnabled(context) }
     var showTopSheet by remember { mutableStateOf(false) }
 
     fun setSort(order: SortOrder) {
@@ -183,6 +189,10 @@ fun BrowseScreen(
 
     var renameTarget by remember { mutableStateOf<FileEntry?>(null) }
     var deleteTargets by remember { mutableStateOf<List<File>?>(null) }
+    // V1.0.3: root-path items that could not move to the Recycle
+    // Bin (e.g. /sys pseudo-files) wait here for the explicit
+    // permanent-delete confirmation.
+    var permanentDeleteTargets by remember { mutableStateOf<List<File>?>(null) }
     var propertiesTarget by remember { mutableStateOf<FileEntry?>(null) }
 
     var entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
@@ -222,7 +232,8 @@ fun BrowseScreen(
         sort = sort,
         showHidden = showHidden,
         hasAccess = hasAccess,
-        rootsKey = roots.joinToString("|") { it.absolutePath }
+        rootsKey = roots.joinToString("|") { it.absolutePath },
+        rootEnabled = rootEnabled
     )
     val cachedEntries = BrowseEntriesCache.get(entriesKey)
     // True once any load for this exact key has completed — either
@@ -266,7 +277,7 @@ fun BrowseScreen(
                     }
                     FileRepository.sortEntries(list, sort)
                 }
-                else -> FileRepository.listDir(currentDir, sort, showHidden)
+                else -> RootFiles.listDirSmart(currentDir, sort, showHidden, rootEnabled, roots)
             }
         }
         BrowseEntriesCache.put(entriesKey, fresh)
@@ -294,10 +305,15 @@ fun BrowseScreen(
             query.isNotBlank() -> query = ""
             !atHome -> {
                 val parent = currentDir.parentFile
-                currentDir = if (parent == null || roots.none {
-                        currentDir.absolutePath.startsWith(it.absolutePath)
-                    }
-                ) internalRoot else parent
+                currentDir = when {
+                    parent == null -> internalRoot
+                    // Root browsing walks up through /sys, /data, …
+                    // to "/" (whose parent is null -> home next press).
+                    rootEnabled -> parent
+                    roots.none { currentDir.absolutePath.startsWith(it.absolutePath) } ->
+                        internalRoot
+                    else -> parent
+                }
             }
         }
     }
@@ -325,6 +341,18 @@ fun BrowseScreen(
         if (entry.isDirectory) {
             currentDir = entry.file
             categoryFilter = null
+        } else if (rootEnabled && RootFiles.needsRoot(entry.file, roots)) {
+            // Protected file: copy to cache with root first, then
+            // open the readable copy (built-in viewers read Files
+            // directly and would fail on the protected original).
+            scope.launch {
+                val copy = withContext(Dispatchers.IO) { RootFiles.copyToCache(context, entry.file) }
+                if (copy != null) {
+                    openFile(context, FileEntry(copy), handlers, { infoMessage = it }, listOf(copy))
+                } else {
+                    infoMessage = "Could not read ${entry.name} with root."
+                }
+            }
         } else {
             // Queue = this list's media files in displayed order.
             val mediaQueue = shownEntries.filter { !it.isDirectory && isMediaFile(it.file) }
@@ -335,6 +363,47 @@ fun BrowseScreen(
 
     fun openWith(entry: FileEntry) {
         if (entry.isDirectory) { openEntry(entry); return }
+        if (rootEnabled && RootFiles.needsRoot(entry.file, roots)) {
+            scope.launch {
+                val copy = withContext(Dispatchers.IO) { RootFiles.copyToCache(context, entry.file) }
+                if (copy != null) openWithReadable(FileEntry(copy))
+                else infoMessage = "Could not read ${entry.name} with root."
+            }
+            return
+        }
+        openWithReadable(entry)
+    }
+
+    /** Share entry point: protected files are copied to cache first. */
+    fun shareSmart(files: List<File>) {
+        val needsCopy = rootEnabled && files.any { !it.isDirectory && RootFiles.needsRoot(it, roots) }
+        if (!needsCopy) {
+            shareFiles = files
+            return
+        }
+        scope.launch {
+            val prepared = withContext(Dispatchers.IO) {
+                files.map { file ->
+                    if (!file.isDirectory && RootFiles.needsRoot(file, roots)) {
+                        RootFiles.copyToCache(context, file)
+                    } else {
+                        file
+                    }
+                }
+            }
+            val ready = prepared.filterNotNull()
+            if (ready.isEmpty()) {
+                infoMessage = "Could not prepare the selected file(s) for sharing with root."
+            } else {
+                if (ready.size < files.size) {
+                    showMessage("${files.size - ready.size} file(s) could not be read with root")
+                }
+                shareFiles = ready
+            }
+        }
+    }
+
+    fun openWithReadable(entry: FileEntry) {
         // Installing an APK needs Install-unknown-apps; route to its
         // system page instead of letting the installer fail silently.
         if (entry.extension == "apk" && !Permissions.canInstallUnknownApps(context)) {
@@ -369,8 +438,20 @@ fun BrowseScreen(
         pasteJob = scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
-                    pasteFiles(sources, destDir, move) { progress ->
-                        withContext(Dispatchers.Main) { pasteProgress = progress }
+                    // Root engine when any source or the destination
+                    // needs the root shell; plain engine otherwise.
+                    val useRoot = rootEnabled && (sources.any { RootFiles.needsRoot(it, roots) } ||
+                        RootFiles.destNeedsRoot(destDir, roots))
+                    if (useRoot) {
+                        RootFiles.pasteRoot(sources, destDir, move, roots, rootEnabled) { name, doneBytes, totalBytes ->
+                            withContext(Dispatchers.Main) {
+                                pasteProgress = PasteProgress(name, doneBytes, totalBytes)
+                            }
+                        }
+                    } else {
+                        pasteFiles(sources, destDir, move) { progress ->
+                            withContext(Dispatchers.Main) { pasteProgress = progress }
+                        }
                     }
                 }
                 pasteProgress = null
@@ -398,7 +479,7 @@ fun BrowseScreen(
             showMessage("Move ready — open the destination and tap Paste")
         },
         onSelect = { if (!selected.contains(entry.file)) selected.add(entry.file) },
-        onShare = { shareFiles = listOf(entry.file) },
+        onShare = { shareSmart(listOf(entry.file)) },
         onRename = { renameTarget = entry },
         onDelete = { deleteTargets = listOf(entry.file) },
         onProperties = { propertiesTarget = entry }
@@ -415,6 +496,20 @@ fun BrowseScreen(
                 style = MaterialTheme.typography.headlineSmall,
                 modifier = Modifier.weight(1f)
             )
+            // V1.0.3: persistent root indicator while root mode is on.
+            if (rootEnabled) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.errorContainer
+                ) {
+                    Text(
+                        "ROOT",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
             IconButton(onClick = { showTopSheet = true }) {
                 Icon(Icons.Filled.MoreVert, contentDescription = "More options")
             }
@@ -479,7 +574,7 @@ fun BrowseScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (!hasAccess) {
+            if (!hasAccess && !rootEnabled) {
                 item {
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp)) {
@@ -579,7 +674,7 @@ fun BrowseScreen(
                                         selected.clear()
                                         showMessage("Move ready — open the destination and tap Paste")
                                     },
-                                    onShare = { shareFiles = selected.toList() },
+                                    onShare = { shareSmart(selected.toList()) },
                                     onDelete = { deleteTargets = selected.toList() },
                                     onClear = { selected.clear() },
                                     modifier = Modifier
@@ -615,7 +710,12 @@ fun BrowseScreen(
                         onCategory = { category ->
                             categoryFilter = if (categoryFilter == category) null else category
                         },
-                        onFtp = onOpenFtp
+                        onFtp = onOpenFtp,
+                        rootEnabled = rootEnabled,
+                        onRoot = {
+                            currentDir = File("/")
+                            categoryFilter = null
+                        }
                     )
                 }
             }
@@ -654,6 +754,64 @@ fun BrowseScreen(
                             )
                             TextButton(onClick = { startPaste() }) { Text("Paste") }
                             TextButton(onClick = { clipboard = emptyList() }) { Text("Cancel") }
+                        }
+                    }
+                }
+            }
+
+            // V1.0.3: root quick-jumps + direct path entry, shown on
+            // the root screen and inside protected folders.
+            if (rootEnabled && categoryFilter == null && query.isBlank() &&
+                (currentDir.absolutePath == "/" || RootFiles.needsRoot(currentDir, roots))
+            ) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            AssistChip(
+                                onClick = { currentDir = File("/sys/fs/pstore") },
+                                label = { Text("pstore") }
+                            )
+                            AssistChip(
+                                onClick = { currentDir = File("/data/adb") },
+                                label = { Text("/data/adb") }
+                            )
+                            AssistChip(
+                                onClick = { currentDir = File("/") },
+                                label = { Text("/") }
+                            )
+                            AssistChip(
+                                onClick = { currentDir = internalRoot },
+                                label = { Text("Internal") }
+                            )
+                        }
+                        var pathInput by remember(currentDir.absolutePath) {
+                            mutableStateOf(currentDir.absolutePath)
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = pathInput,
+                                onValueChange = { pathInput = it },
+                                singleLine = true,
+                                label = { Text("Go to path") },
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(onClick = {
+                                val target = File(pathInput.trim())
+                                scope.launch {
+                                    val isDir = withContext(Dispatchers.IO) {
+                                        RootFiles.smartIsDirectory(target, roots, rootEnabled)
+                                    }
+                                    if (isDir) {
+                                        currentDir = target
+                                        categoryFilter = null
+                                    } else {
+                                        infoMessage = "Not a folder: ${target.absolutePath}"
+                                    }
+                                }
+                            }) { Text("Go") }
                         }
                     }
                 }
@@ -743,7 +901,7 @@ fun BrowseScreen(
                     selected.clear()
                     showMessage("Move ready — open the destination and tap Paste")
                 },
-                onShare = { shareFiles = selected.toList() },
+                onShare = { shareSmart(selected.toList()) },
                 onDelete = { deleteTargets = selected.toList() },
                 onClear = { selected.clear() },
                 modifier = Modifier
@@ -778,7 +936,15 @@ fun BrowseScreen(
                     } else {
                         scope.launch {
                             val ok = withContext(Dispatchers.IO) {
-                                entry.file.renameTo(File(entry.file.parentFile, trimmed))
+                                val dest = File(entry.file.parentFile, trimmed)
+                                if (rootEnabled && RootFiles.needsRoot(entry.file, roots)) {
+                                    RootShell.move(
+                                        entry.file.absolutePath, dest.absolutePath,
+                                        fixDestPerms = RootFiles.isUnderUserStorage(dest, roots)
+                                    )
+                                } else {
+                                    entry.file.renameTo(dest)
+                                }
                             }
                             if (ok) { refresh(); showMessage("Renamed to $trimmed") }
                             else showMessage("Rename failed")
@@ -793,25 +959,48 @@ fun BrowseScreen(
     }
 
     deleteTargets?.let { targets ->
+        val rootTargets = if (rootEnabled) {
+            targets.filter { RootFiles.needsRoot(it, roots) }
+        } else {
+            emptyList()
+        }
         AlertDialog(
             onDismissRequest = { deleteTargets = null },
             title = { Text("Move to Recycle Bin?") },
             text = {
                 Text(
-                    if (targets.size == 1) "\"${targets.first().name}\" will move to the Recycle Bin and stay there for 30 days."
-                    else "${targets.size} items will move to the Recycle Bin and stay there for 30 days."
+                    buildString {
+                        append(
+                            if (targets.size == 1) "\"${targets.first().name}\" will move to the Recycle Bin and stay there for 30 days."
+                            else "${targets.size} items will move to the Recycle Bin and stay there for 30 days."
+                        )
+                        if (rootTargets.isNotEmpty()) {
+                            append(
+                                "\n\n${rootTargets.size} root-path item(s) will be moved with root. " +
+                                    "Any that cannot be moved (e.g. /sys files) will need permanent deletion — you'll be asked separately."
+                            )
+                        }
+                    }
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
                     deleteTargets = null
                     scope.launch {
-                        val trashed = withContext(Dispatchers.IO) {
-                            TrashRepository.moveToTrash(targets)
+                        val (trashed, failedRoot) = withContext(Dispatchers.IO) {
+                            val normal = targets.filter { it !in rootTargets }
+                            val normalTrashed = TrashRepository.moveToTrash(normal)
+                            val (rootTrashed, failed) = TrashRepository.moveToTrashRoot(rootTargets)
+                            (normalTrashed + rootTrashed) to failed
                         }
                         selected.clear()
                         refresh()
-                        showMessage("Moved $trashed item(s) to Recycle Bin")
+                        if (failedRoot.isEmpty()) {
+                            showMessage("Moved $trashed item(s) to Recycle Bin")
+                        } else {
+                            showMessage("Moved $trashed item(s) to Recycle Bin")
+                            permanentDeleteTargets = failedRoot
+                        }
                     }
                 }) { Text("Move") }
             },
@@ -821,7 +1010,50 @@ fun BrowseScreen(
         )
     }
 
+    // V1.0.3: explicit permanent-delete confirmation for root-path
+    // items the Recycle Bin move could not handle.
+    permanentDeleteTargets?.let { targets ->
+        AlertDialog(
+            onDismissRequest = { permanentDeleteTargets = null },
+            title = { Text("Delete permanently (root path)?") },
+            text = {
+                Text(
+                    "${targets.size} root-path item(s) could not move to the Recycle Bin:\n" +
+                        targets.joinToString("\n") { it.absolutePath } +
+                        "\n\nDeleting with root is permanent and cannot be undone."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    permanentDeleteTargets = null
+                    scope.launch {
+                        val deleted = withContext(Dispatchers.IO) {
+                            RootFiles.deletePermanent(targets)
+                        }
+                        selected.clear()
+                        refresh()
+                        showMessage("Deleted $deleted item(s) permanently")
+                    }
+                }) { Text("Delete permanently") }
+            },
+            dismissButton = {
+                TextButton(onClick = { permanentDeleteTargets = null }) { Text("Cancel") }
+            }
+        )
+    }
+
     propertiesTarget?.let { entry ->
+        var rootStat by remember(entry.file.absolutePath) {
+            mutableStateOf<com.hizvoice.filemanger.root.RootStatInfo?>(null)
+        }
+        val isRootPath = rootEnabled && RootFiles.needsRoot(entry.file, roots)
+        LaunchedEffect(entry.file.absolutePath) {
+            if (isRootPath) {
+                rootStat = withContext(Dispatchers.IO) {
+                    RootShell.statInfo(entry.file.absolutePath)
+                }
+            }
+        }
         AlertDialog(
             onDismissRequest = { propertiesTarget = null },
             title = { Text("Properties") },
@@ -831,6 +1063,13 @@ fun BrowseScreen(
                     Text("Path: ${entry.file.absolutePath}")
                     Text("Size: ${if (entry.isDirectory) "Folder" else entry.sizeText}")
                     Text("Modified: ${entry.dateText}")
+                    if (isRootPath) {
+                        Text("Root path — operations use su")
+                        rootStat?.let { stat ->
+                            Text("Mode: ${stat.mode}")
+                            Text("Owner: ${stat.owner}:${stat.group}")
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -1032,7 +1271,9 @@ private fun CategoryGrid(
     counts: Map<FileCategory, Int>,
     countsLoaded: Boolean,
     onCategory: (FileCategory) -> Unit,
-    onFtp: () -> Unit
+    onFtp: () -> Unit,
+    rootEnabled: Boolean = false,
+    onRoot: () -> Unit = {}
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         FileCategory.values().toList().chunked(2).forEach { rowCategories ->
@@ -1072,6 +1313,30 @@ private fun CategoryGrid(
                         }
                     }
                 }
+            }
+        }
+        // V1.0.3: Root chip (only while root mode is on) opens "/".
+        if (rootEnabled) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Card(
+                    modifier = Modifier.weight(1f).clickable { onRoot() }
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Icon(
+                            Icons.Filled.AdminPanelSettings,
+                            contentDescription = null,
+                            modifier = Modifier.size(24.dp),
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text("Root", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Browse / — pstore, /data/adb…",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.weight(1f))
             }
         }
     }
@@ -1384,7 +1649,8 @@ private data class BrowseEntriesKey(
     val sort: SortOrder,
     val showHidden: Boolean,
     val hasAccess: Boolean,
-    val rootsKey: String
+    val rootsKey: String,
+    val rootEnabled: Boolean
 )
 
 /**

@@ -116,8 +116,25 @@ Marked `TODO V1` / `TODO V2` in code comments:
   browsing, Safe Folder, favourites.
 - **V2 — Office readers** (`office/OfficeReaderStub.kt`): Word, PowerPoint,
   spreadsheets — simplified view, not pixel-perfect
-- **V2 — Root** (`root/RootStub.kt`): off by default, toggle in Settings,
-  for copying `pstore` files and debugging. Prefer Shizuku before `su`.
+
+## Root mode (V1.0.3)
+
+- **Settings → Root access** (off by default): enabling runs a `su`
+  grant check (approve in FinaSU/Magisk); the toggle only sticks when
+  root answers uid=0.
+- With root on, Browse gains a **Root chip** (opens `/`), a ROOT
+  badge, quick-jumps (pstore, /data/adb, /, Internal) and a
+  go-to-path field. Protected folders list through a persistent
+  `su` shell (`root/RootShell.kt`, paths single-quoted).
+- Copy/Move/Delete/Rename/Properties work on protected paths;
+  copies to user storage get readable permissions (644/755), so
+  e.g. `/sys/fs/pstore` records copy cleanly to Download. Deletes
+  try the Recycle Bin first; items that cannot move (e.g. /sys)
+  need an explicit "Delete permanently (root path)" confirmation.
+- Opening/sharing a protected file copies it to the app cache with
+  root first, then opens/shares the copy.
+- Mount/remount operations are out of scope. Shizuku support is a
+  possible later addition; V1.0.3 uses `su` only.
 
 ## How to open and build in Android Studio
 
@@ -173,7 +190,8 @@ files-app/
       data/Permissions.kt               # All Files Access flow
       media/VlcPlayerStub.kt            # TODO V1
       rom/PayloadBinStub.kt             # TODO V1
-      root/RootStub.kt                  # TODO V2
+      root/RootShell.kt                 # V1.0.3 su shell
+      root/RootFiles.kt                 # V1.0.3 root file ops
       office/OfficeReaderStub.kt        # TODO V2
 ```
 

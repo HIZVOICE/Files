@@ -158,6 +158,43 @@ object TrashRepository {
         return done
     }
 
+    /**
+     * V1.0.3: moves root-path items into the bin with the root
+     * shell (mv + permission fix so restores stay readable).
+     * Returns (trashedCount, failedFiles) — failures (e.g. /sys
+     * pseudo-files that cannot move) are the caller's cue to offer
+     * permanent deletion instead.
+     */
+    fun moveToTrashRoot(files: List<File>): Pair<Int, List<File>> {
+        if (files.isEmpty()) return 0 to emptyList()
+        trashDir().mkdirs()
+        val items = readMeta()
+        var done = 0
+        var counter = 0
+        val failed = mutableListOf<File>()
+        for (file in files) {
+            if (!com.hizvoice.filemanger.root.RootShell.exists(file.absolutePath)) {
+                failed += file
+                continue
+            }
+            val id = "${System.currentTimeMillis()}_r${counter++}__${sanitize(file.name)}"
+            val dest = File(trashDir(), id)
+            val size = com.hizvoice.filemanger.root.RootShell.totalSize(file.absolutePath)
+            val isDir = com.hizvoice.filemanger.root.RootShell.isDirectory(file.absolutePath)
+            val moved = com.hizvoice.filemanger.root.RootShell.move(
+                file.absolutePath, dest.absolutePath, fixDestPerms = true
+            )
+            if (moved) {
+                items += TrashItem(id, dest, file.absolutePath, System.currentTimeMillis(), size, isDir)
+                done++
+            } else {
+                failed += file
+            }
+        }
+        writeMeta(items)
+        return done to failed
+    }
+
     fun list(): List<TrashItem> =
         readMeta().sortedByDescending { it.deletedAtMillis }
 

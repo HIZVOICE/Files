@@ -19,6 +19,7 @@ object Settings {
     private const val KEY_SORT_ORDER = "sort_order"
     private const val KEY_SHOW_HIDDEN = "show_hidden"
     private const val KEY_CATEGORY_COUNTS = "category_counts_cache"
+    private const val KEY_ROOT_ENABLED = "root_enabled"
 
     fun themeMode(context: Context): ThemeMode {
         val name = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -66,6 +67,22 @@ object Settings {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_SHOW_HIDDEN, show)
+            .apply()
+    }
+
+    /**
+     * V1.0.3: root mode (su) — OFF by default. Only set after the
+     * root grant check passed in Settings; Browse re-reads it on
+     * return from Settings like the hidden-files toggle.
+     */
+    fun rootEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_ROOT_ENABLED, false)
+
+    fun setRootEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_ROOT_ENABLED, enabled)
             .apply()
     }
 
