@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
+import android.media.ThumbnailUtils
+import android.util.Size
 import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -43,7 +45,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
-import coil3.decode.VideoFrameDecoder
 import com.hizvoice.filemanger.data.FileEntry
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -110,14 +111,43 @@ private fun typeIcon(entry: FileEntry): ImageVector = when {
     else -> Icons.Filled.InsertDriveFile
 }
 
-/** Shared Coil loader with video-frame decoding for thumbnails. */
+/** Shared Coil loader for image thumbnails (async + cached). */
 private var thumbnailLoaderInstance: ImageLoader? = null
 
 private fun thumbnailLoader(context: Context): ImageLoader =
     thumbnailLoaderInstance ?: ImageLoader.Builder(context.applicationContext)
-        .components { add(VideoFrameDecoder.Factory()) }
         .build()
         .also { thumbnailLoaderInstance = it }
+
+/**
+ * Small in-memory cache of video thumbnails (path -> bitmap,
+ * null = none). Frames come from the platform ThumbnailUtils
+ * (API 29+; minSdk is 30), decoded off the main thread.
+ */
+private object VideoThumbCache {
+    private const val MAX_ENTRIES = 60
+    private val cache = LinkedHashMap<String, Bitmap?>()
+
+    @Synchronized
+    fun get(path: String): Bitmap?? = if (cache.containsKey(path)) cache[path] else null
+
+    @Synchronized
+    fun has(path: String): Boolean = cache.containsKey(path)
+
+    @Synchronized
+    fun put(path: String, bitmap: Bitmap?) {
+        cache[path] = bitmap
+        while (cache.size > MAX_ENTRIES) {
+            cache.remove(cache.keys.first())
+        }
+    }
+}
+
+private fun loadVideoThumbnail(file: File): Bitmap? = try {
+    ThumbnailUtils.createVideoThumbnail(file, Size(192, 192), null)
+} catch (_: Exception) {
+    null
+}
 
 /**
  * Small in-memory cache of embedded audio artwork (path -> bitmap,
@@ -200,17 +230,30 @@ fun FileLeadingVisual(entry: FileEntry, modifier: Modifier = Modifier) {
         }
 
         entry.extension in VIDEO_EXTENSIONS -> {
+            val path = entry.file.absolutePath
+            val thumbnail by produceState<Bitmap?>(
+                initialValue = VideoThumbCache.get(path),
+                key1 = path
+            ) {
+                if (!VideoThumbCache.has(path)) {
+                    val loaded = withContext(Dispatchers.IO) { loadVideoThumbnail(entry.file) }
+                    VideoThumbCache.put(path, loaded)
+                    value = loaded
+                }
+            }
             Box(modifier = modifier.size(44.dp)) {
                 IconBox(Icons.Filled.VideoFile)
-                AsyncImage(
-                    model = Uri.fromFile(entry.file),
-                    imageLoader = thumbnailLoader(context),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(shape)
-                )
+                val bitmap = thumbnail
+                if (bitmap != null) {
+                    Image(
+                        bitmap = bitmap.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(shape)
+                    )
+                }
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier

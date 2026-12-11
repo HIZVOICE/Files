@@ -8,7 +8,6 @@ import android.os.Looper
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.session.DefaultMediaNotification
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.hizvoice.filemanger.MainActivity
@@ -94,14 +93,9 @@ class PlaybackService : MediaSessionService() {
         mediaSession = MediaSession.Builder(this, player)
             .setSessionActivity(sessionActivity)
             .build()
-        // Media3 default media notification (artwork + transport
-        // controls); the app ships no drawable resources, so use a
-        // platform media icon as the small icon.
-        setMediaNotificationProvider(
-            DefaultMediaNotification.Provider(this).apply {
-                setSmallIcon(android.R.drawable.ic_media_play)
-            }
-        )
+        // MediaSessionService posts the default media notification
+        // (artwork + transport controls) and runs in the foreground
+        // while playback is ongoing.
         handler.post(saveRunnable)
     }
 

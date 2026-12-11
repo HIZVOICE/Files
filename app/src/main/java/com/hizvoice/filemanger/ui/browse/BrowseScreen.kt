@@ -4,11 +4,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.webkit.MimeTypeMap
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -22,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -170,6 +167,13 @@ fun BrowseScreen(
     var infoMessage by remember { mutableStateOf<String?>(null) }
     var shareFiles by remember { mutableStateOf<List<File>?>(null) }
     val selected = remember { mutableStateListOf<File>() }
+    // Floating selection bar slide: 0dp = fully shown, 96dp = hidden
+    // below the bottom edge (AnimatedVisibility's ColumnScope
+    // overload clashes inside the list Box, so animate the offset).
+    val selectionBarOffset by animateDpAsState(
+        targetValue = if (selected.isNotEmpty()) 0.dp else 96.dp,
+        label = "selectionBarOffset"
+    )
 
     // Clipboard for Copy / Move -> Paste
     var clipboard by remember { mutableStateOf<List<File>>(emptyList()) }
@@ -557,12 +561,7 @@ fun BrowseScreen(
                                     )
                                 }
                             }
-                            AnimatedVisibility(
-                                visible = selected.isNotEmpty(),
-                                enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-                                exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
-                                modifier = Modifier.align(Alignment.BottomCenter)
-                            ) {
+                            if (selectionBarOffset < 96.dp) {
                                 FloatingSelectionBar(
                                     count = selected.size,
                                     onSelectAll = {
@@ -583,9 +582,10 @@ fun BrowseScreen(
                                     onShare = { shareFiles = selected.toList() },
                                     onDelete = { deleteTargets = selected.toList() },
                                     onClear = { selected.clear() },
-                                    modifier = Modifier.padding(
-                                        start = 16.dp, end = 16.dp, bottom = 12.dp
-                                    )
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .offset(y = selectionBarOffset)
+                                        .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
                                 )
                             }
                         }
@@ -727,12 +727,7 @@ fun BrowseScreen(
         // always visible while scrolling/selecting. It overlays the
         // list (bottom content padding keeps the last row clear) and
         // sits above the tab bar; tab-bar auto-hide never hides it.
-        AnimatedVisibility(
-            visible = selected.isNotEmpty(),
-            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
-            modifier = Modifier.align(Alignment.BottomCenter)
-        ) {
+        if (selectionBarOffset < 96.dp) {
             FloatingSelectionBar(
                 count = selected.size,
                 onSelectAll = {
@@ -751,7 +746,10 @@ fun BrowseScreen(
                 onShare = { shareFiles = selected.toList() },
                 onDelete = { deleteTargets = selected.toList() },
                 onClear = { selected.clear() },
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .offset(y = selectionBarOffset)
+                    .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
             )
         }
         }

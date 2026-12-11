@@ -4,11 +4,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.webkit.MimeTypeMap
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -99,6 +96,11 @@ fun RecentScreen(
     var loadedKey by remember { mutableStateOf<Pair<SortOrder, Boolean>?>(null) }
 
     val selected = remember { mutableStateListOf<File>() }
+    // Floating selection bar slide (see BrowseScreen).
+    val selectionBarOffset by animateDpAsState(
+        targetValue = if (selected.isNotEmpty()) 0.dp else 96.dp,
+        label = "selectionBarOffset"
+    )
     var clipboard by remember { mutableStateOf<List<File>>(emptyList()) }
     var clipboardMove by remember { mutableStateOf(false) }
     var pasteProgress by remember { mutableStateOf<PasteProgress?>(null) }
@@ -349,12 +351,7 @@ fun RecentScreen(
 
             // V1.0.2: floating selection bar pinned at the bottom,
             // always visible while scrolling/selecting.
-            AnimatedVisibility(
-                visible = selected.isNotEmpty(),
-                enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-                exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
-                modifier = Modifier.align(Alignment.BottomCenter)
-            ) {
+            if (selectionBarOffset < 96.dp) {
                 FloatingSelectionBar(
                     count = selected.size,
                     onSelectAll = {
@@ -373,7 +370,10 @@ fun RecentScreen(
                     onShare = { shareFiles = selected.toList() },
                     onDelete = { deleteTargets = selected.toList() },
                     onClear = { selected.clear() },
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .offset(y = selectionBarOffset)
+                        .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
                 )
             }
         }

@@ -63,9 +63,7 @@ dependencies {
     implementation("androidx.compose.foundation:foundation-layout")
 
     // Coil 3 — permissive (Apache-2.0) image loading for thumbnails. V1.
-    // coil-video adds video-frame thumbnails (V1.0.2 file-row visuals).
     implementation("io.coil-kt.coil3:coil-compose:3.0.2")
-    implementation("io.coil-kt.coil3:coil-video:3.0.2")
 
     // Media3 (Apache-2.0) — V1.0 in-app video/audio player.
     // media3-session (V1.0.2) moves playback into a MediaSessionService
