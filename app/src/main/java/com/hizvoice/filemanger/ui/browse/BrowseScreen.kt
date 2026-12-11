@@ -361,6 +361,33 @@ fun BrowseScreen(
         }
     }
 
+    fun openWithReadable(entry: FileEntry) {
+        // Installing an APK needs Install-unknown-apps; route to its
+        // system page instead of letting the installer fail silently.
+        if (entry.extension == "apk" && !Permissions.canInstallUnknownApps(context)) {
+            infoMessage = "Allow Files to install unknown apps, then tap the APK again."
+            context.startActivity(Permissions.installUnknownAppsIntent(context))
+            return
+        }
+        try {
+            val uri = FileProvider.getUriForFile(
+                context, "${context.packageName}.fileprovider", entry.file
+            )
+            val mime = context.contentResolver.getType(uri)
+                ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(entry.extension)
+                ?: "*/*"
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "Open with"))
+        } catch (_: ActivityNotFoundException) {
+            infoMessage = "No app found to open ${entry.name}."
+        } catch (_: IllegalArgumentException) {
+            infoMessage = "Cannot open ${entry.name} from this location."
+        }
+    }
+
     fun openWith(entry: FileEntry) {
         if (entry.isDirectory) { openEntry(entry); return }
         if (rootEnabled && RootFiles.needsRoot(entry.file, roots)) {
@@ -400,33 +427,6 @@ fun BrowseScreen(
                 }
                 shareFiles = ready
             }
-        }
-    }
-
-    fun openWithReadable(entry: FileEntry) {
-        // Installing an APK needs Install-unknown-apps; route to its
-        // system page instead of letting the installer fail silently.
-        if (entry.extension == "apk" && !Permissions.canInstallUnknownApps(context)) {
-            infoMessage = "Allow Files to install unknown apps, then tap the APK again."
-            context.startActivity(Permissions.installUnknownAppsIntent(context))
-            return
-        }
-        try {
-            val uri = FileProvider.getUriForFile(
-                context, "${context.packageName}.fileprovider", entry.file
-            )
-            val mime = context.contentResolver.getType(uri)
-                ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(entry.extension)
-                ?: "*/*"
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, mime)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            context.startActivity(Intent.createChooser(intent, "Open with"))
-        } catch (_: ActivityNotFoundException) {
-            infoMessage = "No app found to open ${entry.name}."
-        } catch (_: IllegalArgumentException) {
-            infoMessage = "Cannot open ${entry.name} from this location."
         }
     }
 
