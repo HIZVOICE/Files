@@ -8,6 +8,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -51,14 +53,16 @@ import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SearchBar
 import androidx.compose.material3.SearchBarDefaults
@@ -66,6 +70,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -105,8 +110,10 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 
 /**
- * Browse (V0.1.4):
- * - Top ⋮ menu: Sort by (Name / Newest / Largest, persisted) + Settings
+ * Browse (V0.1.5):
+ * - Top ⋮ opens a bottom sheet: Sort by chips (Name / Newest / Largest,
+ *   persisted) + Settings. File/folder ⋮ opens a chip-grid action sheet.
+ *   (Dropdowns rendered pure black in dark mode — gone.)
  * - Categories grid + FTP chip (opens the FTP screen)
  * - MediaStore-backed categories / Recent / Search (deep media counts right)
  * - Per-file overflow menu: Open with, Copy, Move, Select, Share (files
@@ -135,7 +142,7 @@ fun BrowseScreen(
     var query by remember { mutableStateOf("") }
     var searchExpanded by remember { mutableStateOf(false) }
     var sort by remember { mutableStateOf(Settings.sortOrder(context)) }
-    var topMenuExpanded by remember { mutableStateOf(false) }
+    var showTopSheet by remember { mutableStateOf(false) }
 
     fun setSort(order: SortOrder) {
         sort = order
@@ -322,52 +329,54 @@ fun BrowseScreen(
                 style = MaterialTheme.typography.headlineSmall,
                 modifier = Modifier.weight(1f)
             )
-            Box {
-                IconButton(onClick = { topMenuExpanded = true }) {
-                    Icon(Icons.Filled.MoreVert, contentDescription = "More options")
-                }
-                DropdownMenu(
-                    expanded = topMenuExpanded,
-                    onDismissRequest = { topMenuExpanded = false }
+            IconButton(onClick = { showTopSheet = true }) {
+                Icon(Icons.Filled.MoreVert, contentDescription = "More options")
+            }
+        }
+
+        // V0.1.5: top ⋮ opens a bottom sheet — sort as chips (the old
+        // dropdown rendered pure black in dark mode and looked broken).
+        if (showTopSheet) {
+            ModalBottomSheet(
+                onDismissRequest = { showTopSheet = false },
+                sheetState = rememberModalBottomSheetState(),
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 8.dp)
                 ) {
-                    DropdownMenuItem(
-                        text = { Text("Sort by") },
-                        onClick = {},
-                        enabled = false
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Name") },
-                        leadingIcon = {
-                            if (sort == SortOrder.NAME) {
-                                Icon(Icons.Filled.Check, contentDescription = null)
-                            }
-                        },
-                        onClick = { setSort(SortOrder.NAME); topMenuExpanded = false }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Newest") },
-                        leadingIcon = {
-                            if (sort == SortOrder.DATE_NEWEST) {
-                                Icon(Icons.Filled.Check, contentDescription = null)
-                            }
-                        },
-                        onClick = { setSort(SortOrder.DATE_NEWEST); topMenuExpanded = false }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Largest") },
-                        leadingIcon = {
-                            if (sort == SortOrder.SIZE) {
-                                Icon(Icons.Filled.Check, contentDescription = null)
-                            }
-                        },
-                        onClick = { setSort(SortOrder.SIZE); topMenuExpanded = false }
-                    )
+                    Text("Sort by", style = MaterialTheme.typography.titleMedium)
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SortChip("Name", sort == SortOrder.NAME) {
+                            setSort(SortOrder.NAME); showTopSheet = false
+                        }
+                        SortChip("Newest", sort == SortOrder.DATE_NEWEST) {
+                            setSort(SortOrder.DATE_NEWEST); showTopSheet = false
+                        }
+                        SortChip("Largest", sort == SortOrder.SIZE) {
+                            setSort(SortOrder.SIZE); showTopSheet = false
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(16.dp))
                     HorizontalDivider()
-                    DropdownMenuItem(
-                        text = { Text("Settings") },
-                        leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) },
-                        onClick = { topMenuExpanded = false; onOpenSettings() }
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showTopSheet = false; onOpenSettings() }
+                            .padding(vertical = 16.dp)
+                    ) {
+                        Icon(Icons.Filled.Settings, contentDescription = null)
+                        Text(
+                            "Settings",
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.padding(start = 16.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
                 }
             }
         }
@@ -939,14 +948,14 @@ private fun openFile(entry: FileEntry, onOpenTextFile: (File) -> Unit, onInfo: (
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun FileRow(
     entry: FileEntry,
     isSelected: Boolean,
     actions: RowActions
 ) {
-    var menuExpanded by remember { mutableStateOf(false) }
+    var showActions by remember { mutableStateOf(false) }
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -971,62 +980,111 @@ private fun FileRow(
                 )
             }
             if (isSelected) Text("✓", style = MaterialTheme.typography.titleLarge)
-            // V0.1.4: rows show only the ⋮ button; Share lives in the menu.
-            Box {
-                IconButton(onClick = { menuExpanded = true }) {
-                    Icon(Icons.Filled.MoreVert, contentDescription = "More options for ${entry.name}")
-                }
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false }
-                ) {
-                    if (!entry.isDirectory) {
-                        DropdownMenuItem(
-                            text = { Text("Open with") },
-                            leadingIcon = { Icon(Icons.Filled.OpenInNew, contentDescription = null) },
-                            onClick = { menuExpanded = false; actions.onOpenWith() }
-                        )
-                    }
-                    DropdownMenuItem(
-                        text = { Text("Copy") },
-                        leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
-                        onClick = { menuExpanded = false; actions.onCopy() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Move") },
-                        leadingIcon = { Icon(Icons.Filled.DriveFileMove, contentDescription = null) },
-                        onClick = { menuExpanded = false; actions.onMove() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Select") },
-                        leadingIcon = { Icon(Icons.Filled.CheckCircle, contentDescription = null) },
-                        onClick = { menuExpanded = false; actions.onSelect() }
-                    )
-                    // V0.1.4: folders have no Share; files share via apps.
-                    if (!entry.isDirectory) {
-                        DropdownMenuItem(
-                            text = { Text("Share") },
-                            leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
-                            onClick = { menuExpanded = false; actions.onShare() }
-                        )
-                    }
-                    DropdownMenuItem(
-                        text = { Text("Rename") },
-                        leadingIcon = { Icon(Icons.Filled.DriveFileRenameOutline, contentDescription = null) },
-                        onClick = { menuExpanded = false; actions.onRename() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Delete") },
-                        leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null) },
-                        onClick = { menuExpanded = false; actions.onDelete() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Properties") },
-                        leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null) },
-                        onClick = { menuExpanded = false; actions.onProperties() }
-                    )
-                }
+            // Rows show only the ⋮ button; actions live in the sheet below.
+            IconButton(onClick = { showActions = true }) {
+                Icon(Icons.Filled.MoreVert, contentDescription = "More options for ${entry.name}")
             }
         }
     }
+
+    // V0.1.5: ⋮ opens a chip-grid bottom sheet (the old dropdown rendered
+    // pure black in dark mode). Same actions and semantics as before;
+    // folders still have no Share.
+    if (showActions) {
+        ModalBottomSheet(
+            onDismissRequest = { showActions = false },
+            sheetState = rememberModalBottomSheetState(),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    entry.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2
+                )
+                Text(
+                    if (entry.isDirectory) entry.dateText
+                    else "${entry.sizeText} • ${entry.dateText}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (!entry.isDirectory) {
+                        ActionChip("Open with", Icons.Filled.OpenInNew) {
+                            showActions = false; actions.onOpenWith()
+                        }
+                    }
+                    ActionChip("Copy", Icons.Filled.ContentCopy) {
+                        showActions = false; actions.onCopy()
+                    }
+                    ActionChip("Move", Icons.Filled.DriveFileMove) {
+                        showActions = false; actions.onMove()
+                    }
+                    ActionChip("Select", Icons.Filled.CheckCircle) {
+                        showActions = false; actions.onSelect()
+                    }
+                    if (!entry.isDirectory) {
+                        ActionChip("Share", Icons.Filled.Share) {
+                            showActions = false; actions.onShare()
+                        }
+                    }
+                    ActionChip("Rename", Icons.Filled.DriveFileRenameOutline) {
+                        showActions = false; actions.onRename()
+                    }
+                    ActionChip("Delete", Icons.Filled.Delete, destructive = true) {
+                        showActions = false; actions.onDelete()
+                    }
+                    ActionChip("Properties", Icons.Filled.Info) {
+                        showActions = false; actions.onProperties()
+                    }
+                }
+                Spacer(modifier = Modifier.height(24.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun SortChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = { Text(label) },
+        leadingIcon = if (selected) {
+            { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
+        } else null
+    )
+}
+
+@Composable
+private fun ActionChip(
+    label: String,
+    icon: ImageVector,
+    destructive: Boolean = false,
+    onClick: () -> Unit
+) {
+    AssistChip(
+        onClick = onClick,
+        label = { Text(label) },
+        leadingIcon = {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+        },
+        colors = if (destructive) {
+            AssistChipDefaults.assistChipColors(
+                containerColor = MaterialTheme.colorScheme.errorContainer,
+                labelColor = MaterialTheme.colorScheme.onErrorContainer,
+                leadingIconContentColor = MaterialTheme.colorScheme.onErrorContainer
+            )
+        } else {
+            AssistChipDefaults.assistChipColors()
+        }
+    )
 }

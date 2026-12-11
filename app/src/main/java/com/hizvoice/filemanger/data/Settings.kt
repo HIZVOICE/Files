@@ -2,8 +2,8 @@ package com.hizvoice.filemanger.data
 
 import android.content.Context
 
-/** Theme choice from Settings (V0.1.4). SYSTEM follows the phone. */
-enum class ThemeMode { SYSTEM, LIGHT, DARK }
+/** Theme choice from Settings. SYSTEM follows the phone; PURE_BLACK is the AMOLED true-black variant (V0.1.5). */
+enum class ThemeMode { SYSTEM, LIGHT, DARK, PURE_BLACK }
 
 /**
  * Small SharedPreferences-backed settings store (V0.1.4):

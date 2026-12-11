@@ -24,8 +24,8 @@ import androidx.compose.ui.unit.dp
 import com.hizvoice.filemanger.data.ThemeMode
 
 /**
- * Settings (V0.1.4) — opened from the Browse top ⋮ menu.
- * Theme mode (System / Light / Dark) + Dynamic colour toggle,
+ * Settings — opened from the Browse top ⋮ sheet.
+ * Theme mode (System / Light / Dark / Pure black) + Dynamic colour toggle,
  * applied immediately and persisted via Settings.
  */
 @Composable
@@ -72,6 +72,12 @@ fun SettingsScreen(
                     selected = themeMode == ThemeMode.DARK,
                     onClick = { onThemeModeChange(ThemeMode.DARK) }
                 )
+                ThemeModeRow(
+                    label = "Pure black",
+                    supporting = "True black background for AMOLED screens",
+                    selected = themeMode == ThemeMode.PURE_BLACK,
+                    onClick = { onThemeModeChange(ThemeMode.PURE_BLACK) }
+                )
             }
         }
 
@@ -104,7 +110,7 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(8.dp))
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp)) {
-                Text("Files 0.1.4", style = MaterialTheme.typography.bodyLarge)
+                Text("Files 0.1.5", style = MaterialTheme.typography.bodyLarge)
                 Text(
                     "com.hizvoice.filemanger — open-source file manager by Hizvoice",
                     style = MaterialTheme.typography.bodySmall
