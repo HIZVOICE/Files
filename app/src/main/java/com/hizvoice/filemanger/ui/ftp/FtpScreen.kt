@@ -18,6 +18,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -26,8 +30,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.hizvoice.filemanger.data.FileRepository
+import com.hizvoice.filemanger.data.Permissions
 import com.hizvoice.filemanger.share.FtpServer
 import kotlinx.coroutines.delay
 
@@ -42,6 +48,7 @@ import kotlinx.coroutines.delay
  */
 @Composable
 fun FtpScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
     var running by remember { mutableStateOf(FtpServer.isRunning) }
     var clientConnected by remember { mutableStateOf(FtpServer.clientConnected) }
     var address by remember {
@@ -52,6 +59,24 @@ fun FtpScreen(onBack: () -> Unit) {
         )
     }
     var error by remember { mutableStateOf<String?>(null) }
+
+    fun startServer() {
+        val ip = FtpServer.start(FileRepository.internalStorageRoot())
+        if (ip != null) {
+            address = "ftp://$ip:${FtpServer.PORT}"
+            running = true
+            error = null
+        } else {
+            error = "No Wi-Fi address found — connect to Wi-Fi and try again."
+        }
+    }
+
+    // V0.1.6: notifications are requested contextually here (FTP start),
+    // not on a welcome screen. Denied permission does not block the
+    // server — it just runs without notifications.
+    val notificationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { startServer() }
 
     // Refresh the status line while the screen is open.
     LaunchedEffect(Unit) {
@@ -132,13 +157,12 @@ fun FtpScreen(onBack: () -> Unit) {
                     }) { Text("Stop server") }
                 } else {
                     Button(onClick = {
-                        val ip = FtpServer.start(FileRepository.internalStorageRoot())
-                        if (ip != null) {
-                            address = "ftp://$ip:${FtpServer.PORT}"
-                            running = true
-                            error = null
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            !Permissions.hasNotifications(context)
+                        ) {
+                            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         } else {
-                            error = "No Wi-Fi address found — connect to Wi-Fi and try again."
+                            startServer()
                         }
                     }) { Text("Start server") }
                 }

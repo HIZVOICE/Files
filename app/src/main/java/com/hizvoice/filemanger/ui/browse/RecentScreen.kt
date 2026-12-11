@@ -1,0 +1,451 @@
+package com.hizvoice.filemanger.ui.browse
+
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.webkit.MimeTypeMap
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DriveFileMove
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import com.hizvoice.filemanger.data.FileEntry
+import com.hizvoice.filemanger.data.FileRepository
+import com.hizvoice.filemanger.data.MediaStoreRepository
+import com.hizvoice.filemanger.data.Permissions
+import com.hizvoice.filemanger.data.Settings
+import com.hizvoice.filemanger.data.SortOrder
+import com.hizvoice.filemanger.ui.share.ShareSheet
+import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Recent tab (V0.1.6) — Recent graduated from a Browse-home section to
+ * its own bottom tab. Full-screen MediaStore recent list (File-walk
+ * fallback), same rows / chip-grid actions / multi-select / clipboard
+ * as Browse; Paste here lands in internal storage root and says so.
+ * Sort chips share the persisted sort order with Browse.
+ */
+@Composable
+fun RecentScreen(
+    onOpenTextFile: (File) -> Unit,
+    onBarVisibilityChange: (Boolean) -> Unit = {}
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    var refreshKey by remember { mutableIntStateOf(0) }
+    val internalRoot = remember { FileRepository.internalStorageRoot() }
+    var sort by remember { mutableStateOf(Settings.sortOrder(context)) }
+    var entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
+
+    val selected = remember { mutableStateListOf<File>() }
+    var clipboard by remember { mutableStateOf<List<File>>(emptyList()) }
+    var clipboardMove by remember { mutableStateOf(false) }
+    var pasteProgress by remember { mutableStateOf<PasteProgress?>(null) }
+    var pasteJob by remember { mutableStateOf<Job?>(null) }
+
+    var renameTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var deleteTargets by remember { mutableStateOf<List<File>?>(null) }
+    var propertiesTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var shareFiles by remember { mutableStateOf<List<File>?>(null) }
+    var infoMessage by remember { mutableStateOf<String?>(null) }
+
+    val hasAccess = Permissions.hasAllFilesAccess()
+
+    fun showMessage(message: String) {
+        scope.launch { snackbarHostState.showSnackbar(message) }
+    }
+
+    fun refresh() { refreshKey++ }
+
+    LaunchedEffect(sort, refreshKey) {
+        entries = withContext(Dispatchers.IO) {
+            val recent = MediaStoreRepository.recent(context, 100)
+                .ifEmpty { FileRepository.recentFiles(internalRoot, 100) }
+            FileRepository.sortEntries(recent, sort)
+        }
+    }
+
+    BackHandler(enabled = selected.isNotEmpty()) { selected.clear() }
+
+    // Auto-hide bottom bar on scroll (same behavior as Browse).
+    val listState = rememberLazyListState()
+    LaunchedEffect(listState) {
+        var lastIndex = 0
+        var lastOffset = 0
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .collect { (index, offset) ->
+                when {
+                    index == 0 && offset == 0 -> onBarVisibilityChange(true)
+                    index > lastIndex || (index == lastIndex && offset > lastOffset) ->
+                        onBarVisibilityChange(false)
+                    index < lastIndex || (index == lastIndex && offset < lastOffset) ->
+                        onBarVisibilityChange(true)
+                }
+                lastIndex = index
+                lastOffset = offset
+            }
+    }
+
+    fun openWith(entry: FileEntry) {
+        if (entry.isDirectory) return
+        if (entry.extension == "apk" && !Permissions.canInstallUnknownApps(context)) {
+            infoMessage = "Allow Files to install unknown apps, then tap the APK again."
+            context.startActivity(Permissions.installUnknownAppsIntent(context))
+            return
+        }
+        try {
+            val uri = FileProvider.getUriForFile(
+                context, "${context.packageName}.fileprovider", entry.file
+            )
+            val mime = context.contentResolver.getType(uri)
+                ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(entry.extension)
+                ?: "*/*"
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "Open with"))
+        } catch (_: ActivityNotFoundException) {
+            infoMessage = "No app found to open ${entry.name}."
+        } catch (_: IllegalArgumentException) {
+            infoMessage = "Cannot open ${entry.name} from this location."
+        }
+    }
+
+    fun startPaste() {
+        val sources = clipboard
+        if (sources.isEmpty()) return
+        val move = clipboardMove
+        pasteJob = scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    pasteFiles(sources, internalRoot, move) { progress ->
+                        withContext(Dispatchers.Main) { pasteProgress = progress }
+                    }
+                }
+                pasteProgress = null
+                clipboard = emptyList()
+                selected.clear()
+                refresh()
+                showMessage("$result to Internal storage")
+            } catch (_: CancellationException) {
+                pasteProgress = null
+                refresh()
+                showMessage("Paste cancelled")
+            }
+        }
+    }
+
+    fun rowActions(entry: FileEntry) = RowActions(
+        onOpen = { openFile(context, entry, onOpenTextFile) { infoMessage = it } },
+        onOpenWith = { openWith(entry) },
+        onCopy = {
+            clipboard = listOf(entry.file); clipboardMove = false
+            showMessage("Copied — tap Paste to put it in Internal storage")
+        },
+        onMove = {
+            clipboard = listOf(entry.file); clipboardMove = true
+            showMessage("Move ready — tap Paste to move it to Internal storage")
+        },
+        onSelect = { if (!selected.contains(entry.file)) selected.add(entry.file) },
+        onShare = { shareFiles = listOf(entry.file) },
+        onRename = { renameTarget = entry },
+        onDelete = { deleteTargets = listOf(entry.file) },
+        onProperties = { propertiesTarget = entry }
+    )
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Text(
+            "Recent",
+            style = MaterialTheme.typography.headlineSmall,
+            modifier = Modifier.padding(start = 16.dp, top = 8.dp)
+        )
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            SortChip("Name", sort == SortOrder.NAME) {
+                sort = SortOrder.NAME; Settings.setSortOrder(context, SortOrder.NAME)
+            }
+            SortChip("Newest", sort == SortOrder.DATE_NEWEST) {
+                sort = SortOrder.DATE_NEWEST; Settings.setSortOrder(context, SortOrder.DATE_NEWEST)
+            }
+            SortChip("Largest", sort == SortOrder.SIZE) {
+                sort = SortOrder.SIZE; Settings.setSortOrder(context, SortOrder.SIZE)
+            }
+        }
+
+        Box(modifier = Modifier.weight(1f)) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (!hasAccess) {
+                    item {
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Text("All Files Access needed", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    "Files needs All Files Access to list recent files everywhere on Android 11+.",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                Button(
+                                    onClick = { context.startActivity(Permissions.allFilesAccessIntent(context)) },
+                                    modifier = Modifier.padding(top = 8.dp)
+                                ) { Text("Grant access") }
+                            }
+                        }
+                    }
+                }
+
+                if (selected.isNotEmpty()) {
+                    item {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("${selected.size} selected", style = MaterialTheme.typography.titleMedium)
+                            Spacer(modifier = Modifier.weight(1f))
+                            IconButton(onClick = {
+                                clipboard = selected.toList(); clipboardMove = false
+                                selected.clear()
+                                showMessage("Copied — tap Paste to put them in Internal storage")
+                            }) { Icon(Icons.Filled.ContentCopy, contentDescription = "Copy selected") }
+                            IconButton(onClick = {
+                                clipboard = selected.toList(); clipboardMove = true
+                                selected.clear()
+                                showMessage("Move ready — tap Paste to move them to Internal storage")
+                            }) { Icon(Icons.Filled.DriveFileMove, contentDescription = "Move selected") }
+                            IconButton(onClick = { shareFiles = selected.toList() }) {
+                                Icon(Icons.Filled.Share, contentDescription = "Share selected")
+                            }
+                            IconButton(onClick = { deleteTargets = selected.toList() }) {
+                                Icon(Icons.Filled.Delete, contentDescription = "Delete selected")
+                            }
+                            TextButton(onClick = { selected.clear() }) { Text("Clear") }
+                        }
+                    }
+                }
+
+                if (clipboard.isNotEmpty()) {
+                    item {
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                Icon(Icons.Filled.ContentPaste, contentDescription = null)
+                                Text(
+                                    "${clipboard.size} item(s) to ${if (clipboardMove) "move" else "copy"} to Internal storage",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f).padding(start = 8.dp)
+                                )
+                                TextButton(onClick = { startPaste() }) { Text("Paste") }
+                                TextButton(onClick = { clipboard = emptyList() }) { Text("Cancel") }
+                            }
+                        }
+                    }
+                }
+
+                if (entries.isEmpty()) {
+                    item {
+                        Text(
+                            if (hasAccess) "No recent files" else "Grant All Files Access to see recent files",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(vertical = 12.dp)
+                        )
+                    }
+                }
+
+                items(entries) { entry ->
+                    FileRow(
+                        entry = entry,
+                        isSelected = selected.contains(entry.file),
+                        actions = rowActions(entry)
+                    )
+                }
+            }
+
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp)
+            )
+        }
+    }
+
+    // ---- Dialogs --------------------------------------------------------
+    renameTarget?.let { entry ->
+        var newName by remember(entry.file.absolutePath) { mutableStateOf(entry.name) }
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Rename") },
+            text = {
+                OutlinedTextField(
+                    value = newName,
+                    onValueChange = { newName = it },
+                    singleLine = true,
+                    label = { Text("New name") }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val trimmed = newName.trim()
+                    renameTarget = null
+                    if (trimmed.isBlank() || trimmed.contains('/') || trimmed == entry.name) {
+                        showMessage("Rename cancelled")
+                    } else {
+                        scope.launch {
+                            val ok = withContext(Dispatchers.IO) {
+                                entry.file.renameTo(File(entry.file.parentFile, trimmed))
+                            }
+                            if (ok) { refresh(); showMessage("Renamed to $trimmed") }
+                            else showMessage("Rename failed")
+                        }
+                    }
+                }) { Text("Rename") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    deleteTargets?.let { targets ->
+        AlertDialog(
+            onDismissRequest = { deleteTargets = null },
+            title = { Text("Delete permanently?") },
+            text = {
+                Text(
+                    if (targets.size == 1) "\"${targets.first().name}\" will be deleted. This cannot be undone."
+                    else "${targets.size} items will be deleted. This cannot be undone."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteTargets = null
+                    scope.launch {
+                        val deleted = withContext(Dispatchers.IO) {
+                            targets.count { it.deleteRecursively() }
+                        }
+                        selected.clear()
+                        refresh()
+                        showMessage("Deleted $deleted item(s)")
+                    }
+                }) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTargets = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    propertiesTarget?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { propertiesTarget = null },
+            title = { Text("Properties") },
+            text = {
+                Column {
+                    Text("Name: ${entry.name}")
+                    Text("Path: ${entry.file.absolutePath}")
+                    Text("Size: ${if (entry.isDirectory) "Folder" else entry.sizeText}")
+                    Text("Modified: ${entry.dateText}")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { propertiesTarget = null }) { Text("Close") }
+            }
+        )
+    }
+
+    pasteProgress?.let { progress ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text(if (clipboardMove) "Moving…" else "Copying…") },
+            text = {
+                Column {
+                    Text(progress.currentName, style = MaterialTheme.typography.bodyMedium)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        progress = { progress.fraction },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        "${FileEntry.formatSize(progress.copiedBytes)} of ${FileEntry.formatSize(progress.totalBytes)}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { pasteJob?.cancel() }) { Text("Cancel") }
+            }
+        )
+    }
+
+    shareFiles?.let { files ->
+        ShareSheet(
+            files = files,
+            onDismiss = { shareFiles = null },
+            onInfo = { infoMessage = it }
+        )
+    }
+
+    infoMessage?.let { message ->
+        AlertDialog(
+            onDismissRequest = { infoMessage = null },
+            title = { Text("Files") },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { infoMessage = null }) { Text("OK") } }
+        )
+    }
+}

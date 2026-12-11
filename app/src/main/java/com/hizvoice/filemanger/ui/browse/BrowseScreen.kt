@@ -110,15 +110,18 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 
 /**
- * Browse (V0.1.5):
+ * Browse (V0.1.6):
  * - Top ⋮ opens a bottom sheet: Sort by chips (Name / Newest / Largest,
- *   persisted) + Settings. File/folder ⋮ opens a chip-grid action sheet.
- *   (Dropdowns rendered pure black in dark mode — gone.)
+ *   persisted) + Settings. File/folder ⋮ opens a chip-grid action sheet
+ *   with text-only chips (no icons).
  * - Categories grid + FTP chip (opens the FTP screen)
- * - MediaStore-backed categories / Recent / Search (deep media counts right)
+ * - MediaStore-backed categories / Search (deep media counts right).
+ *   Recent moved to its own tab (RecentScreen).
  * - Per-file overflow menu: Open with, Copy, Move, Select, Share (files
  *   only — folders dropped Share), Rename, Delete, Properties; clipboard
  *   with Paste bar + progress. Rows show only the ⋮ button.
+ * - APK tap installs via the system installer; missing Install-unknown-
+ *   apps permission routes to its system settings page first.
  * - Back-gesture ladder; bottom bar hides on scroll down, returns on up
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -164,7 +167,6 @@ fun BrowseScreen(
     var propertiesTarget by remember { mutableStateOf<FileEntry?>(null) }
 
     var entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
-    var recent by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
     var categoryCounts by remember { mutableStateOf<Map<FileCategory, Int>>(emptyMap()) }
 
     val hasAccess = Permissions.hasAllFilesAccess()
@@ -197,10 +199,6 @@ fun BrowseScreen(
         }
     }
     LaunchedEffect(refreshKey) {
-        recent = withContext(Dispatchers.IO) {
-            MediaStoreRepository.recent(context, 10)
-                .ifEmpty { FileRepository.recentFiles(internalRoot, 10) }
-        }
         categoryCounts = withContext(Dispatchers.IO) {
             val fromStore = MediaStoreRepository.counts(context)
             if (fromStore.values.all { it == 0 }) FileRepository.categoryCounts(roots) else fromStore
@@ -250,12 +248,19 @@ fun BrowseScreen(
             currentDir = entry.file
             categoryFilter = null
         } else {
-            openFile(entry, onOpenTextFile) { infoMessage = it }
+            openFile(context, entry, onOpenTextFile) { infoMessage = it }
         }
     }
 
     fun openWith(entry: FileEntry) {
         if (entry.isDirectory) { openEntry(entry); return }
+        // Installing an APK needs Install-unknown-apps; route to its
+        // system page instead of letting the installer fail silently.
+        if (entry.extension == "apk" && !Permissions.canInstallUnknownApps(context)) {
+            infoMessage = "Allow Files to install unknown apps, then tap the APK again."
+            context.startActivity(Permissions.installUnknownAppsIntent(context))
+            return
+        }
         try {
             val uri = FileProvider.getUriForFile(
                 context, "${context.packageName}.fileprovider", entry.file
@@ -566,15 +571,7 @@ fun BrowseScreen(
                 }
             }
 
-            if (atHome && recent.isNotEmpty()) {
-                item { Text("Recent", style = MaterialTheme.typography.titleMedium) }
-                items(recent.take(5)) { entry ->
-                    FileRow(
-                        entry = entry,
-                        isSelected = selected.contains(entry.file),
-                        actions = rowActions(entry)
-                    )
-                }
+            if (atHome) {
                 item { Text("All files", style = MaterialTheme.typography.titleMedium) }
             }
 
@@ -732,7 +729,7 @@ fun BrowseScreen(
 
 // ---- Paste engine -------------------------------------------------------
 
-private data class PasteProgress(
+internal data class PasteProgress(
     val currentName: String,
     val copiedBytes: Long,
     val totalBytes: Long
@@ -778,7 +775,7 @@ private suspend fun copyFileChunked(
     dest.setLastModified(src.lastModified())
 }
 
-private suspend fun pasteFiles(
+internal suspend fun pasteFiles(
     sources: List<File>,
     destDir: File,
     move: Boolean,
@@ -838,7 +835,7 @@ private suspend fun pasteFiles(
 
 // ---- Rows ---------------------------------------------------------------
 
-private data class RowActions(
+internal data class RowActions(
     val onOpen: () -> Unit,
     val onOpenWith: () -> Unit,
     val onCopy: () -> Unit,
@@ -932,13 +929,44 @@ private fun categoryIcon(category: FileCategory): ImageVector = when (category) 
     FileCategory.ARCHIVES -> Icons.Filled.Archive
 }
 
-private fun openFile(entry: FileEntry, onOpenTextFile: (File) -> Unit, onInfo: (String) -> Unit) {
+/**
+ * Opens a file with its built-in handler. APKs install via the system
+ * installer (V0.1.6): without Install-unknown-apps permission the user
+ * is routed to that system settings page first. Shared with Recent.
+ */
+internal fun openFile(
+    context: android.content.Context,
+    entry: FileEntry,
+    onOpenTextFile: (File) -> Unit,
+    onInfo: (String) -> Unit
+) {
     if (entry.isDirectory) return
     when {
         PayloadBinStub.isPayloadBin(entry.file) ->
             onInfo("payload.bin — AOSP ROM reader is a V1 TODO. It will list partitions and let you extract them.")
-        entry.extension in setOf("apk", "xapk", "apks", "apkm") ->
-            onInfo("${entry.name} — APK/XAPK install via the normal system installer is a V1 TODO. It will ask for Install Unknown Apps permission first.")
+        entry.extension == "apk" -> {
+            if (!Permissions.canInstallUnknownApps(context)) {
+                onInfo("Allow Files to install unknown apps, then tap the APK again.")
+                context.startActivity(Permissions.installUnknownAppsIntent(context))
+            } else {
+                try {
+                    val uri = FileProvider.getUriForFile(
+                        context, "${context.packageName}.fileprovider", entry.file
+                    )
+                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, "application/vnd.android.package-archive")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(intent)
+                } catch (_: ActivityNotFoundException) {
+                    onInfo("No installer found for ${entry.name}.")
+                } catch (_: IllegalArgumentException) {
+                    onInfo("Cannot install ${entry.name} from this location.")
+                }
+            }
+        }
+        entry.extension in setOf("xapk", "apks", "apkm") ->
+            onInfo("${entry.name} — split-APK (XAPK/APKS) install is a V1 TODO. Plain .apk files install now.")
         entry.extension in setOf("mp4", "mkv", "mp3", "flac", "wav") ->
             onInfo("${entry.name} — VLC player with resume + background play is a V1 TODO. Use ⋮ → Open with to play it in another app meanwhile.")
         entry.extension in setOf("doc", "docx", "ppt", "pptx", "xls", "xlsx") ->
@@ -950,7 +978,7 @@ private fun openFile(entry: FileEntry, onOpenTextFile: (File) -> Unit, onInfo: (
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-private fun FileRow(
+internal fun FileRow(
     entry: FileEntry,
     isSelected: Boolean,
     actions: RowActions
@@ -1018,31 +1046,31 @@ private fun FileRow(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (!entry.isDirectory) {
-                        ActionChip("Open with", Icons.Filled.OpenInNew) {
+                        ActionChip("Open with") {
                             showActions = false; actions.onOpenWith()
                         }
                     }
-                    ActionChip("Copy", Icons.Filled.ContentCopy) {
+                    ActionChip("Copy") {
                         showActions = false; actions.onCopy()
                     }
-                    ActionChip("Move", Icons.Filled.DriveFileMove) {
+                    ActionChip("Move") {
                         showActions = false; actions.onMove()
                     }
-                    ActionChip("Select", Icons.Filled.CheckCircle) {
+                    ActionChip("Select") {
                         showActions = false; actions.onSelect()
                     }
                     if (!entry.isDirectory) {
-                        ActionChip("Share", Icons.Filled.Share) {
+                        ActionChip("Share") {
                             showActions = false; actions.onShare()
                         }
                     }
-                    ActionChip("Rename", Icons.Filled.DriveFileRenameOutline) {
+                    ActionChip("Rename") {
                         showActions = false; actions.onRename()
                     }
-                    ActionChip("Delete", Icons.Filled.Delete, destructive = true) {
+                    ActionChip("Delete", destructive = true) {
                         showActions = false; actions.onDelete()
                     }
-                    ActionChip("Properties", Icons.Filled.Info) {
+                    ActionChip("Properties") {
                         showActions = false; actions.onProperties()
                     }
                 }
@@ -1053,7 +1081,7 @@ private fun FileRow(
 }
 
 @Composable
-private fun SortChip(label: String, selected: Boolean, onClick: () -> Unit) {
+internal fun SortChip(label: String, selected: Boolean, onClick: () -> Unit) {
     FilterChip(
         selected = selected,
         onClick = onClick,
@@ -1064,24 +1092,21 @@ private fun SortChip(label: String, selected: Boolean, onClick: () -> Unit) {
     )
 }
 
+// V0.1.6: text-only action chips (icons removed per phone feedback —
+// "the icons aren't necessary, just words"). Delete keeps error styling.
 @Composable
-private fun ActionChip(
+internal fun ActionChip(
     label: String,
-    icon: ImageVector,
     destructive: Boolean = false,
     onClick: () -> Unit
 ) {
     AssistChip(
         onClick = onClick,
         label = { Text(label) },
-        leadingIcon = {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
-        },
         colors = if (destructive) {
             AssistChipDefaults.assistChipColors(
                 containerColor = MaterialTheme.colorScheme.errorContainer,
-                labelColor = MaterialTheme.colorScheme.onErrorContainer,
-                leadingIconContentColor = MaterialTheme.colorScheme.onErrorContainer
+                labelColor = MaterialTheme.colorScheme.onErrorContainer
             )
         } else {
             AssistChipDefaults.assistChipColors()

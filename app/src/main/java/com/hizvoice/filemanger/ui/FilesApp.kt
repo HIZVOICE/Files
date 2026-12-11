@@ -4,45 +4,70 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.hizvoice.filemanger.data.Permissions
 import com.hizvoice.filemanger.data.ThemeMode
 import com.hizvoice.filemanger.ui.browse.BrowseScreen
-import com.hizvoice.filemanger.ui.onboarding.PermissionOnboardingScreen
+import com.hizvoice.filemanger.ui.browse.RecentScreen
 import com.hizvoice.filemanger.ui.clean.CleanScreen
 import com.hizvoice.filemanger.ui.ftp.FtpScreen
 import com.hizvoice.filemanger.ui.reader.TextReaderScreen
 import com.hizvoice.filemanger.ui.settings.SettingsScreen
 import java.io.File
 
-private enum class Tab(val label: String) { BROWSE("Browse"), CLEAN("Clean") }
+private enum class Tab(val label: String, val icon: ImageVector) {
+    BROWSE("Browse", Icons.Filled.Folder),
+    RECENT("Recent", Icons.Filled.Schedule),
+    CLEAN("Clean", Icons.Filled.CleaningServices)
+}
 
 /**
- * Root Compose UI: Browse / Clean bottom tabs.
- * V0.1.3: bar uses default NavigationBar height + system insets (the
- * forced 56dp clipped icons), hides on scroll down / returns on scroll
- * up, and back on Clean returns to Browse instead of exiting.
- * V0.1.4: Settings (theme) and FTP screens open as overlays from Browse;
- * back returns to Browse. Theme state is owned by MainActivity.
+ * Root Compose UI: Browse / Recent / Clean bottom tabs.
+ * V0.1.6:
+ * - No welcome/onboarding screen. On the very first launch only, missing
+ *   All Files Access goes straight to the system settings page
+ *   (Files-by-Google style); later launches never auto-prompt — Browse
+ *   shows a quiet grant card instead.
+ * - Recent is its own tab (was a section on Browse home).
+ * - Slimmer custom bottom bar: 56dp content (28dp indicator pill +
+ *   20dp icon + labelSmall) with navigation-bar insets applied as
+ *   padding, so nothing clips (the V0.1.1 forced-56dp NavigationBar
+ *   clipped because the stock item needs ~64dp; this bar's math fits:
+ *   6 + 28 + 2 + 14 + 6 = 56). Auto-hide on scroll retained.
+ * - Back on Recent/Clean returns to Browse; Browse home exits.
+ * Theme state is owned by MainActivity.
  */
 @Composable
 fun FilesApp(
@@ -52,17 +77,17 @@ fun FilesApp(
     onDynamicColorChange: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
-    var showOnboarding by remember {
-        mutableStateOf(
-            !Permissions.isOnboardingSeen(context) || !Permissions.hasAllFilesAccess()
-        )
-    }
-    if (showOnboarding) {
-        PermissionOnboardingScreen(onDone = {
-            Permissions.setOnboardingSeen(context)
-            showOnboarding = false
-        })
-        return
+
+    // First launch only: straight to the All Files Access system page
+    // when access is missing. Marked done before launching so a decline
+    // never re-prompts on later launches.
+    LaunchedEffect(Unit) {
+        if (!Permissions.isFirstLaunchDone(context)) {
+            Permissions.setFirstLaunchDone(context)
+            if (!Permissions.hasAllFilesAccess()) {
+                context.startActivity(Permissions.allFilesAccessIntent(context))
+            }
+        }
     }
 
     var tab by remember { mutableStateOf(Tab.BROWSE) }
@@ -96,7 +121,7 @@ fun FilesApp(
         return
     }
 
-    BackHandler(enabled = tab == Tab.CLEAN) {
+    BackHandler(enabled = tab != Tab.BROWSE) {
         tab = Tab.BROWSE
         barVisible = true
     }
@@ -108,32 +133,7 @@ fun FilesApp(
                 enter = slideInVertically(initialOffsetY = { it }),
                 exit = slideOutVertically(targetOffsetY = { it })
             ) {
-                NavigationBar {
-                    NavigationBarItem(
-                        selected = tab == Tab.BROWSE,
-                        onClick = { tab = Tab.BROWSE },
-                        icon = {
-                            Icon(
-                                Icons.Filled.Folder,
-                                contentDescription = null,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        },
-                        label = { Text("Browse", style = MaterialTheme.typography.labelSmall) }
-                    )
-                    NavigationBarItem(
-                        selected = tab == Tab.CLEAN,
-                        onClick = { tab = Tab.CLEAN },
-                        icon = {
-                            Icon(
-                                Icons.Filled.CleaningServices,
-                                contentDescription = null,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        },
-                        label = { Text("Clean", style = MaterialTheme.typography.labelSmall) }
-                    )
-                }
+                SlimTabBar(selected = tab, onSelect = { tab = it })
             }
         }
     ) { padding ->
@@ -145,9 +145,83 @@ fun FilesApp(
                     onOpenSettings = { showSettings = true },
                     onOpenFtp = { showFtp = true }
                 )
+                Tab.RECENT -> RecentScreen(
+                    onOpenTextFile = { openTextFile = it },
+                    onBarVisibilityChange = { barVisible = it }
+                )
                 Tab.CLEAN -> CleanScreen(
                     onBarVisibilityChange = { barVisible = it }
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Slim bottom tab bar (V0.1.6). Content height 56dp:
+ * 6dp top padding + 28dp indicator pill (20dp icon centered) + 2dp gap
+ * + ~14dp labelSmall + 6dp bottom padding. System navigation-bar inset
+ * is added below via navigationBarsPadding, never squeezed into the
+ * 56dp — so icons, pill and labels always fit without clipping.
+ */
+@Composable
+private fun SlimTabBar(selected: Tab, onSelect: (Tab) -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        tonalElevation = 3.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .height(56.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Tab.values().forEach { tab ->
+                val isSelected = tab == selected
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onSelect(tab) }
+                        .padding(vertical = 6.dp)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(width = 52.dp, height = 28.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(
+                                if (isSelected) {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainer
+                                }
+                            )
+                    ) {
+                        Icon(
+                            tab.icon,
+                            contentDescription = tab.label,
+                            modifier = Modifier.size(20.dp),
+                            tint = if (isSelected) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        tab.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
             }
         }
     }

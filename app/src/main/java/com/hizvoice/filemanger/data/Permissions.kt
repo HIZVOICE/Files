@@ -11,17 +11,18 @@ import android.provider.Settings
 import androidx.core.content.ContextCompat
 
 /**
- * Permissions, requested up front on first launch (see the onboarding
- * screen) and re-checked live:
- * - All Files Access (MANAGE_EXTERNAL_STORAGE): needed for Browse on Android 11+.
- * - Notifications (POST_NOTIFICATIONS, API 33+): background copy progress and
- *   media playback notifications.
- * - Install unknown apps: installing APK/XAPK files from Files.
+ * Permissions (V0.1.6, Files-by-Google style — no welcome screen):
+ * - All Files Access (MANAGE_EXTERNAL_STORAGE): on the very first launch
+ *   only, Files goes straight to the system page if it is missing.
+ *   Later launches never auto-prompt; Browse shows a quiet grant card.
+ * - Notifications (POST_NOTIFICATIONS, API 33+): requested contextually
+ *   when the FTP server starts.
+ * - Install unknown apps: requested when an APK install needs it.
  */
 object Permissions {
 
     private const val PREFS = "files_prefs"
-    private const val KEY_ONBOARDING_SEEN = "onboarding_seen"
+    private const val KEY_FIRST_LAUNCH_DONE = "first_launch_done"
 
     fun hasAllFilesAccess(): Boolean =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -63,14 +64,15 @@ object Permissions {
             data = Uri.parse("package:${context.packageName}")
         }
 
-    fun isOnboardingSeen(context: Context): Boolean =
+    /** True once the first-launch All Files Access prompt has run. */
+    fun isFirstLaunchDone(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean(KEY_ONBOARDING_SEEN, false)
+            .getBoolean(KEY_FIRST_LAUNCH_DONE, false)
 
-    fun setOnboardingSeen(context: Context) {
+    fun setFirstLaunchDone(context: Context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
-            .putBoolean(KEY_ONBOARDING_SEEN, true)
+            .putBoolean(KEY_FIRST_LAUNCH_DONE, true)
             .apply()
     }
 }
