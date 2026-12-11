@@ -19,8 +19,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.hizvoice.filemanger.data.Permissions
 import com.hizvoice.filemanger.ui.browse.BrowseScreen
+import com.hizvoice.filemanger.ui.onboarding.PermissionOnboardingScreen
 import com.hizvoice.filemanger.ui.clean.CleanScreen
 import com.hizvoice.filemanger.ui.reader.TextReaderScreen
 import java.io.File
@@ -34,6 +37,24 @@ private enum class Tab(val label: String) { BROWSE("Browse"), CLEAN("Clean") }
  */
 @Composable
 fun FilesApp() {
+    val context = LocalContext.current
+    // Permissions come first: onboarding shows on first launch and
+    // whenever All Files Access is missing at open. Fully-granted
+    // returning users go straight to Browse; the Browse grant card
+    // remains as fallback if access is revoked after skipping.
+    var showOnboarding by remember {
+        mutableStateOf(
+            !Permissions.isOnboardingSeen(context) || !Permissions.hasAllFilesAccess()
+        )
+    }
+    if (showOnboarding) {
+        PermissionOnboardingScreen(onDone = {
+            Permissions.setOnboardingSeen(context)
+            showOnboarding = false
+        })
+        return
+    }
+
     var tab by remember { mutableStateOf(Tab.BROWSE) }
     var openTextFile by remember { mutableStateOf<File?>(null) }
 

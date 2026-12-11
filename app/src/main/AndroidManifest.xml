@@ -4,8 +4,9 @@
      res/xml/file_paths.xml for the FileProvider used by per-file Share. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Android 11+ (minSdk 30). All Files Access is requested in-app, in context,
-         only when the user opens Browse — see data/Permissions.kt -->
+    <!-- Android 11+ (minSdk 30). Permissions are requested first, on the
+         first-launch onboarding screen — see data/Permissions.kt and
+         ui/onboarding/PermissionOnboardingScreen.kt -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
@@ -13,8 +14,8 @@
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- TODO V1: REQUEST_INSTALL_PACKAGES — install unknown apps, for APK/XAPK install
-         via the normal system installer. Ask only when the user taps Install. -->
+    <!-- Install unknown apps: granted from the onboarding screen so APK/XAPK
+         files can be installed via the normal system installer. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
