@@ -366,11 +366,17 @@ fun BrowseScreen(
             }
 
             if (atHome) {
-                item { Text("Storage", style = MaterialTheme.typography.titleMedium) }
-                items(volumes) { volume ->
-                    StorageCard(volume) {
-                        currentDir = volume.root
-                        categoryFilter = null
+                // No Internal storage card: internal folders are already
+                // listed below. Only removable volumes (SD) get a card,
+                // since their folders are not in the internal list.
+                val removableVolumes = volumes.filter { it.isRemovable }
+                if (removableVolumes.isNotEmpty()) {
+                    item { Text("Storage", style = MaterialTheme.typography.titleMedium) }
+                    items(removableVolumes) { volume ->
+                        StorageCard(volume) {
+                            currentDir = volume.root
+                            categoryFilter = null
+                        }
                     }
                 }
                 item { Text("Categories", style = MaterialTheme.typography.titleMedium) }
