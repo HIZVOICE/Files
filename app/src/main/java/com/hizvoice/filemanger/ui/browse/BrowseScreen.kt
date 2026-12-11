@@ -950,7 +950,7 @@ private fun categoryIcon(category: FileCategory): ImageVector = when (category) 
 }
 
 /** Built-in openers wired by FilesApp (text / PDF / media / payload / split install). */
-internal data class OpenHandlers(
+data class OpenHandlers(
     val onText: (File) -> Unit,
     val onPdf: (File) -> Unit,
     val onMedia: (File) -> Unit,
