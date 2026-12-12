@@ -4,6 +4,11 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,6 +27,19 @@ class MainActivity : ComponentActivity() {
             var themeMode by remember { mutableStateOf(Settings.themeMode(this)) }
             var dynamicColor by remember { mutableStateOf(Settings.dynamicColor(this)) }
             FilesTheme(themeMode = themeMode, dynamicColor = dynamicColor) {
+                // V1.2.0 global nav-bar insets (Hizvoice: gesture bar
+                // overlapped bottom pills EVERYWHERE — image viewer,
+                // PDF, editor, hex, archive, player, Trash...).
+                // One root inset lifts every screen's bottom bar,
+                // pills and FAB above the system navigation bar;
+                // per-screen navigationBarsPadding was removed to
+                // avoid double insets.
+                Box(
+                    modifier = androidx.compose.ui.Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background)
+                        .navigationBarsPadding()
+                ) {
                 FilesApp(
                     themeMode = themeMode,
                     dynamicColor = dynamicColor,
@@ -34,6 +52,7 @@ class MainActivity : ComponentActivity() {
                         Settings.setDynamicColor(this, enabled)
                     }
                 )
+                }
             }
         }
     }

@@ -1,6 +1,5 @@
 package com.hizvoice.filemanger.ui.reader
 
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.Arrangement
 import com.hizvoice.filemanger.ui.components.PillButton
 import android.content.Intent
@@ -123,7 +122,6 @@ fun ImageViewerScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
