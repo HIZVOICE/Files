@@ -56,6 +56,10 @@ import com.hizvoice.filemanger.archive.ArchiveEntryInfo
 import com.hizvoice.filemanger.archive.ArchiveSupport
 import com.hizvoice.filemanger.archive.ExtractResult
 import com.hizvoice.filemanger.data.FileEntry
+import com.hizvoice.filemanger.data.Settings
+import com.hizvoice.filemanger.data.ViewMode
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material3.FilterChip
 import com.hizvoice.filemanger.ui.components.RoundCheckbox
 import java.io.File
 import java.text.SimpleDateFormat
@@ -91,6 +95,8 @@ private data class ArchiveRow(
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ArchiveScreen(archiveFile: File, onBack: () -> Unit) {
+    val context = LocalContext.current
+    var viewMode by remember { mutableStateOf(Settings.viewMode(context)) }
     val scope = rememberCoroutineScope()
     var entries by remember { mutableStateOf<List<ArchiveEntryInfo>?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
@@ -375,6 +381,27 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
             )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+            ) {
+                FilterChip(
+                    selected = viewMode == ViewMode.LIST,
+                    onClick = {
+                        viewMode = ViewMode.LIST
+                        Settings.setViewMode(context, ViewMode.LIST)
+                    },
+                    label = { Text("List") }
+                )
+                FilterChip(
+                    selected = viewMode == ViewMode.GRID,
+                    onClick = {
+                        viewMode = ViewMode.GRID
+                        Settings.setViewMode(context, ViewMode.GRID)
+                    },
+                    label = { Text("Grid") }
+                )
+            }
 
             when {
                 loadError != null -> Box(
@@ -417,7 +444,107 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit) {
                     ),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(rows, key = { it.path }) { row ->
+                    if (viewMode == ViewMode.GRID) {
+                        items(rows.chunked(3), key = { chunk ->
+                            chunk.joinToString("|") { it.path }
+                        }) { chunk ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                for (row in chunk) {
+                                    val isSelected = selected.contains(row.path)
+                                    Card(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .combinedClickable(
+                                                onClick = {
+                                                    when {
+                                                        selected.isNotEmpty() -> {
+                                                            if (isSelected) selected.remove(row.path)
+                                                            else selected.add(row.path)
+                                                        }
+                                                        row.isDirectory -> prefix = row.path
+                                                        else -> selected.add(row.path)
+                                                    }
+                                                },
+                                                onLongClick = {
+                                                    if (isSelected) selected.remove(row.path)
+                                                    else selected.add(row.path)
+                                                }
+                                            )
+                                    ) {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(8.dp)
+                                        ) {
+                                            if (selected.isNotEmpty()) {
+                                                RoundCheckbox(
+                                                    checked = isSelected,
+                                                    onCheckedChange = {
+                                                        if (isSelected) selected.remove(row.path)
+                                                        else selected.add(row.path)
+                                                    }
+                                                )
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = MaterialTheme.colorScheme
+                                                    .secondaryContainer,
+                                                modifier = Modifier.size(44.dp)
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        if (row.isDirectory) {
+                                                            Icons.Filled.Folder
+                                                        } else {
+                                                            Icons.Filled.InsertDriveFile
+                                                        },
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme
+                                                            .onSecondaryContainer
+                                                    )
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            Text(
+                                                row.name,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                textAlign = androidx.compose.ui.text
+                                                    .style.TextAlign.Center
+                                            )
+                                            Text(
+                                                buildString {
+                                                    if (!row.isDirectory) {
+                                                        append(FileEntry.formatSize(row.size))
+                                                        append(" • ")
+                                                    }
+                                                    append(
+                                                        FileEntry.formatRelativeTime(
+                                                            row.modifiedMs,
+                                                            System.currentTimeMillis()
+                                                        )
+                                                    )
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme
+                                                    .onSurfaceVariant,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                                repeat(3 - chunk.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                    items(
+                        if (viewMode == ViewMode.GRID) emptyList() else rows,
+                        key = { it.path }
+                    ) { row ->
                         val isSelected = selected.contains(row.path)
                         Card(
                             modifier = Modifier

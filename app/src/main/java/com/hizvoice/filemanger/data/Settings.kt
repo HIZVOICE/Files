@@ -5,6 +5,9 @@ import android.content.Context
 /** Theme choice from Settings. SYSTEM follows the phone; PURE_BLACK is the AMOLED true-black variant (V0.1.5). */
 enum class ThemeMode { SYSTEM, LIGHT, DARK, PURE_BLACK }
 
+/** Browse/Recent/archive layout (V1.0.7 grid toggle). */
+enum class ViewMode { LIST, GRID }
+
 /**
  * Small SharedPreferences-backed settings store:
  * theme mode, dynamic colour, Browse sort order, and (V1.0) whether
@@ -21,6 +24,7 @@ object Settings {
     private const val KEY_CATEGORY_COUNTS = "category_counts_cache"
     private const val KEY_ROOT_ENABLED = "root_enabled"
     private const val KEY_BACKGROUND_VIDEO = "background_video"
+    private const val KEY_VIEW_MODE = "view_mode"
 
     fun themeMode(context: Context): ThemeMode {
         val name = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -60,6 +64,19 @@ object Settings {
     }
 
     /** V1.0: hidden (dot) files/folders are hidden by default everywhere. */
+    fun viewMode(context: Context): ViewMode {
+        val name = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_VIEW_MODE, ViewMode.LIST.name)
+        return ViewMode.entries.firstOrNull { it.name == name } ?: ViewMode.LIST
+    }
+
+    fun setViewMode(context: Context, mode: ViewMode) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_VIEW_MODE, mode.name)
+            .apply()
+    }
+
     fun showHidden(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getBoolean(KEY_SHOW_HIDDEN, false)

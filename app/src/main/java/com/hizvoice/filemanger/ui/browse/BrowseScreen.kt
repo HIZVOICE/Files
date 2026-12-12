@@ -109,6 +109,7 @@ import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.data.SortOrder
 import com.hizvoice.filemanger.data.StorageInfo
 import com.hizvoice.filemanger.data.TrashRepository
+import com.hizvoice.filemanger.data.ViewMode
 import com.hizvoice.filemanger.archive.ArchiveSupport
 import com.hizvoice.filemanger.rom.PayloadBin
 import com.hizvoice.filemanger.root.RootFiles
@@ -165,6 +166,7 @@ fun BrowseScreen(
     var query by remember { mutableStateOf("") }
     var searchExpanded by remember { mutableStateOf(false) }
     var sort by remember { mutableStateOf(Settings.sortOrder(context)) }
+    var viewMode by remember { mutableStateOf(Settings.viewMode(context)) }
     // V1.0: hidden files off by default; Settings toggle reveals them.
     // Browse leaves composition while Settings is open, so this re-reads
     // the preference when the user comes back.
@@ -562,6 +564,21 @@ fun BrowseScreen(
                         }
                     }
                     Spacer(modifier = Modifier.height(16.dp))
+                    Text("View", style = MaterialTheme.typography.titleMedium)
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SortChip("List", viewMode == ViewMode.LIST) {
+                            viewMode = ViewMode.LIST
+                            Settings.setViewMode(context, ViewMode.LIST)
+                            showTopSheet = false
+                        }
+                        SortChip("Grid", viewMode == ViewMode.GRID) {
+                            viewMode = ViewMode.GRID
+                            Settings.setViewMode(context, ViewMode.GRID)
+                            showTopSheet = false
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(16.dp))
                     HorizontalDivider()
                     if (categoryFilter == null && query.isBlank()) {
                         Row(
@@ -910,19 +927,47 @@ fun BrowseScreen(
                 }
             }
 
-            items(shownEntries) { entry ->
-                FileRow(
-                    entry = entry,
-                    isSelected = selected.contains(entry.file),
-                    selectionMode = selected.isNotEmpty(),
-                    onToggleSelect = {
-                        if (selected.contains(entry.file)) selected.remove(entry.file)
-                        else selected.add(entry.file)
-                    },
-                    showHidden = showHidden, rootEnabled = rootEnabled, roots = roots,
-                    actions = rowActions(entry),
-                    onPill = { pillEntry = it }
-                )
+            if (viewMode == ViewMode.GRID) {
+                items(shownEntries.chunked(3)) { rowEntries ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (entry in rowEntries) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                FileGridCell(
+                                    entry = entry,
+                                    isSelected = selected.contains(entry.file),
+                                    selectionMode = selected.isNotEmpty(),
+                                    onToggleSelect = {
+                                        if (selected.contains(entry.file)) selected.remove(entry.file)
+                                        else selected.add(entry.file)
+                                    },
+                                    showHidden = showHidden,
+                                    rootEnabled = rootEnabled,
+                                    roots = roots,
+                                    actions = rowActions(entry),
+                                    onPill = { pillEntry = it }
+                                )
+                            }
+                        }
+                        repeat(3 - rowEntries.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            } else {
+                items(shownEntries) { entry ->
+                    FileRow(
+                        entry = entry,
+                        isSelected = selected.contains(entry.file),
+                        selectionMode = selected.isNotEmpty(),
+                        onToggleSelect = {
+                            if (selected.contains(entry.file)) selected.remove(entry.file)
+                            else selected.add(entry.file)
+                        },
+                        showHidden = showHidden, rootEnabled = rootEnabled, roots = roots,
+                        actions = rowActions(entry),
+                        onPill = { pillEntry = it }
+                    )
+                }
             }
         }
 
@@ -2347,4 +2392,81 @@ internal fun ExtractArchiveDialog(
             }
         }
     )
+}
+
+/**
+ * V1.0.7 grid cell: thumbnail/icon, name, size + relative time
+ * (folder count/size for folders), ⋮ pill access, long-press
+ * multi-select — same actions as FileRow.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun FileGridCell(
+    entry: FileEntry,
+    isSelected: Boolean,
+    actions: RowActions,
+    selectionMode: Boolean = false,
+    onToggleSelect: () -> Unit = {},
+    showHidden: Boolean = false,
+    rootEnabled: Boolean = false,
+    roots: List<File> = emptyList(),
+    onPill: ((FileEntry) -> Unit)? = null
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(
+                onClick = { if (selectionMode) onToggleSelect() else actions.onOpen() },
+                onLongClick = { if (selectionMode) onToggleSelect() else actions.onSelect() }
+            )
+    ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 8.dp, end = 8.dp, top = 16.dp, bottom = 12.dp)
+            ) {
+                FileLeadingVisual(entry)
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    entry.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+                if (entry.isDirectory) {
+                    FolderStatsText(
+                        entry.file, showHidden, rootEnabled, roots,
+                        entry.relativeDateText
+                    )
+                } else {
+                    Text(
+                        "${entry.sizeText} • ${entry.relativeDateText}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+            }
+            if (selectionMode) {
+                RoundCheckbox(
+                    checked = isSelected,
+                    onCheckedChange = { onToggleSelect() },
+                    modifier = Modifier.align(Alignment.TopStart)
+                )
+            } else if (onPill != null) {
+                IconButton(
+                    onClick = { onPill(entry) },
+                    modifier = Modifier.align(Alignment.TopEnd)
+                ) {
+                    Icon(
+                        Icons.Filled.MoreVert,
+                        contentDescription = "More options for ${entry.name}"
+                    )
+                }
+            }
+        }
+    }
 }

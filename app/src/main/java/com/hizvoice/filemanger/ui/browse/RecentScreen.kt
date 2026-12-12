@@ -57,6 +57,7 @@ import com.hizvoice.filemanger.data.FileRepository
 import com.hizvoice.filemanger.data.MediaStoreRepository
 import com.hizvoice.filemanger.data.Permissions
 import com.hizvoice.filemanger.data.Settings
+import com.hizvoice.filemanger.data.ViewMode
 import com.hizvoice.filemanger.data.SortOrder
 import com.hizvoice.filemanger.data.TrashRepository
 import com.hizvoice.filemanger.ui.player.isMediaFile
@@ -87,6 +88,7 @@ fun RecentScreen(
     var refreshKey by remember { mutableIntStateOf(0) }
     val internalRoot = remember { FileRepository.internalStorageRoot() }
     var sort by remember { mutableStateOf(Settings.sortOrder(context)) }
+    var viewMode by remember { mutableStateOf(Settings.viewMode(context)) }
     var entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
     // V1.0.1: same flash class as Browse — Recent leaves composition
     // on tab switches, resetting entries to emptyList() and flashing
@@ -273,6 +275,12 @@ fun RecentScreen(
                 onClick = { showNewFolder = true },
                 label = { Text("New folder") }
             )
+            SortChip("List", viewMode == ViewMode.LIST) {
+                viewMode = ViewMode.LIST; Settings.setViewMode(context, ViewMode.LIST)
+            }
+            SortChip("Grid", viewMode == ViewMode.GRID) {
+                viewMode = ViewMode.GRID; Settings.setViewMode(context, ViewMode.GRID)
+            }
         }
 
         Box(modifier = Modifier.weight(1f)) {
@@ -342,19 +350,45 @@ fun RecentScreen(
                     }
                 }
 
-                items(shownEntries) { entry ->
-                    FileRow(
-                        entry = entry,
-                        isSelected = selected.contains(entry.file),
-                        selectionMode = selected.isNotEmpty(),
-                        onToggleSelect = {
-                            if (selected.contains(entry.file)) selected.remove(entry.file)
-                            else selected.add(entry.file)
-                        },
-                        showHidden = showHidden,
-                        actions = rowActions(entry),
-                        onPill = { pillEntry = it }
-                    )
+                if (viewMode == ViewMode.GRID) {
+                    items(shownEntries.chunked(3)) { rowEntries ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for (entry in rowEntries) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    FileGridCell(
+                                        entry = entry,
+                                        isSelected = selected.contains(entry.file),
+                                        selectionMode = selected.isNotEmpty(),
+                                        onToggleSelect = {
+                                            if (selected.contains(entry.file)) selected.remove(entry.file)
+                                            else selected.add(entry.file)
+                                        },
+                                        showHidden = showHidden,
+                                        actions = rowActions(entry),
+                                        onPill = { pillEntry = it }
+                                    )
+                                }
+                            }
+                            repeat(3 - rowEntries.size) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                } else {
+                    items(shownEntries) { entry ->
+                        FileRow(
+                            entry = entry,
+                            isSelected = selected.contains(entry.file),
+                            selectionMode = selected.isNotEmpty(),
+                            onToggleSelect = {
+                                if (selected.contains(entry.file)) selected.remove(entry.file)
+                                else selected.add(entry.file)
+                            },
+                            showHidden = showHidden,
+                            actions = rowActions(entry),
+                            onPill = { pillEntry = it }
+                        )
+                    }
                 }
             }
 
