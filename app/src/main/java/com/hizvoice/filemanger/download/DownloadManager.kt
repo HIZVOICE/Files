@@ -934,7 +934,7 @@ object FilesDownloads {
         return Triple(start, end, total)
     }
 
-    /** "bytes */total" (416) -> total; null if absent/unparsable. */
+    /** 416 Content-Range total; null if absent/unparsable. */
     private fun parseContentRangeTotal(header: String?): Long? {
         if (header == null) return null
         val match = Regex("""bytes\s+\*/(\d+)""").find(header.trim())

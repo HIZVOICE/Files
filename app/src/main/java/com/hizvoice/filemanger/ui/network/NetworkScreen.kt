@@ -344,16 +344,17 @@ fun NetworkScreen(
     var downloadError by remember { mutableStateOf<String?>(null) }
     var downloads by remember { mutableStateOf(FilesDownloads.items()) }
 
-    // Load the persisted download queue (paused items survive restart).
-    LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) { FilesDownloads.init(context) }
-        refreshDownloads()
-    }
 
     fun refreshDownloads() {
         scope.launch {
             downloads = withContext(Dispatchers.IO) { FilesDownloads.items() }
         }
+    }
+
+    // Load the persisted download queue (paused items survive restart).
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) { FilesDownloads.init(context) }
+        refreshDownloads()
     }
 
     fun addDownload() {
