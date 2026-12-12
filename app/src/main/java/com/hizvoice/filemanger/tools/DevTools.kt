@@ -135,6 +135,10 @@ object DevTools {
                                 zip.closeArchiveEntry()
                                 files++
                             } else {
+                                if (format == CreateFormat.ZIP_STORE) {
+                                    entry.size = 0
+                                    entry.crc = 0
+                                }
                                 zip.putArchiveEntry(entry)
                                 zip.closeArchiveEntry()
                             }
