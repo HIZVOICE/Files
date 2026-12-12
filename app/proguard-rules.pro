@@ -45,5 +45,11 @@
 -keep class org.apache.commons.compress.archivers.zip.ZipFile { *; }
 -keep class org.apache.commons.compress.archivers.sevenz.** { *; }
 -keep class org.apache.commons.compress.archivers.tar.** { *; }
--keep class org.apache.commons.compress.compressors.** { *; }
+-keep class org.apache.commons.compress.compressors.gzip.** { *; }
+-keep class org.apache.commons.compress.compressors.bzip2.** { *; }
+-keep class org.apache.commons.compress.compressors.xz.** { *; }
+# Optional commons-compress codecs we do not ship (zstd/brotli):
+# keeping compressors.** wholesale made R8 demand their classes.
+-dontwarn com.github.luben.zstd.**
+-dontwarn org.brotli.dec.**
 -keep class org.tukaani.xz.** { *; }
