@@ -171,8 +171,10 @@ object NetworkPaths {
             ?.trim()
             ?.trim('"')
             ?.takeIf { it.isNotBlank() }
-        val raw = fromHeader ?: url.substringBefore('?').substringBefore('#')
-            .trimEnd('/').substringAfterLast('/')
+        val urlPath = url.substringBefore('?').substringBefore('#')
+            .substringAfter("://", url.substringBefore('?').substringBefore('#'))
+            .substringAfter('/', "")
+        val raw = fromHeader ?: urlPath.trimEnd('/').substringAfterLast('/')
         val decoded = try {
             URLDecoder.decode(raw, "UTF-8")
         } catch (e: Exception) {

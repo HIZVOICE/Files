@@ -13,7 +13,7 @@ class NetworkPathsTest {
         assertEquals("b.txt", NetworkPaths.join("", "b.txt"))
         assertEquals("b.txt", NetworkPaths.join(".", "b.txt"))
         assertEquals("a/b", NetworkPaths.join("a/", "/b"))
-        assertEquals("a", NetworkPaths.parent("a/b/c"))
+        assertEquals("a/b", NetworkPaths.parent("a/b/c"))
         assertEquals("", NetworkPaths.parent("a"))
         assertEquals("", NetworkPaths.parent(""))
         assertEquals("c.txt", NetworkPaths.fileName("a/b/c.txt"))
