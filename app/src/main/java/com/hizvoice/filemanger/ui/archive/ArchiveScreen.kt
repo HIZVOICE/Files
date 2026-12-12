@@ -94,7 +94,7 @@ private data class ArchiveRow(
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-fun ArchiveScreen(archiveFile: File, onBack: () -> Unit) {
+fun ArchiveScreen(archiveFile: File, onBack: () -> Unit, onOpenFolder: (File) -> Unit = {}) {
     val context = LocalContext.current
     var viewMode by remember { mutableStateOf(Settings.viewMode(context)) }
     val scope = rememberCoroutineScope()
@@ -110,6 +110,7 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit) {
     var progressDone by remember { mutableStateOf(0L) }
     var progressTotal by remember { mutableStateOf(-1L) }
     var resultMessage by remember { mutableStateOf<String?>(null) }
+    var resultDest by remember { mutableStateOf<File?>(null) }
     // Cancel flips the flag the extraction engine polls.
     var cancelExtract by remember { mutableStateOf<(() -> Unit)?>(null) }
 
@@ -221,6 +222,7 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit) {
                         }
                     )
                 }
+                resultDest = if (result.cancelled) null else destDir
                 resultMessage = buildString {
                     append(
                         if (result.cancelled) "$label cancelled. "
@@ -685,7 +687,17 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit) {
             title = { Text("Archive") },
             text = { Text(message) },
             confirmButton = {
-                TextButton(onClick = { resultMessage = null }) { Text("OK") }
+                Row {
+                    resultDest?.let { dest ->
+                        TextButton(onClick = {
+                            resultMessage = null
+                            onOpenFolder(dest)
+                        }) { Text("Open") }
+                    }
+                    TextButton(onClick = { resultMessage = null }) {
+                        Text("OK")
+                    }
+                }
             }
         )
     }

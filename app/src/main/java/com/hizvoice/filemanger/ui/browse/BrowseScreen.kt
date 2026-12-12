@@ -119,6 +119,14 @@ import com.hizvoice.filemanger.ui.components.RoundCheckbox
 import com.hizvoice.filemanger.ui.player.isMediaFile
 import com.hizvoice.filemanger.share.FtpServer
 import com.hizvoice.filemanger.ui.share.ShareSheet
+import com.hizvoice.filemanger.ui.tools.BatchRenameDialog
+import com.hizvoice.filemanger.ui.tools.BookmarksDialog
+import com.hizvoice.filemanger.ui.tools.ChecksumDialog
+import com.hizvoice.filemanger.ui.tools.CreateArchiveDialog
+import com.hizvoice.filemanger.ui.tools.PasteNotifier
+import com.hizvoice.filemanger.ui.tools.PermissionEditorDialog
+import com.hizvoice.filemanger.ui.tools.RemountDialog
+import com.hizvoice.filemanger.ui.tools.SplitMergeDialog
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -151,7 +159,9 @@ fun BrowseScreen(
     handlers: OpenHandlers,
     onBarVisibilityChange: (Boolean) -> Unit = {},
     onOpenSettings: () -> Unit = {},
-    onOpenFtp: () -> Unit = {}
+    onOpenFtp: () -> Unit = {},
+    jumpDir: File? = null,
+    onJumpConsumed: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -163,6 +173,13 @@ fun BrowseScreen(
     val roots = remember(volumes) { volumes.map { it.root } }
 
     var currentDir by remember { mutableStateOf(internalRoot) }
+    // V1.0.8: extract "Open" jumps Browse to the extracted folder.
+    LaunchedEffect(jumpDir?.absolutePath) {
+        if (jumpDir != null) {
+            currentDir = jumpDir
+            onJumpConsumed()
+        }
+    }
     var query by remember { mutableStateOf("") }
     var searchExpanded by remember { mutableStateOf(false) }
     var sort by remember { mutableStateOf(Settings.sortOrder(context)) }
@@ -211,6 +228,16 @@ fun BrowseScreen(
     var propertiesTarget by remember { mutableStateOf<FileEntry?>(null) }
     var showNewFolder by remember { mutableStateOf(false) }
     var extractTarget by remember { mutableStateOf<FileEntry?>(null) }
+    // V1.0.8 developer tools targets
+    var checksumTarget by remember { mutableStateOf<File?>(null) }
+    var compressSources by remember { mutableStateOf<List<File>?>(null) }
+    var batchRenameTargets by remember { mutableStateOf<List<File>?>(null) }
+    var splitMergeTarget by remember { mutableStateOf<File?>(null) }
+    var showBookmarks by remember { mutableStateOf(false) }
+    var showRemount by remember { mutableStateOf(false) }
+    var permissionTarget by remember { mutableStateOf<File?>(null) }
+    var showSelectionTools by remember { mutableStateOf(false) }
+    var pasteHidden by remember { mutableStateOf(false) }
 
     var entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
     // V1.0.1: entries/loadedKey are screen-local remember state, so
@@ -456,6 +483,7 @@ fun BrowseScreen(
         if (sources.isEmpty()) return
         val move = clipboardMove
         val destDir = currentDir
+        pasteHidden = false
         pasteJob = scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
@@ -467,11 +495,29 @@ fun BrowseScreen(
                         RootFiles.pasteRoot(sources, destDir, move, roots, rootEnabled) { name, doneBytes, totalBytes ->
                             withContext(Dispatchers.Main) {
                                 pasteProgress = PasteProgress(name, doneBytes, totalBytes)
+                                if (pasteHidden) {
+                                    PasteNotifier.showProgress(
+                                        context,
+                                        if (move) "Moving…" else "Copying…",
+                                        name, doneBytes, totalBytes
+                                    )
+                                }
                             }
                         }
                     } else {
                         pasteFiles(sources, destDir, move) { progress ->
-                            withContext(Dispatchers.Main) { pasteProgress = progress }
+                            withContext(Dispatchers.Main) {
+                                pasteProgress = progress
+                                if (pasteHidden) {
+                                    PasteNotifier.showProgress(
+                                        context,
+                                        if (move) "Moving…" else "Copying…",
+                                        progress.currentName,
+                                        progress.copiedBytes,
+                                        progress.totalBytes
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -479,9 +525,13 @@ fun BrowseScreen(
                 clipboard = emptyList()
                 selected.clear()
                 refresh()
+                if (pasteHidden) PasteNotifier.showDone(context, result)
+                pasteHidden = false
                 showMessage(result)
             } catch (_: CancellationException) {
                 pasteProgress = null
+                PasteNotifier.cancel(context)
+                pasteHidden = false
                 refresh()
                 showMessage("Paste cancelled")
             }
@@ -504,7 +554,21 @@ fun BrowseScreen(
         onRename = { renameTarget = entry },
         onDelete = { deleteTargets = listOf(entry.file) },
         onProperties = { propertiesTarget = entry },
-        onExtract = { extractTarget = entry }
+        onExtract = { extractTarget = entry },
+        onChecksum = { checksumTarget = entry.file },
+        onCompress = { compressSources = listOf(entry.file) },
+        onSplitMerge = { splitMergeTarget = entry.file },
+        onBookmark = {
+            val path = entry.file.absolutePath
+            val current = Settings.bookmarks(context)
+            if (path in current) {
+                Settings.setBookmarks(context, current - path)
+                showMessage("Bookmark removed")
+            } else {
+                Settings.setBookmarks(context, current + path)
+                showMessage("Bookmarked ${entry.name}")
+            }
+        }
     )
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -591,6 +655,38 @@ fun BrowseScreen(
                             Icon(Icons.Filled.Folder, contentDescription = null)
                             Text(
                                 "New folder",
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier.padding(start = 16.dp)
+                            )
+                        }
+                        HorizontalDivider()
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showTopSheet = false; showBookmarks = true }
+                            .padding(vertical = 16.dp)
+                    ) {
+                        Icon(Icons.Filled.Folder, contentDescription = null)
+                        Text(
+                            "Bookmarks",
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.padding(start = 16.dp)
+                        )
+                    }
+                    HorizontalDivider()
+                    if (rootEnabled) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showTopSheet = false; showRemount = true }
+                                .padding(vertical = 16.dp)
+                        ) {
+                            Icon(Icons.Filled.Settings, contentDescription = null)
+                            Text(
+                                "Remount partitions (root)",
                                 style = MaterialTheme.typography.bodyLarge,
                                 modifier = Modifier.padding(start = 16.dp)
                             )
@@ -733,6 +829,8 @@ fun BrowseScreen(
                                     onShare = { shareSmart(selected.toList()) },
                                     onDelete = { deleteTargets = selected.toList() },
                                     onClear = { selected.clear() },
+                onTools = { showSelectionTools = true },
+                                    onTools = { showSelectionTools = true },
                                     modifier = Modifier
                                         .align(Alignment.BottomCenter)
                                         .offset(y = selectionBarOffset)
@@ -1229,12 +1327,25 @@ fun BrowseScreen(
                         rootStat?.let { stat ->
                             Text("Mode: ${stat.mode}")
                             Text("Owner: ${stat.owner}:${stat.group}")
+                            if (stat.context.isNotBlank()) {
+                                Text("SELinux: ${stat.context}")
+                            }
                         }
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { propertiesTarget = null }) { Text("Close") }
+                Row {
+                    if (rootEnabled) {
+                        TextButton(onClick = {
+                            permissionTarget = entry.file
+                            propertiesTarget = null
+                        }) { Text("Edit permissions") }
+                    }
+                    TextButton(onClick = { propertiesTarget = null }) {
+                        Text("Close")
+                    }
+                }
             }
         )
     }
@@ -1258,6 +1369,11 @@ fun BrowseScreen(
         ExtractArchiveDialog(
             archiveFile = entry.file,
             onDismiss = { extractTarget = null },
+            onOpenFolder = { dir ->
+                extractTarget = null
+                refresh()
+                currentDir = dir
+            },
             onDone = { message ->
                 extractTarget = null
                 refresh()
@@ -1266,7 +1382,7 @@ fun BrowseScreen(
         )
     }
 
-    pasteProgress?.let { progress ->
+    pasteProgress?.takeIf { !pasteHidden }?.let { progress ->
         AlertDialog(
             onDismissRequest = {},
             title = { Text(if (clipboardMove) "Moving…" else "Copying…") },
@@ -1285,7 +1401,128 @@ fun BrowseScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { pasteJob?.cancel() }) { Text("Cancel") }
+                Row {
+                    TextButton(onClick = {
+                        pasteHidden = true
+                        PasteNotifier.showProgress(
+                            context,
+                            if (clipboardMove) "Moving…" else "Copying…",
+                            progress.currentName,
+                            progress.copiedBytes,
+                            progress.totalBytes
+                        )
+                        showMessage("Continuing in notification panel")
+                    }) { Text("Hide") }
+                    TextButton(onClick = { pasteJob?.cancel() }) {
+                        Text("Cancel")
+                    }
+                }
+            }
+        )
+    }
+
+    // ---- V1.0.8 developer tools dialogs ------------------------------
+    checksumTarget?.let { file ->
+        ChecksumDialog(
+            file = file,
+            onDismiss = { checksumTarget = null },
+            onMessage = { showMessage(it) }
+        )
+    }
+    compressSources?.let { sources ->
+        CreateArchiveDialog(
+            sources = sources,
+            destDir = currentDir,
+            onDismiss = { compressSources = null },
+            onDone = { message ->
+                compressSources = null
+                selected.clear()
+                refresh()
+                showMessage(message)
+            }
+        )
+    }
+    batchRenameTargets?.let { targets ->
+        BatchRenameDialog(
+            files = targets,
+            onDismiss = { batchRenameTargets = null },
+            onDone = { message ->
+                batchRenameTargets = null
+                selected.clear()
+                refresh()
+                showMessage(message)
+            }
+        )
+    }
+    splitMergeTarget?.let { file ->
+        SplitMergeDialog(
+            file = file,
+            onDismiss = { splitMergeTarget = null },
+            onDone = { message ->
+                splitMergeTarget = null
+                refresh()
+                showMessage(message)
+            }
+        )
+    }
+    if (showBookmarks) {
+        BookmarksDialog(
+            currentDir = currentDir,
+            onDismiss = { showBookmarks = false },
+            onOpen = { dir ->
+                showBookmarks = false
+                if (dir.isDirectory) {
+                    currentDir = dir
+                } else {
+                    showMessage("Folder no longer exists")
+                }
+            },
+            onMessage = { showMessage(it) }
+        )
+    }
+    if (showRemount) {
+        RemountDialog(
+            onDismiss = { showRemount = false },
+            onMessage = { showMessage(it) }
+        )
+    }
+    permissionTarget?.let { file ->
+        PermissionEditorDialog(
+            file = file,
+            onDismiss = { permissionTarget = null },
+            onMessage = { showMessage(it) }
+        )
+    }
+    if (showSelectionTools) {
+        AlertDialog(
+            onDismissRequest = { showSelectionTools = false },
+            title = { Text("Tools (${selected.size} selected)") },
+            text = {
+                Column {
+                    TextButton(onClick = {
+                        compressSources = selected.toList()
+                        showSelectionTools = false
+                    }) { Text("Compress") }
+                    TextButton(onClick = {
+                        batchRenameTargets = selected.toList()
+                        showSelectionTools = false
+                    }) { Text("Batch rename") }
+                    if (selected.size == 1 && selected.first().isFile) {
+                        TextButton(onClick = {
+                            checksumTarget = selected.first()
+                            showSelectionTools = false
+                        }) { Text("Checksum") }
+                        TextButton(onClick = {
+                            splitMergeTarget = selected.first()
+                            showSelectionTools = false
+                        }) { Text("Split/Merge") }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSelectionTools = false }) {
+                    Text("Close")
+                }
             }
         )
     }
@@ -1427,7 +1664,12 @@ internal data class RowActions(
     val onDelete: () -> Unit,
     val onProperties: () -> Unit,
     // V1.0.7: archives get a direct Extract action (pill + sheet).
-    val onExtract: () -> Unit = {}
+    val onExtract: () -> Unit = {},
+    // V1.0.8 developer tools.
+    val onChecksum: () -> Unit = {},
+    val onCompress: () -> Unit = {},
+    val onSplitMerge: () -> Unit = {},
+    val onBookmark: () -> Unit = {}
 )
 
 @Composable
@@ -1747,6 +1989,22 @@ internal fun FileRow(
                     ActionChip("Properties") {
                         showActions = false; actions.onProperties()
                     }
+                    if (!entry.isDirectory) {
+                        ActionChip("Checksum") {
+                            showActions = false; actions.onChecksum()
+                        }
+                        ActionChip("Split/Merge") {
+                            showActions = false; actions.onSplitMerge()
+                        }
+                    }
+                    ActionChip("Compress") {
+                        showActions = false; actions.onCompress()
+                    }
+                    if (entry.isDirectory) {
+                        ActionChip("Bookmark") {
+                            showActions = false; actions.onBookmark()
+                        }
+                    }
                 }
                 Spacer(modifier = Modifier.height(24.dp))
             }
@@ -1914,6 +2172,14 @@ internal fun ActionChipSheet(
                 ActionChip("Rename") { onDismiss(); actions.onRename() }
                 ActionChip("Delete", destructive = true) { onDismiss(); actions.onDelete() }
                 ActionChip("Properties") { onDismiss(); actions.onProperties() }
+                if (!entry.isDirectory) {
+                    ActionChip("Checksum") { onDismiss(); actions.onChecksum() }
+                    ActionChip("Split/Merge") { onDismiss(); actions.onSplitMerge() }
+                }
+                ActionChip("Compress") { onDismiss(); actions.onCompress() }
+                if (entry.isDirectory) {
+                    ActionChip("Bookmark") { onDismiss(); actions.onBookmark() }
+                }
             }
             Spacer(modifier = Modifier.height(24.dp))
         }
@@ -1935,6 +2201,7 @@ internal fun FloatingSelectionBar(
     onShare: () -> Unit,
     onDelete: () -> Unit,
     onClear: () -> Unit,
+    onTools: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     // V1.0.6 (Hizvoice correction): words only, no icons, matching
@@ -1966,6 +2233,7 @@ internal fun FloatingSelectionBar(
             PillItem("Cut") { onMove() }
             PillItem("Share") { onShare() }
             PillItem("Delete", destructive = true) { onDelete() }
+            PillItem("Tools") { onTools() }
             PillItem("Close") { onClear() }
         }
     }
@@ -2270,7 +2538,8 @@ internal fun NewFolderDialog(
 internal fun ExtractArchiveDialog(
     archiveFile: File,
     onDismiss: () -> Unit,
-    onDone: (String) -> Unit
+    onDone: (String) -> Unit,
+    onOpenFolder: (File) -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     var extracting by remember { mutableStateOf(false) }
@@ -2278,6 +2547,8 @@ internal fun ExtractArchiveDialog(
     var progressDone by remember { mutableStateOf(0L) }
     var progressTotal by remember { mutableStateOf(-1L) }
     var cancelExtract by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var resultMessage by remember { mutableStateOf<String?>(null) }
+    var resultDest by remember { mutableStateOf<File?>(null) }
     val parentDir = archiveFile.parentFile ?: File("/storage/emulated/0")
     val subfolder = File(parentDir, ArchiveSupport.baseName(archiveFile))
 
@@ -2312,8 +2583,8 @@ internal fun ExtractArchiveDialog(
                         }
                     )
                 }
-                onDone(
-                    buildString {
+                resultDest = if (result.cancelled) null else destDir
+                resultMessage = buildString {
                         append(if (result.cancelled) "$label cancelled. " else "$label done. ")
                         append(
                             "${result.extractedFiles} file(s), " +
@@ -2324,9 +2595,8 @@ internal fun ExtractArchiveDialog(
                             append(" ${result.blockedEntries} unsafe entries blocked.")
                         }
                     }
-                )
             } catch (e: Exception) {
-                onDone("$label failed: ${e.message ?: e.javaClass.simpleName}")
+                resultMessage = "$label failed: ${e.message ?: e.javaClass.simpleName}"
             } finally {
                 extracting = false
             }
@@ -2337,7 +2607,10 @@ internal fun ExtractArchiveDialog(
         onDismissRequest = { if (!extracting) onDismiss() },
         title = { Text(if (extracting) "Extracting…" else "Extract archive") },
         text = {
-            if (extracting) {
+            val result = resultMessage
+            if (result != null) {
+                Text(result)
+            } else if (extracting) {
                 Column {
                     Text(
                         progressName.ifBlank { "Preparing…" },
@@ -2384,10 +2657,21 @@ internal fun ExtractArchiveDialog(
         confirmButton = {
             if (extracting) {
                 TextButton(onClick = { cancelExtract?.invoke() }) { Text("Cancel") }
+            } else if (resultMessage != null) {
+                Row {
+                    resultDest?.let { dest ->
+                        TextButton(onClick = { onOpenFolder(dest) }) {
+                            Text("Open")
+                        }
+                    }
+                    TextButton(onClick = { onDone(resultMessage!!) }) {
+                        Text("OK")
+                    }
+                }
             }
         },
         dismissButton = {
-            if (!extracting) {
+            if (!extracting && resultMessage == null) {
                 TextButton(onClick = onDismiss) { Text("Close") }
             }
         }

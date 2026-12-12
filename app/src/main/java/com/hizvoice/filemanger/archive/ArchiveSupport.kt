@@ -295,7 +295,7 @@ object ArchiveSupport {
                         blocked++
                         continue
                     }
-                    val input = zip.getInputStream(e)
+                    val input = zipEntryInputStream(zip, e)
                     if (!writeEntry(path, input) { buf -> input.read(buf) }) {
                         cancelled = true
                     }
@@ -355,5 +355,64 @@ object ArchiveSupport {
         }
 
         return ExtractResult(extractedFiles, extractedBytes, blocked, cancelled)
+    }
+
+    /**
+     * Entry stream with extra zip compression methods wired by hand
+     * (V1.0.8): commons-compress 1.21 ZipFile.getInputStream throws
+     * "Unsupported compression method 95 (XZ)" for LSPosed-style
+     * zips. Methods handled here via the raw entry stream:
+     * 95 = XZ (tukaani), 12 = bzip2, 14 = LZMA. Everything else
+     * (stored/deflate) keeps the library path.
+     */
+    private fun zipEntryInputStream(
+        zip: ZipFile,
+        entry: org.apache.commons.compress.archivers.zip.ZipArchiveEntry
+    ): InputStream {
+        return when (entry.method) {
+            95 -> XZCompressorInputStream(
+                BufferedInputStream(zip.getRawInputStream(entry), 64 * 1024)
+            )
+            12 -> BZip2CompressorInputStream(
+                BufferedInputStream(zip.getRawInputStream(entry), 64 * 1024)
+            )
+            14 -> lzmaZipStream(zip.getRawInputStream(entry))
+            else -> zip.getInputStream(entry)
+        }
+    }
+
+    /**
+     * Zip LZMA (method 14) framing: 2-byte version, 2-byte size of
+     * LZMA properties, then the 5 property bytes, then raw LZMA1.
+     * tukaani's LZMAInputStream wants the properties + dictionary
+     * size parsed from those 5 bytes.
+     */
+    private fun lzmaZipStream(raw: InputStream): InputStream {
+        val header = ByteArray(4)
+        var read = 0
+        while (read < 4) {
+            val n = raw.read(header, read, 4 - read)
+            if (n <= 0) throw java.io.IOException("Truncated LZMA zip entry")
+            read += n
+        }
+        val propsSize = (header[2].toInt() and 0xFF) or
+            ((header[3].toInt() and 0xFF) shl 8)
+        val props = ByteArray(propsSize)
+        read = 0
+        while (read < propsSize) {
+            val n = raw.read(props, read, propsSize - read)
+            if (n <= 0) throw java.io.IOException("Truncated LZMA properties")
+            read += n
+        }
+        if (propsSize < 5) throw java.io.IOException("Bad LZMA properties")
+        val dictSize = (props[1].toInt() and 0xFF) or
+            ((props[2].toInt() and 0xFF) shl 8) or
+            ((props[3].toInt() and 0xFF) shl 16) or
+            ((props[4].toInt() and 0xFF) shl 24)
+        return org.tukaani.xz.LZMAInputStream(
+            BufferedInputStream(raw, 64 * 1024),
+            dictSize.coerceAtLeast(4096),
+            props[0]
+        )
     }
 }

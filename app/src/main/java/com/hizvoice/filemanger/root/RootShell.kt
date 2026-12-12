@@ -14,7 +14,7 @@ data class RootResult(val exitCode: Int, val output: String) {
 }
 
 /** Mode/owner facts for Properties on root paths. */
-data class RootStatInfo(val mode: String, val owner: String, val group: String)
+data class RootStatInfo(val mode: String, val owner: String, val group: String, val context: String = "")
 
 /** Outcome of the root grant check, with human-readable detail. */
 data class RootCheck(val granted: Boolean, val detail: String)
@@ -324,13 +324,63 @@ object RootShell {
         return if (isDirectory(path)) value * 1024L else value
     }
 
-    /** Mode/owner/group for Properties, or null when stat fails. */
+    /** Mode/owner/group/SELinux context for Properties (V1.0.8). */
     fun statInfo(path: String): RootStatInfo? {
-        val result = exec("stat -c '%a %U %G' -- ${quote(path)} 2>/dev/null")
-        val tokens = result.output.trim().lines().lastOrNull()?.trim()?.split(Regex("\\s+"))
-            ?: return null
+        val result = exec(
+            "stat -c '%a %U %G' -- ${quote(path)} 2>/dev/null; " +
+                "ls -Zd -- ${quote(path)} 2>/dev/null | cut -d' ' -f1"
+        )
+        val lines = result.output.trim().lines().map { it.trim() }
+            .filter { it.isNotEmpty() }
+        val tokens = lines.firstOrNull()?.split(Regex("\\s+")) ?: return null
         if (tokens.size < 3) return null
-        return RootStatInfo(tokens[0], tokens[1], tokens[2])
+        return RootStatInfo(
+            tokens[0], tokens[1], tokens[2],
+            context = lines.getOrNull(1) ?: ""
+        )
+    }
+
+    /** V1.0.8 permission editor: chmod/chown/chcon with result text. */
+    fun applyPermissions(
+        path: String,
+        mode: String?,
+        ownerGroup: String?,
+        context: String?
+    ): RootResult {
+        val commands = mutableListOf<String>()
+        if (!mode.isNullOrBlank()) {
+            require(mode.matches(Regex("[0-7]{3,4}"))) { "Bad mode" }
+            commands.add("chmod $mode -- ${quote(path)}")
+        }
+        if (!ownerGroup.isNullOrBlank()) {
+            require(ownerGroup.matches(Regex("[A-Za-z0-9_.-]+(:[A-Za-z0-9_.-]+)?"))) {
+                "Bad owner"
+            }
+            commands.add("chown $ownerGroup -- ${quote(path)}")
+        }
+        if (!context.isNullOrBlank()) {
+            require(context.matches(Regex("[A-Za-z0-9_:.,-]+"))) { "Bad context" }
+            commands.add("chcon ${quote(context)} -- ${quote(path)}")
+        }
+        if (commands.isEmpty()) return RootResult(0, "Nothing to change")
+        return exec(commands.joinToString(" && ") + " 2>&1", timeoutMs = 30_000)
+    }
+
+    /** Raw /proc/mounts via root (V1.0.8 remount RW). */
+    fun mountsContent(): String =
+        exec("cat /proc/mounts 2>/dev/null").output
+
+    /**
+     * Remount [mountPoint] rw/ro. Returns the shell result; EROFS
+     * and shared-block failures surface in the output text so the
+     * UI can report them honestly.
+     */
+    fun remount(mountPoint: String, readWrite: Boolean): RootResult {
+        val mode = if (readWrite) "rw" else "ro"
+        return exec(
+            "mount -o remount,$mode ${quote(mountPoint)} 2>&1",
+            timeoutMs = 30_000
+        )
     }
 
     fun mkdirs(path: String): Boolean = exec("mkdir -p -- ${quote(path)}").ok

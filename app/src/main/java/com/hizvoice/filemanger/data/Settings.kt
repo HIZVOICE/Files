@@ -25,6 +25,7 @@ object Settings {
     private const val KEY_ROOT_ENABLED = "root_enabled"
     private const val KEY_BACKGROUND_VIDEO = "background_video"
     private const val KEY_VIEW_MODE = "view_mode"
+    private const val KEY_BOOKMARKS = "bookmarks"
 
     fun themeMode(context: Context): ThemeMode {
         val name = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -148,6 +149,19 @@ object Settings {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_CATEGORY_COUNTS, raw)
+            .apply()
+    }
+
+    /** V1.0.8 bookmarks: pinned folder paths, newline-joined. */
+    fun bookmarks(context: Context): List<String> =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_BOOKMARKS, "")
+            ?.lines()?.filter { it.isNotBlank() } ?: emptyList()
+
+    fun setBookmarks(context: Context, paths: List<String>) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_BOOKMARKS, paths.distinct().joinToString("\n"))
             .apply()
     }
 }

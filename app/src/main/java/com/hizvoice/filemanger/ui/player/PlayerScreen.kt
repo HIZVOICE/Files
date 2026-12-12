@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -225,7 +226,7 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
     var repeatMode by remember { mutableIntStateOf(Player.REPEAT_MODE_OFF) }
     var fullscreen by rememberSaveable { mutableStateOf(false) }
     // V1.0.5: background video playback (Settings, default off).
-    val backgroundVideo = remember { Settings.backgroundVideo(context) }
+    var backgroundVideo by remember { mutableStateOf(Settings.backgroundVideo(context)) }
     var durations by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var timelineVersion by remember { mutableIntStateOf(0) }
     // V1.0.6: honest playback errors. Before this, a decoder or
@@ -495,13 +496,6 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
                         Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
-                actions = {
-                    if (isVideo) {
-                        IconButton(onClick = { fullscreen = true }) {
-                            Icon(Icons.Filled.Fullscreen, contentDescription = "Fullscreen")
-                        }
-                    }
-                }
             )
         }
     ) { padding ->
@@ -677,6 +671,35 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         }
                     )
+                }
+                // V1.0.8 (Hizvoice): background-play toggle and
+                // fullscreen live in the player controls row, not
+                // the top bar.
+                if (isVideo) {
+                    IconButton(onClick = {
+                        backgroundVideo = !backgroundVideo
+                        Settings.setBackgroundVideo(context, backgroundVideo)
+                    }) {
+                        Icon(
+                            Icons.Filled.PictureInPictureAlt,
+                            contentDescription = if (backgroundVideo) {
+                                "Background play on"
+                            } else {
+                                "Background play off"
+                            },
+                            tint = if (backgroundVideo) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                    IconButton(onClick = { fullscreen = true }) {
+                        Icon(
+                            Icons.Filled.Fullscreen,
+                            contentDescription = "Fullscreen"
+                        )
+                    }
                 }
             }
 

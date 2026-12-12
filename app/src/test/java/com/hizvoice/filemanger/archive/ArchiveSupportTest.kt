@@ -172,4 +172,59 @@ class ArchiveSupportTest {
         assertEquals("Cherish-OS-v5.3", ArchiveSupport.baseName(File("Cherish-OS-v5.3.zip")))
         assertEquals("backup", ArchiveSupport.baseName(File("backup.tar.gz")))
     }
+
+    /**
+     * V1.0.8: LSPosed-style zip with XZ-compressed entries
+     * (method 95) — commons-compress 1.21 getInputStream throws
+     * "Unsupported compression method 95 (XZ)"; ArchiveSupport
+     * wires the raw stream through tukaani XZ instead.
+     */
+    @Test
+    fun zipWithXzEntriesExtracts() {
+        val dir = tempDir()
+        val payload = "xz entry payload ".repeat(500).toByteArray()
+        val compressed = java.io.ByteArrayOutputStream().also { baos ->
+            org.tukaani.xz.XZOutputStream(
+                baos, org.tukaani.xz.LZMA2Options()
+            ).use { it.write(payload) }
+        }.toByteArray()
+        val name = "README.md".toByteArray(Charsets.UTF_8)
+        val crc = java.util.zip.CRC32().apply { update(payload) }.value
+        val zip = File(dir, "xz-entries.zip")
+        java.io.DataOutputStream(
+            java.io.BufferedOutputStream(FileOutputStream(zip))
+        ).use { out ->
+            fun le16(v: Int) { out.write(v and 0xFF); out.write(v shr 8 and 0xFF) }
+            fun le32(v: Long) {
+                out.write((v and 0xFF).toInt())
+                out.write((v shr 8 and 0xFF).toInt())
+                out.write((v shr 16 and 0xFF).toInt())
+                out.write((v shr 24 and 0xFF).toInt())
+            }
+            // Local header, method 95 (XZ)
+            le32(0x04034b50); le16(63); le16(0); le16(95)
+            le16(0); le16(0); le32(crc)
+            le32(compressed.size.toLong()); le32(payload.size.toLong())
+            le16(name.size); le16(0)
+            out.write(name); out.write(compressed)
+            val centralStart = 30 + name.size + compressed.size
+            // Central directory
+            le32(0x02014b50); le16(63); le16(63); le16(0); le16(95)
+            le16(0); le16(0); le32(crc)
+            le32(compressed.size.toLong()); le32(payload.size.toLong())
+            le16(name.size); le16(0); le16(0); le16(0); le16(0)
+            le32(0); le32(0)
+            out.write(name)
+            val centralSize = 46 + name.size
+            // End of central directory
+            le32(0x06054b50); le16(0); le16(0); le16(1); le16(1)
+            le32(centralSize.toLong()); le32(centralStart.toLong()); le16(0)
+        }
+        val entries = ArchiveSupport.listEntries(zip)
+        assertEquals(1, entries.size)
+        val outDir = File(dir, "out").apply { mkdirs() }
+        val result = ArchiveSupport.extract(zip, outDir)
+        assertEquals(1, result.extractedFiles)
+        assertArrayEquals(payload, File(outDir, "README.md").readBytes())
+    }
 }

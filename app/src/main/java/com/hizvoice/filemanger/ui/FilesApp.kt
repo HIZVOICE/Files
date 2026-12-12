@@ -113,6 +113,7 @@ fun FilesApp(
     var openPayloadFile by remember { mutableStateOf<File?>(null) }
     var installSplitFile by remember { mutableStateOf<File?>(null) }
     var openArchiveFile by remember { mutableStateOf<File?>(null) }
+    var browseJumpDir by remember { mutableStateOf<File?>(null) }
 
     val handlers = OpenHandlers(
         onText = { openTextFile = it },
@@ -164,7 +165,15 @@ fun FilesApp(
     val archiveFile = openArchiveFile
     if (archiveFile != null) {
         BackHandler { openArchiveFile = null }
-        ArchiveScreen(archiveFile = archiveFile, onBack = { openArchiveFile = null })
+        ArchiveScreen(
+            archiveFile = archiveFile,
+            onBack = { openArchiveFile = null },
+            onOpenFolder = { dir ->
+                openArchiveFile = null
+                tab = Tab.BROWSE
+                browseJumpDir = dir
+            }
+        )
         return
     }
 
@@ -208,7 +217,9 @@ fun FilesApp(
                     handlers = handlers,
                     onBarVisibilityChange = { barVisible = it },
                     onOpenSettings = { showSettings = true },
-                    onOpenFtp = { showFtp = true }
+                    onOpenFtp = { showFtp = true },
+                    jumpDir = browseJumpDir,
+                    onJumpConsumed = { browseJumpDir = null }
                 )
                 Tab.RECENT -> RecentScreen(
                     handlers = handlers,
