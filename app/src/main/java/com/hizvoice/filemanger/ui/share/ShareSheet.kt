@@ -63,7 +63,7 @@ fun shareFilesDirect(context: Context, files: List<File>, onInfo: (String) -> Un
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val action = ChooserAction.Builder(
-            Icon.createWithResource(context, android.R.drawable.ic_menu_copy),
+            Icon.createWithResource(context, android.R.drawable.ic_menu_share),
             "Copy path",
             pending
         ).build()
