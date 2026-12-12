@@ -73,81 +73,207 @@ private fun ToolScaffold(title: String, onBack: () -> Unit, content: @Composable
     }
 }
 
-// ---- Recycle Bin ------------------------------------------------------
+// ---- Trash (V1.0.9 redesign, Google Files style) ----------------------
 
 @Composable
 fun TrashScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var refreshKey by remember { mutableIntStateOf(0) }
     var items by remember { mutableStateOf<List<TrashItem>>(emptyList()) }
     var message by remember { mutableStateOf<String?>(null) }
     var confirmEmpty by remember { mutableStateOf(false) }
-    var confirmForever by remember { mutableStateOf<TrashItem?>(null) }
+    var confirmDeleteSelected by remember { mutableStateOf(false) }
+    val selected = remember { mutableStateListOf<String>() }
+    var grid by remember {
+        mutableStateOf(
+            com.hizvoice.filemanger.data.Settings.viewMode(context) ==
+                com.hizvoice.filemanger.data.ViewMode.GRID
+        )
+    }
 
     LaunchedEffect(refreshKey) {
         items = withContext(Dispatchers.IO) { TrashRepository.list() }
+        selected.retainAll(items.map { it.id }.toSet())
     }
 
-    ToolScaffold("Recycle Bin", onBack) {
+    val selectedItems = items.filter { it.id in selected }
+    val allSelected = items.isNotEmpty() && selected.size == items.size
+
+    fun restoreSelected() {
+        scope.launch {
+            val done = withContext(Dispatchers.IO) {
+                selectedItems.count { TrashRepository.restore(it) }
+            }
+            message = "Restored $done item(s)"
+            selected.clear()
+            refreshKey++
+        }
+    }
+
+    fun deleteSelected() {
+        scope.launch {
+            val done = withContext(Dispatchers.IO) {
+                selectedItems.count { TrashRepository.deleteForever(it) }
+            }
+            message = "Deleted $done item(s) forever"
+            selected.clear()
+            refreshKey++
+        }
+    }
+
+    ToolScaffold("Trash", onBack) {
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
             Text(
                 "Deleted items stay here for 30 days, then are removed for good.",
                 style = MaterialTheme.typography.bodyMedium
             )
             Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                "${items.size} item(s) · ${FileEntry.formatSize(items.sumOf { it.sizeBytes })}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            message?.let {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "${items.size} item(s) · " +
+                        FileEntry.formatSize(items.sumOf { it.sizeBytes }),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = {
+                    grid = !grid
+                    com.hizvoice.filemanger.data.Settings.setViewMode(
+                        context,
+                        if (grid) com.hizvoice.filemanger.data.ViewMode.GRID
+                        else com.hizvoice.filemanger.data.ViewMode.LIST
+                    )
+                }) { Text(if (grid) "List" else "Grid") }
+                if (items.isNotEmpty()) {
+                    TextButton(onClick = { confirmEmpty = true }) {
+                        Text("Empty all", color = MaterialTheme.colorScheme.error)
+                    }
+                }
             }
-            Spacer(modifier = Modifier.height(12.dp))
+            message?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
             if (items.isEmpty()) {
-                Text("The Recycle Bin is empty.", style = MaterialTheme.typography.bodyMedium)
+                Text("Trash is empty.", style = MaterialTheme.typography.bodyMedium)
             } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                        .clickable {
+                            if (allSelected) selected.clear()
+                            else {
+                                selected.clear()
+                                selected.addAll(items.map { it.id })
+                            }
+                        }
+                        .padding(vertical = 6.dp)
+                ) {
+                    RoundCheckbox(checked = allSelected, onCheckedChange = {
+                        if (allSelected) selected.clear()
+                        else {
+                            selected.clear()
+                            selected.addAll(items.map { it.id })
+                        }
+                    })
+                    Text(
+                        "All items",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.padding(start = 8.dp)
+                    )
+                    if (selected.isNotEmpty()) {
+                        Text(
+                            "  ·  ${selected.size} selected",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                // Sections grouped by days left, soonest expiry last
+                // section order = most days left first (newest first).
+                val sections = items.groupBy { it.daysLeft }
+                    .toSortedMap(compareByDescending { it })
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(items) { item ->
-                        Card(modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text(item.name, style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    "${item.sizeText} · ${item.daysLeft} day(s) left",
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                                Text(
-                                    "From: ${item.originalPath}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    TextButton(onClick = {
-                                        scope.launch {
-                                            val ok = withContext(Dispatchers.IO) {
-                                                TrashRepository.restore(item)
-                                            }
-                                            message = if (ok) "Restored ${item.name}" else "Restore failed"
-                                            refreshKey++
-                                        }
-                                    }) { Text("Restore") }
-                                    TextButton(onClick = { confirmForever = item }) {
-                                        Text("Delete forever")
+                    sections.forEach { (daysLeft, sectionItems) ->
+                        item(key = "header-$daysLeft") {
+                            Text(
+                                when (daysLeft) {
+                                    0L -> "Deletes today"
+                                    1L -> "1 day left"
+                                    else -> "$daysLeft days left"
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 8.dp)
+                            )
+                        }
+                        if (grid) {
+                            items(
+                                count = (sectionItems.size + 2) / 3,
+                                key = { "grid-$daysLeft-$it" }
+                            ) { rowIndex ->
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    sectionItems.chunked(3)[rowIndex].forEach { item ->
+                                        TrashGridCell(
+                                            item = item,
+                                            checked = item.id in selected,
+                                            onToggle = {
+                                                if (item.id in selected) {
+                                                    selected.remove(item.id)
+                                                } else selected.add(item.id)
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    repeat(3 - sectionItems.chunked(3)[rowIndex].size) {
+                                        Spacer(modifier = Modifier.weight(1f))
                                     }
                                 }
+                            }
+                        } else {
+                            items(sectionItems, key = { it.id }) { item ->
+                                TrashRow(
+                                    item = item,
+                                    checked = item.id in selected,
+                                    onToggle = {
+                                        if (item.id in selected) {
+                                            selected.remove(item.id)
+                                        } else selected.add(item.id)
+                                    }
+                                )
                             }
                         }
                     }
                 }
                 Spacer(modifier = Modifier.height(12.dp))
-                OutlinedButton(
-                    onClick = { confirmEmpty = true },
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxWidth()
-                ) { Text("Empty Recycle Bin") }
+                ) {
+                    Button(
+                        onClick = { restoreSelected() },
+                        enabled = selected.isNotEmpty(),
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Restore") }
+                    OutlinedButton(
+                        onClick = { confirmDeleteSelected = true },
+                        enabled = selected.isNotEmpty(),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Delete", color = MaterialTheme.colorScheme.error)
+                    }
+                }
             }
         }
     }
@@ -155,17 +281,25 @@ fun TrashScreen(onBack: () -> Unit) {
     if (confirmEmpty) {
         AlertDialog(
             onDismissRequest = { confirmEmpty = false },
-            title = { Text("Empty Recycle Bin?") },
-            text = { Text("All ${items.size} item(s) will be deleted permanently. This cannot be undone.") },
+            title = { Text("Empty all trash?") },
+            text = {
+                Text(
+                    "All ${items.size} item(s) will be deleted permanently. " +
+                        "This cannot be undone."
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     confirmEmpty = false
                     scope.launch {
-                        val done = withContext(Dispatchers.IO) { TrashRepository.emptyBin() }
+                        val done = withContext(Dispatchers.IO) {
+                            TrashRepository.emptyBin()
+                        }
                         message = "Emptied — $done item(s) deleted"
+                        selected.clear()
                         refreshKey++
                     }
-                }) { Text("Empty") }
+                }) { Text("Empty all") }
             },
             dismissButton = {
                 TextButton(onClick = { confirmEmpty = false }) { Text("Cancel") }
@@ -173,25 +307,94 @@ fun TrashScreen(onBack: () -> Unit) {
         )
     }
 
-    confirmForever?.let { item ->
+    if (confirmDeleteSelected) {
         AlertDialog(
-            onDismissRequest = { confirmForever = null },
+            onDismissRequest = { confirmDeleteSelected = false },
             title = { Text("Delete forever?") },
-            text = { Text("\"${item.name}\" will be deleted permanently. This cannot be undone.") },
+            text = {
+                Text(
+                    "${selected.size} selected item(s) will be deleted " +
+                        "permanently. This cannot be undone."
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
-                    confirmForever = null
-                    scope.launch {
-                        withContext(Dispatchers.IO) { TrashRepository.deleteForever(item) }
-                        message = "Deleted ${item.name}"
-                        refreshKey++
-                    }
+                    confirmDeleteSelected = false
+                    deleteSelected()
                 }) { Text("Delete") }
             },
             dismissButton = {
-                TextButton(onClick = { confirmForever = null }) { Text("Cancel") }
+                TextButton(onClick = { confirmDeleteSelected = false }) {
+                    Text("Cancel")
+                }
             }
         )
+    }
+}
+
+@Composable
+private fun TrashRow(item: TrashItem, checked: Boolean, onToggle: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth().clickable { onToggle() }
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            RoundCheckbox(checked = checked, onCheckedChange = { onToggle() })
+            Spacer(modifier = Modifier.padding(horizontal = 4.dp))
+            com.hizvoice.filemanger.ui.components.FileLeadingVisual(
+                FileEntry(
+                    file = item.trashedFile,
+                    name = item.name,
+                    isDirectory = item.isDirectory,
+                    sizeBytes = item.sizeBytes,
+                    extension = File(item.name).extension.lowercase()
+                )
+            )
+            Column(modifier = Modifier.weight(1f).padding(start = 12.dp)) {
+                Text(item.name, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                Text(
+                    "${item.sizeText} · From: ${item.originalPath}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrashGridCell(
+    item: TrashItem,
+    checked: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(modifier = modifier.clickable { onToggle() }) {
+        Column(modifier = Modifier.padding(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RoundCheckbox(checked = checked, onCheckedChange = { onToggle() })
+                Spacer(modifier = Modifier.weight(1f))
+                com.hizvoice.filemanger.ui.components.FileLeadingVisual(
+                    FileEntry(
+                        file = item.trashedFile,
+                        name = item.name,
+                        isDirectory = item.isDirectory,
+                        sizeBytes = item.sizeBytes,
+                        extension = File(item.name).extension.lowercase()
+                    )
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(item.name, style = MaterialTheme.typography.bodySmall, maxLines = 2)
+            Text(
+                item.sizeText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 

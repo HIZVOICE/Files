@@ -65,7 +65,7 @@ private data class CleanTool(
 private val cleanTools = listOf(
     CleanTool(CleanToolKind.JUNK, "Junk files", "Cache & temporary files", Icons.Filled.CleaningServices),
     CleanTool(CleanToolKind.DUPLICATES, "Duplicates", "Same file, many places", Icons.Filled.ContentCopy),
-    CleanTool(CleanToolKind.TRASH, "Recycle Bin", "Deleted files, 30 days", Icons.Filled.RestoreFromTrash),
+    CleanTool(CleanToolKind.TRASH, "Trash", "Deleted files, 30 days", Icons.Filled.RestoreFromTrash),
     CleanTool(CleanToolKind.GROUP, "Group files", "Tidy scattered files", Icons.Filled.Folder)
 )
 

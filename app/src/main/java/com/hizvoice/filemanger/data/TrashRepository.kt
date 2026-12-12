@@ -196,7 +196,17 @@ object TrashRepository {
     }
 
     fun list(): List<TrashItem> =
-        readMeta().sortedByDescending { it.deletedAtMillis }
+        readMeta()
+            .map { item ->
+                // V1.0.9: folder entries showed 0 B when the stored
+                // size was missing/zero (root-trashed folders, old
+                // metadata). Recompute recursively from the stored
+                // copy so the real size always shows.
+                if (item.isDirectory || item.sizeBytes == 0L) {
+                    item.copy(sizeBytes = totalSize(item.trashedFile))
+                } else item
+            }
+            .sortedByDescending { it.deletedAtMillis }
 
     fun totalSize(): Long = list().sumOf { it.sizeBytes }
 
