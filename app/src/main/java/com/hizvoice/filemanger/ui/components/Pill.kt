@@ -115,8 +115,14 @@ fun PillButton(
     enabled: Boolean = true,
     onClick: () -> Unit
 ) {
+    // modifier = Modifier disambiguates: without it this call
+    // matches BOTH overloads and Kotlin resolved it to THIS
+    // trailing-lambda overload -> infinite recursion ->
+    // StackOverflowError on any screen using subcategory pills
+    // (Audio/Videos/Images categories, logcat 2026-12-12).
+    // Only the primary overload has a modifier parameter.
     PillButton(
-        label = label, onClick = onClick, filled = filled,
-        destructive = destructive, enabled = enabled
+        label = label, onClick = onClick, modifier = Modifier,
+        filled = filled, destructive = destructive, enabled = enabled
     )
 }
