@@ -60,6 +60,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -906,6 +907,8 @@ fun BrowseScreen(
                             categoryFilter = if (categoryFilter == category) null else category
                         },
                         onFtp = onOpenFtp,
+                        bookmarkCount = Settings.bookmarks(context).size,
+                        onBookmarks = { showBookmarks = true },
                         rootEnabled = rootEnabled,
                         onRoot = {
                             currentDir = File("/")
@@ -1787,6 +1790,8 @@ private fun CategoryGrid(
     countsLoaded: Boolean,
     onCategory: (FileCategory) -> Unit,
     onFtp: () -> Unit,
+    bookmarkCount: Int = 0,
+    onBookmarks: () -> Unit = {},
     rootEnabled: Boolean = false,
     onRoot: () -> Unit = {}
 ) {
@@ -1833,7 +1838,8 @@ private fun CategoryGrid(
                 }
             }
         }
-        // FTP tile (own row since V1.0.9 removed Downloads).
+        // FTP + Bookmarks tiles: Bookmarks fills the space freed
+        // by removing Downloads (V1.1.0, Hizvoice).
         if (gridCategories.size % 2 == 0) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Card(
@@ -1850,7 +1856,20 @@ private fun CategoryGrid(
                         )
                     }
                 }
-                Spacer(modifier = Modifier.weight(1f))
+                Card(
+                    modifier = Modifier.weight(1f).clickable { onBookmarks() }
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Icon(Icons.Filled.Bookmark, contentDescription = null, modifier = Modifier.size(24.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text("Bookmarks", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            if (bookmarkCount == 1) "1 pinned folder"
+                            else "$bookmarkCount pinned folders",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
             }
         }
         // V1.0.3: Root chip (only while root mode is on) opens "/".
