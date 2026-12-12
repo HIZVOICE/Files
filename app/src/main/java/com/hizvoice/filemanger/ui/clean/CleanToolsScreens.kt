@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -71,6 +72,7 @@ import com.hizvoice.filemanger.data.TrashRepository
 import com.hizvoice.filemanger.ui.browse.OpenHandlers
 import com.hizvoice.filemanger.ui.browse.openFile
 import com.hizvoice.filemanger.ui.components.FileLeadingVisual
+import com.hizvoice.filemanger.ui.components.ViewModeToggle
 import com.hizvoice.filemanger.ui.components.RoundCheckbox
 import com.hizvoice.filemanger.ui.components.dragSelectGrid
 import com.hizvoice.filemanger.ui.components.dragSelectKey
@@ -82,7 +84,12 @@ import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ToolScaffold(title: String, onBack: () -> Unit, content: @Composable () -> Unit) {
+private fun ToolScaffold(
+    title: String,
+    onBack: () -> Unit,
+    actions: @Composable () -> Unit = {},
+    content: @Composable () -> Unit
+) {
     Scaffold(
         topBar = {
             TopAppBar(
@@ -91,7 +98,8 @@ private fun ToolScaffold(title: String, onBack: () -> Unit, content: @Composable
                     IconButton(onClick = onBack) {
                         Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
                     }
-                }
+                },
+                actions = { actions() }
             )
         }
     ) { padding ->
@@ -453,7 +461,14 @@ fun TrashScreen(
         }
     }
 
-    ToolScaffold("Trash", onBack) {
+    ToolScaffold(
+        "Trash", onBack,
+        actions = {
+            ViewModeToggle(
+                if (grid) ViewMode.GRID else ViewMode.LIST
+            ) { mode -> grid = mode == ViewMode.GRID }
+        }
+    ) {
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
             Text(
                 "Deleted items stay here for 30 days, then are removed for good.",
@@ -473,18 +488,6 @@ fun TrashScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                OutlinedButton(
-                    onClick = {
-                        grid = !grid
-                        com.hizvoice.filemanger.data.Settings.setViewMode(
-                            context,
-                            if (grid) com.hizvoice.filemanger.data.ViewMode.GRID
-                            else com.hizvoice.filemanger.data.ViewMode.LIST
-                        )
-                    },
-                    shape = PillShape,
-                    modifier = Modifier.weight(1f).height(PillHeight)
-                ) { Text(if (grid) "List" else "Grid") }
                 Button(
                     onClick = { confirmEmpty = true },
                     enabled = items.isNotEmpty(),
@@ -801,22 +804,14 @@ private fun TrashGridCell(
 }
 
 
-@Composable
-private fun ViewModePills(viewMode: ViewMode, onChange: (ViewMode) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        PillButton("List", onClick = { onChange(ViewMode.LIST) },
-            filled = viewMode == ViewMode.LIST)
-        PillButton("Grid", onClick = { onChange(ViewMode.GRID) },
-            filled = viewMode == ViewMode.GRID)
-    }
-}
 
 // ---- Junk scan --------------------------------------------------------
 
 @Composable
 fun JunkScreen(
     onBack: () -> Unit,
-    onBarVisibilityChange: (Boolean) -> Unit = {}
+    onBarVisibilityChange: (Boolean) -> Unit = {},
+    onOpenLocation: (File) -> Unit = {}
 ) {
     val preview = rememberCleanPreview(onBarVisibilityChange)
     val context = LocalContext.current
@@ -831,6 +826,7 @@ fun JunkScreen(
     var dragSnapshot by remember { mutableStateOf<List<File>>(emptyList()) }
     var message by remember { mutableStateOf<String?>(null) }
     var viewMode by remember { mutableStateOf(Settings.viewMode(context)) }
+    var menuJunk by remember { mutableStateOf<JunkItem?>(null) }
 
     LaunchedEffect(Unit) {
         val roots = FileRepository.storageVolumes(context).map { it.root }
@@ -846,7 +842,36 @@ fun JunkScreen(
 
     if (CleanPreviewHost(preview)) return
 
-    ToolScaffold("Junk files", onBack) {
+    menuJunk?.let { junk ->
+        AlertDialog(
+            onDismissRequest = { menuJunk = null },
+            title = { Text(junk.file.name, maxLines = 2) },
+            text = {
+                Column {
+                    Text(junk.file.absolutePath, style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = {
+                        menuJunk = null
+                        onOpenLocation(junk.file)
+                    }) { Text("Open location") }
+                    TextButton(onClick = {
+                        menuJunk = null
+                        preview.open(
+                            context, candidateEntry(junk.file),
+                            items.map { candidateEntry(it.file) }
+                        ) { message = it }
+                    }) { Text("Preview") }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { menuJunk = null }) { Text("Close") }
+            }
+        )
+    }
+
+    ToolScaffold(
+        "Junk files", onBack,
+        actions = { ViewModeToggle(viewMode) { viewMode = it } }
+    ) {
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
             if (scanning) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -864,9 +889,6 @@ fun JunkScreen(
                     Text(it, color = MaterialTheme.colorScheme.primary)
                 }
                 Spacer(modifier = Modifier.height(12.dp))
-                ViewModePills(viewMode) { mode ->
-                    viewMode = mode; Settings.setViewMode(context, mode)
-                }
                 Spacer(modifier = Modifier.height(12.dp))
                 // Drag-select index space = groups flattened in
                 // display order; group headers carry no
@@ -955,9 +977,15 @@ fun JunkScreen(
                                         Spacer(modifier = Modifier.height(6.dp))
                                         Text(junk.file.name, maxLines = 2,
                                             style = MaterialTheme.typography.bodyMedium)
-                                        Text(junk.sizeText,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(junk.sizeText,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.weight(1f))
+                                            IconButton(onClick = { menuJunk = junk }) {
+                                                Icon(Icons.Filled.MoreVert, contentDescription = "More options for ${junk.file.name}")
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1047,6 +1075,9 @@ fun JunkScreen(
                                             )
                                         }
                                         Text(junk.sizeText, style = MaterialTheme.typography.bodyMedium)
+                                        IconButton(onClick = { menuJunk = junk }) {
+                                            Icon(Icons.Filled.MoreVert, contentDescription = "More options for ${junk.file.name}")
+                                        }
                                     }
                                 }
                             }
@@ -1106,7 +1137,10 @@ fun DuplicatesScreen(
 
     if (CleanPreviewHost(preview)) return
 
-    ToolScaffold("Duplicates", onBack) {
+    ToolScaffold(
+        "Duplicates", onBack,
+        actions = { ViewModeToggle(viewMode) { viewMode = it } }
+    ) {
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
             if (scanning) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1127,9 +1161,6 @@ fun DuplicatesScreen(
                     Text(it, color = MaterialTheme.colorScheme.primary)
                 }
                 Spacer(modifier = Modifier.height(12.dp))
-                ViewModePills(viewMode) { mode ->
-                    viewMode = mode; Settings.setViewMode(context, mode)
-                }
                 Spacer(modifier = Modifier.height(12.dp))
                 if (groups.isEmpty()) {
                     Text("No duplicates found.", style = MaterialTheme.typography.bodyMedium)
@@ -1339,7 +1370,10 @@ fun GroupFilesScreen(
 
     if (CleanPreviewHost(preview)) return
 
-    ToolScaffold(title = "Group files", onBack = onBack) {
+    ToolScaffold(
+        title = "Group files", onBack = onBack,
+        actions = { ViewModeToggle(viewMode) { viewMode = it } }
+    ) {
         val current = candidates
         Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
             Text(
@@ -1353,9 +1387,6 @@ fun GroupFilesScreen(
                 Text(it, color = MaterialTheme.colorScheme.primary)
             }
             Spacer(modifier = Modifier.height(12.dp))
-            ViewModePills(viewMode) { mode ->
-                viewMode = mode; Settings.setViewMode(context, mode)
-            }
             Spacer(modifier = Modifier.height(12.dp))
             when {
                 current == null -> CircularProgressIndicator()

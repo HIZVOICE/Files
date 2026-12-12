@@ -63,6 +63,7 @@ import com.hizvoice.filemanger.tasks.TaskStatus
 import com.hizvoice.filemanger.tasks.rememberNotificationGate
 import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.data.ViewMode
+import com.hizvoice.filemanger.ui.components.ViewModeToggle
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material3.FilterChip
 import com.hizvoice.filemanger.ui.components.RoundCheckbox
@@ -323,6 +324,9 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit, onOpenFolder: (File) ->
                     }) {
                         Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
                     }
+                },
+                actions = {
+                    ViewModeToggle(viewMode) { viewMode = it }
                 }
             )
         }
@@ -390,19 +394,6 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit, onOpenFolder: (File) ->
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
             )
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-            ) {
-                PillButton(label = "List", onClick = {
-                        viewMode = ViewMode.LIST
-                        Settings.setViewMode(context, ViewMode.LIST)
-                    }, filled = viewMode == ViewMode.LIST)
-                PillButton(label = "Grid", onClick = {
-                        viewMode = ViewMode.GRID
-                        Settings.setViewMode(context, ViewMode.GRID)
-                    }, filled = viewMode == ViewMode.GRID)
-            }
 
             when {
                 loadError != null -> Box(

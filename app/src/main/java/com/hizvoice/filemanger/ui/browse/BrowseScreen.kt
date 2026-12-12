@@ -66,6 +66,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -129,11 +130,10 @@ import com.hizvoice.filemanger.root.RootShell
 import com.hizvoice.filemanger.ui.components.FileLeadingVisual
 import com.hizvoice.filemanger.ui.components.RoundCheckbox
 import com.hizvoice.filemanger.ui.player.isMediaFile
-import com.hizvoice.filemanger.share.FtpServer
 import com.hizvoice.filemanger.ui.share.copyPathToClipboard
 import com.hizvoice.filemanger.ui.share.shareFilesDirect
 import com.hizvoice.filemanger.ui.tools.BatchRenameDialog
-import com.hizvoice.filemanger.ui.tools.BookmarksDialog
+import com.hizvoice.filemanger.ui.components.ViewModeToggle
 import com.hizvoice.filemanger.ui.tools.ChecksumDialog
 import com.hizvoice.filemanger.ui.tools.CreateArchiveDialog
 import com.hizvoice.filemanger.tasks.BackgroundTasks
@@ -174,10 +174,12 @@ fun BrowseScreen(
     handlers: OpenHandlers,
     onBarVisibilityChange: (Boolean) -> Unit = {},
     onOpenSettings: () -> Unit = {},
-    onOpenFtp: () -> Unit = {},
     onOpenSystem: (String) -> Unit = {},
     jumpDir: File? = null,
     onJumpConsumed: () -> Unit = {},
+    // V1.4.2 Open file location: jump to parent + highlight file.
+    jumpFile: File? = null,
+    onJumpFileConsumed: () -> Unit = {},
     // V1.4.1 Tools tab requests: "bookmarks" / "remount" / "root".
     openRequest: String? = null,
     onOpenRequestConsumed: () -> Unit = {}
@@ -192,6 +194,9 @@ fun BrowseScreen(
     val roots = remember(volumes) { volumes.map { it.root } }
 
     var currentDir by remember { mutableStateOf(internalRoot) }
+    var query by remember { mutableStateOf("") }
+    var searchExpanded by remember { mutableStateOf(false) }
+    var categoryFilter by remember { mutableStateOf<FileCategory?>(null) }
     // V1.0.8: extract "Open" jumps Browse to the extracted folder.
     LaunchedEffect(jumpDir?.absolutePath) {
         if (jumpDir != null) {
@@ -199,8 +204,17 @@ fun BrowseScreen(
             onJumpConsumed()
         }
     }
-    var query by remember { mutableStateOf("") }
-    var searchExpanded by remember { mutableStateOf(false) }
+    var highlightPath by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(jumpFile?.absolutePath) {
+        if (jumpFile != null) {
+            categoryFilter = null
+            query = ""
+            searchExpanded = false
+            currentDir = jumpFile.parentFile ?: internalRoot
+            highlightPath = jumpFile.absolutePath
+            onJumpFileConsumed()
+        }
+    }
     var sort by remember { mutableStateOf(Settings.sortOrder(context)) }
     var viewMode by remember { mutableStateOf(Settings.viewMode(context)) }
     // V1.0: hidden files off by default; Settings toggle reveals them.
@@ -216,7 +230,6 @@ fun BrowseScreen(
         sort = order
         Settings.setSortOrder(context, order)
     }
-    var categoryFilter by remember { mutableStateOf<FileCategory?>(null) }
     var subcategory by remember { mutableStateOf<String?>(null) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
     var shareFiles by remember { mutableStateOf<List<File>?>(null) }
@@ -540,6 +553,17 @@ fun BrowseScreen(
     // ---- Auto-hide bottom bar on scroll --------------------------------
     val listState = rememberLazyListState()
     val searchListState = rememberLazyListState()
+    // V1.4.2 Open location: scroll the highlighted file into
+    // view once its folder list has loaded (header items shift
+    // the index a little; the highlight makes it findable).
+    LaunchedEffect(highlightPath, shownEntries, viewMode) {
+        val path = highlightPath ?: return@LaunchedEffect
+        val index = shownEntries.indexOfFirst { it.file.absolutePath == path }
+        if (index >= 0) {
+            val item = if (viewMode == ViewMode.GRID) index / 3 else index
+            runCatching { listState.animateScrollToItem(item) }
+        }
+    }
     LaunchedEffect(listState) {
         var lastIndex = 0
         var lastOffset = 0
@@ -735,7 +759,14 @@ fun BrowseScreen(
                 showMessage("Bookmark removed")
             }
         },
-        onCopyPath = { copyPathToClipboard(context, entry.file.absolutePath) }
+        onCopyPath = { copyPathToClipboard(context, entry.file.absolutePath) },
+        onOpenLocation = {
+            categoryFilter = null
+            query = ""
+            searchExpanded = false
+            currentDir = entry.file.parentFile ?: internalRoot
+            highlightPath = entry.file.absolutePath
+        }
     )
 
     // Selection-bar Bookmark (V1.2.0): pins every selected file /
@@ -798,6 +829,7 @@ fun BrowseScreen(
                     )
                 }
             }
+            ViewModeToggle(viewMode) { viewMode = it }
             IconButton(onClick = { showTopSheet = true }) {
                 Icon(Icons.Filled.MoreVert, contentDescription = "More options")
             }
@@ -816,6 +848,10 @@ fun BrowseScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 24.dp, vertical = 8.dp)
                 ) {
+                    // V1.4.2: clean grid menu — Sort / View /
+                    // Settings only (New folder + Bookmarks
+                    // duplicates removed; floating button and
+                    // category/Tools tiles cover them).
                     Text("Sort by", style = MaterialTheme.typography.titleMedium)
                     Spacer(modifier = Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -843,40 +879,11 @@ fun BrowseScreen(
                             Settings.setViewMode(context, ViewMode.GRID)
                             showTopSheet = false
                         }
+                        SortChip("Settings", false) {
+                            showTopSheet = false; onOpenSettings()
+                        }
                     }
                     Spacer(modifier = Modifier.height(16.dp))
-                    HorizontalDivider()
-                    if (categoryFilter == null && query.isBlank()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showTopSheet = false; showNewFolder = true }
-                                .padding(vertical = 16.dp)
-                        ) {
-                            Icon(Icons.Filled.Folder, contentDescription = null)
-                            Text(
-                                "New folder",
-                                style = MaterialTheme.typography.bodyLarge,
-                                modifier = Modifier.padding(start = 16.dp)
-                            )
-                        }
-                        HorizontalDivider()
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { showTopSheet = false; onOpenSettings() }
-                            .padding(vertical = 16.dp)
-                    ) {
-                        Icon(Icons.Filled.Settings, contentDescription = null)
-                        Text(
-                            "Settings",
-                            style = MaterialTheme.typography.bodyLarge,
-                            modifier = Modifier.padding(start = 16.dp)
-                        )
-                    }
                     Spacer(modifier = Modifier.height(8.dp))
                 }
             }
@@ -1069,7 +1076,7 @@ fun BrowseScreen(
                         onCategory = { category ->
                             categoryFilter = if (categoryFilter == category) null else category
                         },
-                        onFtp = onOpenFtp,
+                        onVault = { onOpenSystem("vault") },
                         bookmarkCount = Settings.bookmarks(context).size,
                         onBookmarks = { showBookmarks = true },
                         rootEnabled = rootEnabled,
@@ -1194,11 +1201,6 @@ fun BrowseScreen(
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.weight(1f)
                     )
-                    if (categoryFilter == null && query.isBlank()) {
-                        TextButton(onClick = { showNewFolder = true }) {
-                            Text("New folder")
-                        }
-                    }
                 }
             }
 
@@ -1271,7 +1273,8 @@ fun BrowseScreen(
                                     rootEnabled = rootEnabled,
                                     roots = roots,
                                     actions = rowActions(entry),
-                                    onPill = { pillEntry = it }
+                                    onPill = { pillEntry = it },
+                                    highlighted = entry.file.absolutePath == highlightPath
                                 )
                             }
                         }
@@ -1295,7 +1298,8 @@ fun BrowseScreen(
                         },
                         showHidden = showHidden, rootEnabled = rootEnabled, roots = roots,
                         actions = rowActions(entry),
-                        onPill = { pillEntry = it }
+                        onPill = { pillEntry = it },
+                        highlighted = entry.file.absolutePath == highlightPath
                     )
                 }
             }
@@ -1727,35 +1731,30 @@ fun BrowseScreen(
         )
     }
     if (showBookmarks) {
-        BookmarksDialog(
+        // V1.4.2: Bookmarks is a folder-style full screen, not a
+        // dialog menu (Hizvoice).
+        BookmarksScreen(
             currentDir = currentDir,
-            onDismiss = { showBookmarks = false },
-            onOpen = { target ->
+            handlers = handlers,
+            onBack = { showBookmarks = false },
+            onOpenFolder = { target ->
                 showBookmarks = false
-                when {
-                    target.isDirectory -> {
-                        // Clear category/search too, or the folder
-                        // would open behind the filtered list.
-                        categoryFilter = null
-                        query = ""
-                        searchExpanded = false
-                        currentDir = target
-                    }
-                    target.isFile -> {
-                        // Same routing as tapping the file in
-                        // Browse (viewer / player / editor / APK /
-                        // archive, root copy when needed).
-                        searchExpanded = false
-                        openEntry(FileEntry(target))
-                    }
-                    else -> showMessage(
-                        "\"${target.name}\" no longer exists — " +
-                            "it was deleted or moved"
-                    )
-                }
+                categoryFilter = null
+                query = ""
+                searchExpanded = false
+                currentDir = target
+            },
+            onOpenLocation = { target ->
+                showBookmarks = false
+                categoryFilter = null
+                query = ""
+                searchExpanded = false
+                currentDir = target.parentFile ?: internalRoot
+                highlightPath = target.absolutePath
             },
             onMessage = { showMessage(it) }
         )
+        return
     }
     symlinkTarget?.let { entry ->
         com.hizvoice.filemanger.ui.system.SymlinkDialog(
@@ -1962,7 +1961,9 @@ internal data class RowActions(
     // V1.1.0 system stage.
     val onSymlink: () -> Unit = {},
     // V1.4.1: Copy path also in chip sheet (chooser action is 14+).
-    val onCopyPath: () -> Unit = {}
+    val onCopyPath: () -> Unit = {},
+    // V1.4.2: Open file location (parent folder + highlight).
+    val onOpenLocation: () -> Unit = {}
 )
 
 @Composable
@@ -1997,7 +1998,7 @@ private fun CategoryGrid(
     sizes: Map<FileCategory, Long> = emptyMap(),
     countsLoaded: Boolean,
     onCategory: (FileCategory) -> Unit,
-    onFtp: () -> Unit,
+    onVault: () -> Unit,
     bookmarkCount: Int = 0,
     onBookmarks: () -> Unit = {},
     rootEnabled: Boolean = false,
@@ -2033,15 +2034,14 @@ private fun CategoryGrid(
                 }
                 if (rowCategories.size == 1) {
                     Card(
-                        modifier = Modifier.weight(1f).clickable { onFtp() }
+                        modifier = Modifier.weight(1f).clickable { onVault() }
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
-                            Icon(Icons.Filled.Wifi, contentDescription = null, modifier = Modifier.size(24.dp))
+                            Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(24.dp))
                             Spacer(modifier = Modifier.height(6.dp))
-                            Text("Network", style = MaterialTheme.typography.titleSmall)
+                            Text("Vault", style = MaterialTheme.typography.titleSmall)
                             Text(
-                                if (FtpServer.isRunning) "FTP running — tap to manage"
-                                else "Servers, WiFi share, downloads",
+"Encrypted private folder",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
@@ -2049,20 +2049,20 @@ private fun CategoryGrid(
                 }
             }
         }
-        // FTP + Bookmarks tiles: Bookmarks fills the space freed
+        // Vault + Bookmarks tiles (V1.4.2: Vault in Categories,
+        // Network moved to Tools). Bookmarks fills the space freed
         // by removing Downloads (V1.1.0, Hizvoice).
         if (gridCategories.size % 2 == 0) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Card(
-                    modifier = Modifier.weight(1f).clickable { onFtp() }
+                    modifier = Modifier.weight(1f).clickable { onVault() }
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
-                        Icon(Icons.Filled.Wifi, contentDescription = null, modifier = Modifier.size(24.dp))
+                        Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(24.dp))
                         Spacer(modifier = Modifier.height(6.dp))
-                        Text("Network", style = MaterialTheme.typography.titleSmall)
+                        Text("Vault", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            if (FtpServer.isRunning) "FTP running — tap to manage"
-                            else "Servers, WiFi share, downloads",
+"Encrypted private folder",
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
@@ -2228,10 +2228,18 @@ internal fun FileRow(
     // V1.0.5: when set, ⋮ opens the parent's floating pill menu
     // instead of this row's own chip sheet (More reopens the sheet
     // via the parent).
-    onPill: ((FileEntry) -> Unit)? = null
+    onPill: ((FileEntry) -> Unit)? = null,
+    highlighted: Boolean = false
 ) {
     var showActions by remember { mutableStateOf(false) }
     Card(
+        colors = if (highlighted) {
+            androidx.compose.material3.CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.secondaryContainer
+            )
+        } else {
+            androidx.compose.material3.CardDefaults.cardColors()
+        },
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(
@@ -2365,6 +2373,9 @@ internal fun FileRow(
                     }
                     ActionChip("Bookmark") {
                         showActions = false; actions.onBookmark()
+                    }
+                    ActionChip("Open location") {
+                        showActions = false; actions.onOpenLocation()
                     }
                     ActionChip("Symlink") {
                         showActions = false; actions.onSymlink()
@@ -2522,6 +2533,7 @@ internal fun ActionChipSheet(
                 ActionChip("Compress") { onDismiss(); actions.onCompress() }
                 ActionChip("Bookmark") { onDismiss(); actions.onBookmark() }
                 ActionChip("Copy path") { onDismiss(); actions.onCopyPath() }
+                ActionChip("Open location") { onDismiss(); actions.onOpenLocation() }
                 ActionChip("Symlink") { onDismiss(); actions.onSymlink() }
             }
             Spacer(modifier = Modifier.height(24.dp))
@@ -3099,9 +3111,17 @@ internal fun FileGridCell(
     showHidden: Boolean = false,
     rootEnabled: Boolean = false,
     roots: List<File> = emptyList(),
-    onPill: ((FileEntry) -> Unit)? = null
+    onPill: ((FileEntry) -> Unit)? = null,
+    highlighted: Boolean = false
 ) {
     Card(
+        colors = if (highlighted) {
+            androidx.compose.material3.CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.secondaryContainer
+            )
+        } else {
+            androidx.compose.material3.CardDefaults.cardColors()
+        },
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(

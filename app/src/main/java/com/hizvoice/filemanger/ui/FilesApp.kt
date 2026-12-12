@@ -121,6 +121,7 @@ fun FilesApp(
     var installSplitFile by remember { mutableStateOf<File?>(null) }
     var openArchiveFile by remember { mutableStateOf<File?>(null) }
     var browseJumpDir by remember { mutableStateOf<File?>(null) }
+    var browseJumpFile by remember { mutableStateOf<File?>(null) }
     var openImage by remember { mutableStateOf<Pair<List<File>, File>?>(null) }
     var openStructuredFile by remember { mutableStateOf<File?>(null) }
     var openHexFile by remember { mutableStateOf<File?>(null) }
@@ -328,18 +329,6 @@ fun FilesApp(
             )
             return
         }
-        "storage" -> {
-            BackHandler { systemPage = null }
-            com.hizvoice.filemanger.ui.system.StorageAnalyzerScreen(
-                onBack = { systemPage = null },
-                onOpenFolder = { dir ->
-                    systemPage = null
-                    tab = Tab.BROWSE
-                    browseJumpDir = dir
-                }
-            )
-            return
-        }
         "dual" -> {
             BackHandler { systemPage = null }
             com.hizvoice.filemanger.ui.system.DualPaneScreen(
@@ -437,19 +426,28 @@ fun FilesApp(
                     handlers = handlers,
                     onBarVisibilityChange = { barVisible = it },
                     onOpenSettings = { showSettings = true },
-                    onOpenFtp = { showNetwork = true },
                     onOpenSystem = { systemPage = it },
                     jumpDir = browseJumpDir,
                     onJumpConsumed = { browseJumpDir = null },
+                    jumpFile = browseJumpFile,
+                    onJumpFileConsumed = { browseJumpFile = null },
                     openRequest = browseRequest,
                     onOpenRequestConsumed = { browseRequest = null }
                 )
                 Tab.RECENT -> RecentScreen(
                     handlers = handlers,
-                    onBarVisibilityChange = { barVisible = it }
+                    onBarVisibilityChange = { barVisible = it },
+                    onOpenLocation = { file ->
+                        tab = Tab.BROWSE
+                        browseJumpFile = file
+                    }
                 )
                 Tab.CLEAN -> CleanScreen(
-                    onBarVisibilityChange = { barVisible = it }
+                    onBarVisibilityChange = { barVisible = it },
+                    onOpenLocation = { file ->
+                        tab = Tab.BROWSE
+                        browseJumpFile = file
+                    }
                 )
                 Tab.TOOLS -> com.hizvoice.filemanger.ui.tools.ToolsScreen(
                     onOpenSystem = { systemPage = it },

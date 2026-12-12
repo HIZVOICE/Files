@@ -45,7 +45,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.hizvoice.filemanger.data.FileEntry
 import com.hizvoice.filemanger.data.FileRepository
+import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.data.TrashRepository
+import com.hizvoice.filemanger.data.ViewMode
+import com.hizvoice.filemanger.ui.components.ViewModeToggle
+import java.io.File
 
 /**
  * Clean tab (V1.0): storage summary + four tools.
@@ -73,9 +77,13 @@ private val cleanTools = listOf(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CleanScreen(onBarVisibilityChange: (Boolean) -> Unit = {}) {
+fun CleanScreen(
+    onBarVisibilityChange: (Boolean) -> Unit = {},
+    onOpenLocation: (File) -> Unit = {}
+) {
     val context = LocalContext.current
     var openTool by remember { mutableStateOf<CleanToolKind?>(null) }
+    var viewMode by remember { mutableStateOf(Settings.viewMode(context)) }
     val storage = remember {
         FileRepository.storageVolumes(context).firstOrNull()
     }
@@ -106,7 +114,8 @@ fun CleanScreen(onBarVisibilityChange: (Boolean) -> Unit = {}) {
             BackHandler { openTool = null }
             JunkScreen(
                 onBack = { openTool = null },
-                onBarVisibilityChange = onBarVisibilityChange
+                onBarVisibilityChange = onBarVisibilityChange,
+                onOpenLocation = onOpenLocation
             )
             return
         }
@@ -143,7 +152,17 @@ fun CleanScreen(onBarVisibilityChange: (Boolean) -> Unit = {}) {
             .verticalScroll(scrollState)
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
-        Text("Clean", style = MaterialTheme.typography.headlineMedium)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                "Clean",
+                style = MaterialTheme.typography.headlineMedium,
+                modifier = Modifier.weight(1f)
+            )
+            ViewModeToggle(viewMode) { viewMode = it }
+        }
 
         Spacer(Modifier.height(12.dp))
 
@@ -190,7 +209,7 @@ fun CleanScreen(onBarVisibilityChange: (Boolean) -> Unit = {}) {
         Spacer(Modifier.height(16.dp))
 
         // Compact 2-column tile grid — all four tools in about half the screen.
-        cleanTools.chunked(2).forEach { rowTools ->
+        cleanTools.chunked(if (viewMode == ViewMode.GRID) 2 else 1).forEach { rowTools ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)

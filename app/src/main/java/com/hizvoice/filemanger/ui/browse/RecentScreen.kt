@@ -3,6 +3,7 @@ package com.hizvoice.filemanger.ui.browse
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import com.hizvoice.filemanger.ui.components.PillButton
+import com.hizvoice.filemanger.ui.components.ViewModeToggle
 import com.hizvoice.filemanger.ui.components.dragSelectKey
 import com.hizvoice.filemanger.ui.components.dragSelectList
 import android.content.ActivityNotFoundException
@@ -94,7 +95,8 @@ import kotlinx.coroutines.withContext
 @Composable
 fun RecentScreen(
     handlers: OpenHandlers,
-    onBarVisibilityChange: (Boolean) -> Unit = {}
+    onBarVisibilityChange: (Boolean) -> Unit = {},
+    onOpenLocation: (File) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -346,7 +348,8 @@ fun RecentScreen(
                 showMessage("Bookmark removed")
             }
         },
-        onCopyPath = { copyPathToClipboard(context, entry.file.absolutePath) }
+        onCopyPath = { copyPathToClipboard(context, entry.file.absolutePath) },
+        onOpenLocation = { onOpenLocation(entry.file) }
     )
 
     // Selection-bar Bookmark (see BrowseScreen.bookmarkSelected).
@@ -380,11 +383,17 @@ fun RecentScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Text(
-            "Recent",
-            style = MaterialTheme.typography.headlineSmall,
-            modifier = Modifier.padding(start = 16.dp, top = 8.dp)
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp)
+        ) {
+            Text(
+                "Recent",
+                style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.weight(1f)
+            )
+            ViewModeToggle(viewMode) { viewMode = it }
+        }
 
         // Scrollable: sort + New folder + List/Grid pills overflow
         // phone width; without scroll List/Grid sat off-screen
@@ -405,12 +414,6 @@ fun RecentScreen(
                 sort = SortOrder.SIZE; Settings.setSortOrder(context, SortOrder.SIZE)
             }
             PillButton(label = "New folder", onClick = { showNewFolder = true })
-            SortChip("List", viewMode == ViewMode.LIST) {
-                viewMode = ViewMode.LIST; Settings.setViewMode(context, ViewMode.LIST)
-            }
-            SortChip("Grid", viewMode == ViewMode.GRID) {
-                viewMode = ViewMode.GRID; Settings.setViewMode(context, ViewMode.GRID)
-            }
         }
 
         Box(modifier = Modifier.weight(1f)) {

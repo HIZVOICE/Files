@@ -3,6 +3,7 @@ package com.hizvoice.filemanger.ui.tools
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,8 +20,6 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FolderShared
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.PieChart
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Wifi
@@ -29,11 +28,18 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.hizvoice.filemanger.data.Settings
+import com.hizvoice.filemanger.data.ViewMode
+import com.hizvoice.filemanger.ui.components.ViewModeToggle
 
 private data class ToolTile(
     val label: String,
@@ -45,7 +51,7 @@ private data class ToolTile(
 /**
  * Tools tab (V1.4.1): every power tool as a grid tile with icon —
  * previously buried in the Browse ⋮ menu list. ⋮ now keeps only
- * Sort / View / New folder / Settings.
+ * Sort / View / Settings.
  */
 @Composable
 fun ToolsScreen(
@@ -57,22 +63,17 @@ fun ToolsScreen(
     val context = LocalContext.current
     val rootEnabled = Settings.rootEnabled(context)
     val bookmarkCount = Settings.bookmarks(context).size
+    var viewMode by remember { mutableStateOf(Settings.viewMode(context)) }
 
     val tiles = listOf(
         ToolTile("App manager", "Backup, disable, clear", Icons.Filled.Apps) {
             onOpenSystem("apps")
-        },
-        ToolTile("Storage analyzer", "Largest folders & files", Icons.Filled.PieChart) {
-            onOpenSystem("storage")
         },
         ToolTile("Dual pane", "Two folders, copy between", Icons.Filled.Dashboard) {
             onOpenSystem("dual")
         },
         ToolTile("Terminal", "Shell + root shell", Icons.Filled.Terminal) {
             onOpenSystem("terminal")
-        },
-        ToolTile("Vault", "Encrypted private folder", Icons.Filled.Lock) {
-            onOpenSystem("vault")
         },
         ToolTile("Scripts", "Run your shell scripts", Icons.Filled.Code) {
             onOpenSystem("scripts")
@@ -108,13 +109,19 @@ fun ToolsScreen(
     )
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Text(
-            "Tools",
-            style = MaterialTheme.typography.headlineSmall,
-            modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp)
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
+        ) {
+            Text(
+                "Tools",
+                style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.weight(1f)
+            )
+            ViewModeToggle(viewMode) { viewMode = it }
+        }
         LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
+            columns = GridCells.Fixed(if (viewMode == ViewMode.GRID) 2 else 1),
             contentPadding = PaddingValues(16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),

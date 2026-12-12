@@ -15,7 +15,7 @@ import java.util.zip.ZipFile
 
 /**
  * V1.1.0 System stage backend: APK viewer data, app manager,
- * SQLite viewer, storage analyzer, symlink tools. Platform APIs
+ * SQLite viewer, symlink tools. Platform APIs
  * only (PackageManager / SQLiteDatabase / java.nio) — no new
  * dependency, no reflection, so R8 needs no extra keeps.
  */
@@ -300,82 +300,6 @@ fun runSelect(db: SQLiteDatabase, sql: String, limit: Int = 200, offset: Int = 0
         }
         return QueryResult(cols, rows)
     }
-}
-
-// ---- Storage analyzer -----------------------------------------------
-
-data class SizedItem(val file: File, val bytes: Long, val isDirectory: Boolean)
-
-data class StorageReport(
-    val totalBytes: Long,
-    val largestFolders: List<SizedItem>,
-    val largestFiles: List<SizedItem>,
-    val byCategory: List<Pair<String, Long>>
-)
-
-fun categoryOf(name: String): String =
-    when (name.substringAfterLast('.', "").lowercase(Locale.ROOT)) {
-        "jpg", "jpeg", "png", "gif", "webp", "heic", "bmp" -> "Images"
-        "mp4", "mkv", "avi", "mov", "webm" -> "Videos"
-        "mp3", "flac", "ogg", "wav", "m4a", "opus" -> "Audio"
-        "zip", "rar", "7z", "tar", "gz", "xz", "bz2", "xapk", "apks" -> "Archives"
-        "apk" -> "APKs"
-        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md" -> "Documents"
-        else -> "Other"
-    }
-
-/** Top-N by size, descending. Pure, tested. */
-fun topSized(items: List<SizedItem>, n: Int): List<SizedItem> =
-    items.sortedByDescending { it.bytes }.take(n)
-
-fun scanStorage(root: File, showHidden: Boolean = false): StorageReport {
-    val folderSizes = mutableMapOf<File, Long>()
-    val files = mutableListOf<SizedItem>()
-    val categories = mutableMapOf<String, Long>()
-    var total = 0L
-    var visited = 0
-    val cap = 120_000
-    fun walk(dir: File, depth: Int) {
-        if (visited > cap || depth > 8) return
-        val children = dir.listFiles() ?: return
-        for (child in children) {
-            if (visited++ > cap) return
-            if (!showHidden && child.name.startsWith(".")) continue
-            if (child.isDirectory) {
-                walk(child, depth + 1)
-            } else {
-                val len = child.length()
-                total += len
-                files.add(SizedItem(child, len, false))
-                val cat = categoryOf(child.name)
-                categories[cat] = (categories[cat] ?: 0L) + len
-                var parent = child.parentFile
-                var hops = 0
-                while (parent != null && hops < 3 &&
-                    parent.absolutePath.startsWith(root.absolutePath)
-                ) {
-                    folderSizes[parent] = (folderSizes[parent] ?: 0L) + len
-                    if (parent.absolutePath == root.absolutePath) break
-                    parent = parent.parentFile
-                    hops++
-                }
-            }
-        }
-    }
-    walk(root, 0)
-    return StorageReport(
-        totalBytes = total,
-        largestFolders = topSized(
-            folderSizes.entries
-                .filter { it.key.absolutePath != root.absolutePath }
-                .map { SizedItem(it.key, it.value, true) },
-            30
-        ),
-        largestFiles = topSized(files, 30),
-        byCategory = categories.entries
-            .map { it.key to it.value }
-            .sortedByDescending { it.second }
-    )
 }
 
 // ---- Symlinks --------------------------------------------------------

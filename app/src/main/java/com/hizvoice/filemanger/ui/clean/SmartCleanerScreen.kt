@@ -57,6 +57,7 @@ import com.hizvoice.filemanger.data.SmartCleaner
 import com.hizvoice.filemanger.data.SmartSuggestion
 import com.hizvoice.filemanger.data.TrashRepository
 import com.hizvoice.filemanger.data.ViewMode
+import com.hizvoice.filemanger.ui.components.ViewModeToggle
 import com.hizvoice.filemanger.ui.components.PillButton
 import com.hizvoice.filemanger.ui.components.RoundCheckbox
 import com.hizvoice.filemanger.ui.components.dragSelectGrid
@@ -133,6 +134,9 @@ fun SmartCleanerScreen(
                     IconButton(onClick = onBack) {
                         Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
                     }
+                },
+                actions = {
+                    ViewModeToggle(viewMode) { viewMode = it }
                 }
             )
         }
@@ -187,24 +191,6 @@ fun SmartCleanerScreen(
                     Text(it, color = MaterialTheme.colorScheme.primary)
                 }
                 Spacer(modifier = Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PillButton(
-                        "List",
-                        onClick = {
-                            viewMode = ViewMode.LIST
-                            Settings.setViewMode(context, ViewMode.LIST)
-                        },
-                        filled = viewMode == ViewMode.LIST
-                    )
-                    PillButton(
-                        "Grid",
-                        onClick = {
-                            viewMode = ViewMode.GRID
-                            Settings.setViewMode(context, ViewMode.GRID)
-                        },
-                        filled = viewMode == ViewMode.GRID
-                    )
-                }
                 Spacer(modifier = Modifier.height(12.dp))
 
                 if (suggestions.isEmpty()) {
