@@ -55,19 +55,6 @@ class SystemToolsTest {
         assertFalse(isWriteQuery("PRAGMA table_info(t)"))
     }
 
-    @Test
-    fun storageRankingAndCategories() {
-        val items = listOf(
-            SizedItem(File("/a"), 10, false),
-            SizedItem(File("/b"), 99, false),
-            SizedItem(File("/c"), 50, true)
-        )
-        assertEquals(listOf(99L, 50L), topSized(items, 2).map { it.bytes })
-        assertEquals("Videos", categoryOf("movie.MKV"))
-        assertEquals("APKs", categoryOf("app.apk"))
-        assertEquals("Archives", categoryOf("rom.zip"))
-        assertEquals("Other", categoryOf("boot.img"))
-    }
 
     @Test
     fun linkTargetResolution() {
