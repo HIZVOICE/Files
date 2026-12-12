@@ -492,7 +492,7 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(currentFile.name, maxLines = 1) },
+                title = { Column { Text(currentFile.name, maxLines = 1); Text("Track ${currentIndex + 1} of ${effectiveQueue.size}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
@@ -703,28 +703,6 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
                         )
                     }
                 }
-            }
-
-            Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                Text(currentFile.name, style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Track ${currentIndex + 1} of ${effectiveQueue.size}. " +
-                        "Audio keeps playing in the background — control it " +
-                        "from the notification. " +
-                        if (backgroundVideo) {
-                            "Video also keeps playing in the background " +
-                                "(background-play toggle in the controls " +
-                                "above). "
-                        } else {
-                            "Video pauses when you leave — tap the " +
-                                "background-play toggle in the controls " +
-                                "above to keep it playing. "
-                        } +
-                        "Position is saved per file. " +
-                        "Use ⋮ → Open with for another player.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
 
             Spacer(modifier = Modifier.height(12.dp))
