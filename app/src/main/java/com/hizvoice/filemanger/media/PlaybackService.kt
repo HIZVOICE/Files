@@ -14,6 +14,9 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.hizvoice.filemanger.MainActivity
 import java.io.File
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.security.MessageDigest
 
 /**
  * Per-file resume positions (SharedPreferences), keyed by path hash.
@@ -43,6 +46,102 @@ internal object PlaybackPositions {
     fun saveLive(context: Context, file: File, positionMs: Long, durationMs: Long) {
         val value = if (durationMs > 0 && positionMs > durationMs - 3000) 0L else positionMs
         put(context, file, value)
+        PlaybackHistory.record(context, file, positionMs, durationMs)
+    }
+}
+
+/**
+ * Playback history (V1.4.0) for the Smart Cleaner's "Watched
+ * movies": how far each file was ever played, when it was last
+ * played, and whether it reached the end. Unlike [PlaybackPositions]
+ * (resume point, reset to 0 when finished), the furthest position
+ * and the finished flag are sticky, so rewatching the start of a
+ * finished movie does not erase that it was watched.
+ *
+ * Stored in SharedPreferences "playback_history", keyed by the
+ * SHA-256 of the absolute path; the value is
+ * "urlEncodedPath|durationMs|maxPositionMs|lastPlayedMs|finished(0/1)"
+ * (URL-encoding keeps paths containing '|' or newlines parseable).
+ */
+internal object PlaybackHistory {
+    private const val PREFS = "playback_history"
+    private const val KEEP_ENTRIES = 500
+    private const val PRUNE_WHEN_OVER = 550
+
+    data class Entry(
+        val path: String,
+        val durationMs: Long,
+        val maxPositionMs: Long,
+        val lastPlayedMs: Long,
+        val finished: Boolean
+    )
+
+    fun record(context: Context, file: File, positionMs: Long, durationMs: Long) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val key = keyFor(file.absolutePath)
+        val previous = prefs.getString(key, null)
+            ?.let { parse(it) }
+            ?.takeIf { it.path == file.absolutePath }
+        val duration = if (durationMs > 0) durationMs else previous?.durationMs ?: 0L
+        val position = positionMs.coerceAtLeast(0L)
+        val finishedNow = duration > 0 &&
+            (position >= duration - 3000 || position * 100 >= duration * 95)
+        val entry = Entry(
+            path = file.absolutePath,
+            durationMs = duration,
+            maxPositionMs = maxOf(previous?.maxPositionMs ?: 0L, position),
+            lastPlayedMs = System.currentTimeMillis(),
+            finished = (previous?.finished ?: false) || finishedNow
+        )
+        prefs.edit().putString(key, encode(entry)).apply()
+
+        // Occasional prune: only once the store grows past the cap,
+        // drop everything except the newest KEEP_ENTRIES.
+        val all = prefs.all
+        if (all.size > PRUNE_WHEN_OVER) {
+            val byAge = all.entries
+                .map { (k, v) -> k to (v as? String)?.let { parse(it) } }
+                .sortedByDescending { it.second?.lastPlayedMs ?: Long.MIN_VALUE }
+            val editor = prefs.edit()
+            byAge.drop(KEEP_ENTRIES).forEach { (k, _) -> editor.remove(k) }
+            editor.apply()
+        }
+    }
+
+    /** All history entries, most recently played first. */
+    fun entries(context: Context): List<Entry> =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .all.values
+            .mapNotNull { (it as? String)?.let { value -> parse(value) } }
+            .sortedByDescending { it.lastPlayedMs }
+
+    private fun keyFor(path: String): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(path.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
+    private fun encode(entry: Entry): String = listOf(
+        URLEncoder.encode(entry.path, "UTF-8"),
+        entry.durationMs.toString(),
+        entry.maxPositionMs.toString(),
+        entry.lastPlayedMs.toString(),
+        if (entry.finished) "1" else "0"
+    ).joinToString("|")
+
+    private fun parse(value: String): Entry? {
+        val parts = value.split('|')
+        if (parts.size != 5) return null
+        return try {
+            Entry(
+                path = URLDecoder.decode(parts[0], "UTF-8"),
+                durationMs = parts[1].toLong(),
+                maxPositionMs = parts[2].toLong(),
+                lastPlayedMs = parts[3].toLong(),
+                finished = parts[4] == "1"
+            )
+        } catch (_: Exception) {
+            null
+        }
     }
 }
 

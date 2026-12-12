@@ -17,8 +17,7 @@ enum class JunkGroup(val label: String, val checkedByDefault: Boolean) {
     APP_CACHE("App caches", true),
     TEMP_FILES("Temporary files", true),
     THUMBNAILS("Thumbnail caches", true),
-    EMPTY_FOLDERS("Empty folders", true),
-    LARGE_OLD("Large old files (over 100 MB, untouched 90+ days)", false)
+    EMPTY_FOLDERS("Empty folders", true)
 }
 
 /** One set of identical files (same size + same SHA-256). */
@@ -41,8 +40,6 @@ data class DuplicateGroup(
 object CleanRepository {
 
     private const val SCAN_CAP = 40_000
-    private const val LARGE_OLD_BYTES = 100L * 1024 * 1024
-    private const val LARGE_OLD_AGE_MS = 90L * 86_400_000L
     private val TEMP_EXTENSIONS = setOf("tmp", "temp", "part", "crdownload", "download")
 
     private fun dirSize(dir: File): Long =
@@ -51,11 +48,12 @@ object CleanRepository {
     /**
      * Junk scan. [onProgress] receives a short status line per phase.
      * Groups: app caches (Android/data/<pkg>/cache), thumbnail caches,
-     * temporary files, empty folders, large old files.
+     * temporary files, empty folders. Junk is strictly junk: large
+     * old files are not junk and live in the Smart Cleaner instead
+     * (SmartCategory.BIG_FILES, V1.4.0).
      */
     fun scanJunk(roots: List<File>, onProgress: (String) -> Unit = {}): List<JunkItem> {
         val items = mutableListOf<JunkItem>()
-        val now = System.currentTimeMillis()
         var scanned = 0
 
         for (root in roots) {
@@ -99,12 +97,8 @@ object CleanRepository {
                         hasFiles = true
                         scanned++
                         val ext = child.extension.lowercase()
-                        when {
-                            ext in TEMP_EXTENSIONS ->
-                                items += JunkItem(child, child.length(), JunkGroup.TEMP_FILES)
-                            child.length() > LARGE_OLD_BYTES &&
-                                now - child.lastModified() > LARGE_OLD_AGE_MS ->
-                                items += JunkItem(child, child.length(), JunkGroup.LARGE_OLD)
+                        if (ext in TEMP_EXTENSIONS) {
+                            items += JunkItem(child, child.length(), JunkGroup.TEMP_FILES)
                         }
                     }
                 }

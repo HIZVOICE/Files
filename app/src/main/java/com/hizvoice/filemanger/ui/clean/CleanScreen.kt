@@ -16,6 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Folder
@@ -53,7 +54,7 @@ import com.hizvoice.filemanger.data.TrashRepository
  * delete. Group files remains an honest placeholder for a later
  * update — it will always preview before moving anything.
  */
-private enum class CleanToolKind { JUNK, DUPLICATES, TRASH, GROUP }
+private enum class CleanToolKind { SMART, JUNK, DUPLICATES, TRASH, GROUP }
 
 private data class CleanTool(
     val kind: CleanToolKind,
@@ -63,6 +64,7 @@ private data class CleanTool(
 )
 
 private val cleanTools = listOf(
+    CleanTool(CleanToolKind.SMART, "Smart Cleaner", "Duplicates, big & watched files", Icons.Filled.AutoAwesome),
     CleanTool(CleanToolKind.JUNK, "Junk files", "Cache & temporary files", Icons.Filled.CleaningServices),
     CleanTool(CleanToolKind.DUPLICATES, "Duplicates", "Same file, many places", Icons.Filled.ContentCopy),
     CleanTool(CleanToolKind.TRASH, "Trash", "Deleted files, 30 days", Icons.Filled.RestoreFromTrash),
@@ -92,6 +94,14 @@ fun CleanScreen(onBarVisibilityChange: (Boolean) -> Unit = {}) {
     }
 
     when (openTool) {
+        CleanToolKind.SMART -> {
+            BackHandler { openTool = null }
+            SmartCleanerScreen(
+                onBack = { openTool = null },
+                onBarVisibilityChange = onBarVisibilityChange
+            )
+            return
+        }
         CleanToolKind.JUNK -> {
             BackHandler { openTool = null }
             JunkScreen(
