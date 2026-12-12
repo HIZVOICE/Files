@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Sampled from the chosen icon artwork's edge (near-black). -->
+    <color name="ic_launcher_background">#0C0C0C</color>
+</resources>

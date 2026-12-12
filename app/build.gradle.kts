@@ -12,8 +12,8 @@ android {
         applicationId = "com.hizvoice.filemanger"
         minSdk = 30
         targetSdk = 35
-        versionCode = 11
-        versionName = "1.0.3"
+        versionCode = 12
+        versionName = "1.0.4"
     }
 
     buildTypes {
@@ -83,6 +83,16 @@ dependencies {
     implementation("androidx.media3:media3-ui:1.4.1")
     implementation("androidx.media3:media3-session:1.4.1")
 
+    // V1.0.4 payload.bin extraction: pure-Java XZ + bzip2 decoders
+    // (REPLACE_XZ / REPLACE_BZ operations). Both are plain Java with
+    // no reflection; R8 shrinks commons-compress to the bzip2 path.
+    implementation("org.tukaani:xz:1.10")
+    // 1.21 deliberately: 1.23+ drags commons-io/lang3/codec in as
+    // compile deps; the bzip2 decoder path is identical and the
+    // synthetic-payload unit tests pass against 1.21 standalone.
+    implementation("org.apache.commons:commons-compress:1.21")
+
+    testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
