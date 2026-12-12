@@ -35,7 +35,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -49,7 +48,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,6 +57,10 @@ import com.hizvoice.filemanger.archive.ArchiveEntryInfo
 import com.hizvoice.filemanger.archive.ArchiveSupport
 import com.hizvoice.filemanger.archive.ExtractResult
 import com.hizvoice.filemanger.data.FileEntry
+import com.hizvoice.filemanger.tasks.BackgroundTasks
+import com.hizvoice.filemanger.tasks.TaskProgressDialog
+import com.hizvoice.filemanger.tasks.TaskStatus
+import com.hizvoice.filemanger.tasks.rememberNotificationGate
 import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.data.ViewMode
 import androidx.compose.ui.platform.LocalContext
@@ -68,10 +70,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** One row in the archive browser: a folder or a file at this level. */
@@ -100,22 +99,48 @@ private data class ArchiveRow(
 fun ArchiveScreen(archiveFile: File, onBack: () -> Unit, onOpenFolder: (File) -> Unit = {}) {
     val context = LocalContext.current
     var viewMode by remember { mutableStateOf(Settings.viewMode(context)) }
-    val scope = rememberCoroutineScope()
     var entries by remember { mutableStateOf<List<ArchiveEntryInfo>?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var prefix by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
     val selected = remember { mutableStateListOf<String>() }
 
-    var extracting by remember { mutableStateOf(false) }
-    var extractJob by remember { mutableStateOf<Job?>(null) }
-    var progressName by remember { mutableStateOf("") }
-    var progressDone by remember { mutableStateOf(0L) }
-    var progressTotal by remember { mutableStateOf(-1L) }
+    // V1.2.0: extraction runs in BackgroundTasks (app scope +
+    // foreground service), not this composition — Hide dismisses
+    // the dialog and the work continues with notification
+    // progress. Reopening this archive reattaches to a running
+    // extract instead of starting a duplicate.
+    val withNotifications = rememberNotificationGate()
+    var extractTaskId by remember {
+        mutableStateOf(
+            BackgroundTasks.findRunning("extract:" + archiveFile.absolutePath)?.id
+        )
+    }
+    var extractHidden by remember { mutableStateOf(false) }
+    var extractDest by remember { mutableStateOf<File?>(null) }
+    var handledTaskId by remember { mutableStateOf<Long?>(null) }
+    val extractTask = extractTaskId?.let { BackgroundTasks.tasks[it] }
+    val extracting = extractTask?.isRunning == true
     var resultMessage by remember { mutableStateOf<String?>(null) }
     var resultDest by remember { mutableStateOf<File?>(null) }
-    // Cancel flips the flag the extraction engine polls.
-    var cancelExtract by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    // Terminal handling: a still-visible dialog shows the result
+    // (with Open); a hidden one leaves it to the completion
+    // notification, which carries the same summary + path.
+    LaunchedEffect(extractTask?.id, extractTask?.status) {
+        val task = extractTask ?: return@LaunchedEffect
+        if (task.isRunning || handledTaskId == task.id) return@LaunchedEffect
+        handledTaskId = task.id
+        if (task.status == TaskStatus.SUCCEEDED) selected.clear()
+        if (!extractHidden) {
+            resultDest = if (task.status == TaskStatus.SUCCEEDED) {
+                extractDest
+            } else {
+                null
+            }
+            resultMessage = task.resultMessage
+        }
+    }
 
     LaunchedEffect(archiveFile.absolutePath) {
         try {
@@ -201,32 +226,29 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit, onOpenFolder: (File) ->
                     })
             }
             .sumOf { it.size }
-        extracting = true
-        progressName = ""
-        progressDone = 0L
-        progressTotal = total
-        var cancelledFlag = false
-        extractJob = scope.launch {
-            try {
-                val result: ExtractResult = withContext(Dispatchers.IO) {
-                    ArchiveSupport.extract(
-                        file = archiveFile,
-                        destDir = destDir,
-                        selected = selectedPaths,
-                        stripPrefix = stripPrefix,
-                        totalBytes = total,
-                        isCancelled = { cancelledFlag },
-                        onProgress = { name, done, tot ->
-                            scope.launch {
-                                progressName = name
-                                progressDone = done
-                                progressTotal = tot
-                            }
-                        }
-                    )
-                }
-                resultDest = if (result.cancelled) null else destDir
-                resultMessage = buildString {
+        withNotifications {
+            if (extracting) return@withNotifications
+            extractHidden = false
+            extractDest = destDir
+            handledTaskId = null
+            extractTaskId = BackgroundTasks.start(
+                context = context,
+                title = "$label ${archiveFile.name}",
+                key = "extract:" + archiveFile.absolutePath
+            ) { handle ->
+                val result: ExtractResult = ArchiveSupport.extract(
+                    file = archiveFile,
+                    destDir = destDir,
+                    selected = selectedPaths,
+                    stripPrefix = stripPrefix,
+                    totalBytes = total,
+                    isCancelled = { handle.isCancelled() },
+                    onProgress = { name, done, tot ->
+                        handle.progress(name, done, tot)
+                    }
+                )
+                if (result.cancelled) handle.noteCancelled()
+                buildString {
                     append(
                         if (result.cancelled) "$label cancelled. "
                         else "$label done. "
@@ -244,19 +266,8 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit, onOpenFolder: (File) ->
                         )
                     }
                 }
-                if (!result.cancelled) selected.clear()
-            } catch (e: CancellationException) {
-                resultMessage = "$label cancelled."
-            } catch (e: Exception) {
-                resultMessage = "$label failed: ${e.message ?: e.javaClass.simpleName}"
-            } finally {
-                extracting = false
-                extractJob = null
             }
         }
-        // Cancel button flips the flag the engine polls; the job
-        // itself is left to finish the current chunk cleanly.
-        cancelExtract = { cancelledFlag = true }
     }
 
     val parentDir = archiveFile.parentFile ?: File("/storage/emulated/0")
@@ -629,43 +640,11 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit, onOpenFolder: (File) ->
         }
     }
 
-    if (extracting) {
-        AlertDialog(
-            onDismissRequest = { },
-            title = { Text("Extracting…") },
-            text = {
-                Column {
-                    Text(
-                        progressName.ifBlank { "Preparing…" },
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    if (progressTotal > 0) {
-                        LinearProgressIndicator(
-                            progress = {
-                                (progressDone.toFloat() / progressTotal.toFloat())
-                                    .coerceIn(0f, 1f)
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            "${FileEntry.formatSize(progressDone)} of " +
-                                FileEntry.formatSize(progressTotal),
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    } else {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { cancelExtract?.invoke() }) {
-                    Text("Cancel")
-                }
-            }
+    extractTask?.takeIf { it.isRunning && !extractHidden }?.let { task ->
+        TaskProgressDialog(
+            state = task,
+            onHide = { extractHidden = true },
+            onCancel = { BackgroundTasks.cancel(task.id) }
         )
     }
 
@@ -682,7 +661,12 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit, onOpenFolder: (File) ->
                             onOpenFolder(dest)
                         }) { Text("Open") }
                     }
-                    TextButton(onClick = { resultMessage = null }) {
+                    TextButton(onClick = {
+                        resultMessage = null
+                        extractTaskId?.let {
+                            BackgroundTasks.dismiss(context, it)
+                        }
+                    }) {
                         Text("OK")
                     }
                 }

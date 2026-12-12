@@ -11,6 +11,8 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -53,6 +56,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.hizvoice.filemanger.data.CleanRepository
@@ -63,6 +68,9 @@ import com.hizvoice.filemanger.data.JunkGroup
 import com.hizvoice.filemanger.data.JunkItem
 import com.hizvoice.filemanger.data.TrashItem
 import com.hizvoice.filemanger.data.TrashRepository
+import com.hizvoice.filemanger.ui.browse.OpenHandlers
+import com.hizvoice.filemanger.ui.browse.openFile
+import com.hizvoice.filemanger.ui.components.FileLeadingVisual
 import com.hizvoice.filemanger.ui.components.RoundCheckbox
 import com.hizvoice.filemanger.ui.components.dragSelectGrid
 import com.hizvoice.filemanger.ui.components.dragSelectKey
@@ -91,10 +99,310 @@ private fun ToolScaffold(title: String, onBack: () -> Unit, content: @Composable
     }
 }
 
+// ---- Deletion-candidate previews (V1.2.0) -----------------------------
+//
+// Hizvoice rule: anything being deleted must show a preview
+// thumbnail (image / video frame / APK icon / type icon) — no
+// second guessing. Junk, Duplicates, Group files and Trash all
+// render candidates through the two composables below, and the
+// Smart Cleaner (next stage) MUST reuse them for its candidates
+// too. Thumbnails come from FileLeadingVisual (Coil image cache,
+// cached video frames / audio artwork / APK icons, type-icon
+// placeholder while loading and on error) — no second loader.
+//
+// Tapping the thumbnail opens the same viewer Browse opens
+// (image viewer / player / APK viewer / PDF / text / archive …)
+// via Browse's openFile routing, WITHOUT toggling selection:
+// the thumbnail's own clickable consumes the tap before the
+// card/row toggle sees it. Long-press drag-select is unaffected:
+// DragSelect observes in the Initial pass and consumes the up
+// after a long-press, so neither preview nor toggle fires at
+// the end of a drag. Folders show the folder icon and are not
+// tappable (nothing to preview; the tap still toggles).
+
+/** Preview entry for a live candidate file. */
+internal fun candidateEntry(file: File): FileEntry = FileEntry(file)
+
+/**
+ * Preview entry for a Trash item: thumbnail/viewer read the
+ * stored copy in the trash dir, while the original name drives
+ * the type (the stored name is "<id>__<original name>", so the
+ * extension survives either way). A missing/unreadable stored
+ * copy degrades to the type icon via FileLeadingVisual.
+ */
+internal fun trashEntry(item: TrashItem): FileEntry = FileEntry(
+    file = item.trashedFile,
+    name = item.name,
+    isDirectory = item.isDirectory,
+    sizeBytes = item.sizeBytes,
+    extension = File(item.name).extension.lowercase()
+)
+
+/** Leading thumbnail for a candidate list row (tap = preview). */
+@Composable
+internal fun DeletionCandidateThumbnail(
+    entry: FileEntry,
+    onPreview: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 56.dp
+) {
+    Box(
+        modifier = modifier.then(
+            if (entry.isDirectory) Modifier
+            else Modifier.clickable { onPreview() }
+        )
+    ) {
+        FileLeadingVisual(entry, size = size)
+    }
+}
+
+/**
+ * Card-top preview area for a candidate grid card (tap =
+ * preview). When [checked]/[onToggle] are given the round
+ * checkbox overlays the top-start corner and keeps its own
+ * tap; Group files passes neither (selection is per group).
+ */
+@Composable
+internal fun DeletionCandidateGridPreview(
+    entry: FileEntry,
+    onPreview: () -> Unit,
+    modifier: Modifier = Modifier,
+    checked: Boolean? = null,
+    onToggle: (() -> Unit)? = null,
+    previewHeight: Dp = 104.dp,
+    thumbSize: Dp = 96.dp
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .fillMaxWidth()
+            .height(previewHeight)
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .then(
+                if (entry.isDirectory) Modifier
+                else Modifier.clickable { onPreview() }
+            )
+    ) {
+        FileLeadingVisual(entry, size = thumbSize)
+        if (checked != null && onToggle != null) {
+            RoundCheckbox(
+                checked = checked,
+                onCheckedChange = { onToggle() },
+                modifier = Modifier.align(Alignment.TopStart)
+            )
+        }
+    }
+}
+
+/**
+ * Preview viewer state for the Clean tools, hosted locally in
+ * each tool screen instead of routed through FilesApp.
+ *
+ * Why not FilesApp's handlers: FilesApp renders viewers by
+ * early-returning before its Scaffold, which disposes the whole
+ * Clean tab. Returning from a preview would then lose the scan
+ * and the user's selection — and Junk/Duplicates would rescan
+ * and re-check their defaults, silently re-arming items the
+ * user had just unchecked after previewing them. Hosting the
+ * same viewer screens here (same openFile routing, same
+ * screens FilesApp shows) keeps scan + selection intact under
+ * the preview. Smart Cleaner must reuse this host too.
+ */
+internal class CleanPreviewState {
+    var image by mutableStateOf<Pair<List<File>, File>?>(null)
+    var media by mutableStateOf<Pair<List<File>, File>?>(null)
+    var apk by mutableStateOf<File?>(null)
+    var pdf by mutableStateOf<File?>(null)
+    var text by mutableStateOf<File?>(null)
+    var structured by mutableStateOf<File?>(null)
+    var archive by mutableStateOf<File?>(null)
+    var payload by mutableStateOf<File?>(null)
+    var database by mutableStateOf<File?>(null)
+    var installSplit by mutableStateOf<File?>(null)
+
+    val isOpen: Boolean
+        get() = image != null || media != null || apk != null ||
+            pdf != null || text != null || structured != null ||
+            archive != null || payload != null ||
+            database != null || installSplit != null
+
+    fun handlers(): OpenHandlers = OpenHandlers(
+        onText = { text = it },
+        onPdf = { pdf = it },
+        onMedia = { file, queue -> media = queue to file },
+        onPayload = { payload = it },
+        onInstallSplit = { installSplit = it },
+        onArchive = { archive = it },
+        onImage = { file, queue -> image = queue to file },
+        onStructured = { structured = it },
+        onApk = { apk = it },
+        onDatabase = { database = it }
+    )
+
+    /**
+     * Opens [entry] exactly as Browse does; image/media queues
+     * are the candidate list's images/media in displayed order
+     * so the viewer/player can swipe/advance through candidates.
+     */
+    fun open(
+        context: android.content.Context,
+        entry: FileEntry,
+        candidates: List<FileEntry>,
+        onInfo: (String) -> Unit
+    ) {
+        val mediaQueue = candidates
+            .filter { !it.isDirectory &&
+                com.hizvoice.filemanger.ui.player.isMediaFile(it.file) }
+            .map { it.file }
+        val imageQueue = candidates
+            .filter { !it.isDirectory &&
+                com.hizvoice.filemanger.ui.reader.isImageFile(it.file) }
+            .map { it.file }
+        openFile(context, entry, handlers(), onInfo, mediaQueue, imageQueue)
+    }
+}
+
+@Composable
+internal fun rememberCleanPreview(
+    onBarVisibilityChange: (Boolean) -> Unit
+): CleanPreviewState {
+    val preview = remember { CleanPreviewState() }
+    // Preview covers the tool; hide the tab bar like FilesApp's
+    // full-screen viewers do, restore it on close/dispose.
+    LaunchedEffect(preview.isOpen) {
+        onBarVisibilityChange(!preview.isOpen)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onBarVisibilityChange(true) }
+    }
+    return preview
+}
+
+/**
+ * Renders the open preview viewer, if any. Returns true when a
+ * preview is showing (the tool screen returns early, keeping
+ * its scan/selection state composed underneath).
+ */
+@Composable
+internal fun CleanPreviewHost(preview: CleanPreviewState): Boolean {
+    val context = LocalContext.current
+    val image = preview.image
+    if (image != null) {
+        BackHandler { preview.image = null }
+        com.hizvoice.filemanger.ui.reader.ImageViewerScreen(
+            queue = image.first,
+            startFile = image.second,
+            onBack = { preview.image = null }
+        )
+        return true
+    }
+    val media = preview.media
+    if (media != null) {
+        BackHandler { preview.media = null }
+        com.hizvoice.filemanger.ui.player.PlayerScreen(
+            queue = media.first,
+            startFile = media.second,
+            onBack = { preview.media = null }
+        )
+        return true
+    }
+    val apk = preview.apk
+    if (apk != null) {
+        BackHandler { preview.apk = null }
+        com.hizvoice.filemanger.ui.system.ApkViewerScreen(
+            file = apk,
+            onBack = { preview.apk = null },
+            onInstallBundle = {
+                preview.apk = null
+                preview.installSplit = it
+            }
+        )
+        return true
+    }
+    val split = preview.installSplit
+    if (split != null) {
+        BackHandler { preview.installSplit = null }
+        com.hizvoice.filemanger.ui.install.SplitInstallScreen(
+            file = split,
+            onBack = { preview.installSplit = null }
+        )
+        return true
+    }
+    val pdf = preview.pdf
+    if (pdf != null) {
+        BackHandler { preview.pdf = null }
+        com.hizvoice.filemanger.ui.reader.PdfReaderScreen(
+            file = pdf,
+            onBack = { preview.pdf = null }
+        )
+        return true
+    }
+    val text = preview.text
+    if (text != null) {
+        BackHandler { preview.text = null }
+        com.hizvoice.filemanger.ui.editor.CodeEditorScreen(
+            file = text,
+            rootEnabled = Settings.rootEnabled(context),
+            onBack = { preview.text = null }
+        )
+        return true
+    }
+    val structured = preview.structured
+    if (structured != null) {
+        BackHandler { preview.structured = null }
+        com.hizvoice.filemanger.ui.editor.StructuredViewerScreen(
+            file = structured,
+            rootEnabled = Settings.rootEnabled(context),
+            onBack = { preview.structured = null },
+            onEdit = {
+                preview.structured = null
+                preview.text = it
+            }
+        )
+        return true
+    }
+    val archive = preview.archive
+    if (archive != null) {
+        BackHandler { preview.archive = null }
+        com.hizvoice.filemanger.ui.archive.ArchiveScreen(
+            archiveFile = archive,
+            onBack = { preview.archive = null },
+            // No Browse jump from inside a Clean tool; closing
+            // the preview returns to the candidate list.
+            onOpenFolder = { preview.archive = null }
+        )
+        return true
+    }
+    val payload = preview.payload
+    if (payload != null) {
+        BackHandler { preview.payload = null }
+        com.hizvoice.filemanger.ui.rom.PayloadScreen(
+            file = payload,
+            onBack = { preview.payload = null }
+        )
+        return true
+    }
+    val database = preview.database
+    if (database != null) {
+        BackHandler { preview.database = null }
+        com.hizvoice.filemanger.ui.system.SqliteViewerScreen(
+            file = database,
+            onBack = { preview.database = null }
+        )
+        return true
+    }
+    return false
+}
+
 // ---- Trash (V1.0.9 redesign, Google Files style) ----------------------
 
 @Composable
-fun TrashScreen(onBack: () -> Unit) {
+fun TrashScreen(
+    onBack: () -> Unit,
+    onBarVisibilityChange: (Boolean) -> Unit = {}
+) {
+    val preview = rememberCleanPreview(onBarVisibilityChange)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var refreshKey by remember { mutableIntStateOf(0) }
@@ -117,6 +425,8 @@ fun TrashScreen(onBack: () -> Unit) {
         items = withContext(Dispatchers.IO) { TrashRepository.list() }
         selected.retainAll(items.map { it.id }.toSet())
     }
+
+    if (CleanPreviewHost(preview)) return
 
     val selectedItems = items.filter { it.id in selected }
     val allSelected = items.isNotEmpty() && selected.size == items.size
@@ -302,6 +612,13 @@ fun TrashScreen(onBack: () -> Unit) {
                                                     selected.remove(item.id)
                                                 } else selected.add(item.id)
                                             },
+                                            onPreview = {
+                                                preview.open(
+                                                    context,
+                                                    trashEntry(item),
+                                                    items.map { trashEntry(it) }
+                                                ) { message = it }
+                                            },
                                             modifier = Modifier.weight(1f)
                                         )
                                     }
@@ -326,6 +643,13 @@ fun TrashScreen(onBack: () -> Unit) {
                                         if (item.id in selected) {
                                             selected.remove(item.id)
                                         } else selected.add(item.id)
+                                    },
+                                    onPreview = {
+                                        preview.open(
+                                            context,
+                                            trashEntry(item),
+                                            items.map { trashEntry(it) }
+                                        ) { message = it }
                                     }
                                 )
                             }
@@ -412,7 +736,12 @@ fun TrashScreen(onBack: () -> Unit) {
 }
 
 @Composable
-private fun TrashRow(item: TrashItem, checked: Boolean, onToggle: () -> Unit) {
+private fun TrashRow(
+    item: TrashItem,
+    checked: Boolean,
+    onToggle: () -> Unit,
+    onPreview: () -> Unit
+) {
     Card(
         modifier = Modifier.fillMaxWidth().clickable { onToggle() }
     ) {
@@ -422,15 +751,9 @@ private fun TrashRow(item: TrashItem, checked: Boolean, onToggle: () -> Unit) {
         ) {
             RoundCheckbox(checked = checked, onCheckedChange = { onToggle() })
             Spacer(modifier = Modifier.padding(horizontal = 4.dp))
-            com.hizvoice.filemanger.ui.components.FileLeadingVisual(
-                FileEntry(
-                    file = item.trashedFile,
-                    name = item.name,
-                    isDirectory = item.isDirectory,
-                    sizeBytes = item.sizeBytes,
-                    extension = File(item.name).extension.lowercase()
-                )
-            )
+            // Thumbnail from the stored copy; tap previews it
+            // without toggling selection.
+            DeletionCandidateThumbnail(trashEntry(item), onPreview)
             Column(modifier = Modifier.weight(1f).padding(start = 12.dp)) {
                 Text(item.name, style = MaterialTheme.typography.titleSmall, maxLines = 1)
                 Text(
@@ -449,23 +772,22 @@ private fun TrashGridCell(
     item: TrashItem,
     checked: Boolean,
     onToggle: () -> Unit,
+    onPreview: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Card(modifier = modifier.clickable { onToggle() }) {
         Column(modifier = Modifier.padding(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                RoundCheckbox(checked = checked, onCheckedChange = { onToggle() })
-                Spacer(modifier = Modifier.weight(1f))
-                com.hizvoice.filemanger.ui.components.FileLeadingVisual(
-                    FileEntry(
-                        file = item.trashedFile,
-                        name = item.name,
-                        isDirectory = item.isDirectory,
-                        sizeBytes = item.sizeBytes,
-                        extension = File(item.name).extension.lowercase()
-                    )
-                )
-            }
+            // Card-top preview (3-column grid, so a touch
+            // smaller than Junk/Duplicates); checkbox overlays
+            // the corner, tap on the preview opens the viewer.
+            DeletionCandidateGridPreview(
+                entry = trashEntry(item),
+                onPreview = onPreview,
+                checked = checked,
+                onToggle = onToggle,
+                previewHeight = 84.dp,
+                thumbSize = 76.dp
+            )
             Spacer(modifier = Modifier.height(6.dp))
             Text(item.name, style = MaterialTheme.typography.bodySmall, maxLines = 2)
             Text(
@@ -492,7 +814,11 @@ private fun ViewModePills(viewMode: ViewMode, onChange: (ViewMode) -> Unit) {
 // ---- Junk scan --------------------------------------------------------
 
 @Composable
-fun JunkScreen(onBack: () -> Unit) {
+fun JunkScreen(
+    onBack: () -> Unit,
+    onBarVisibilityChange: (Boolean) -> Unit = {}
+) {
+    val preview = rememberCleanPreview(onBarVisibilityChange)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var scanning by remember { mutableStateOf(true) }
@@ -517,6 +843,8 @@ fun JunkScreen(onBack: () -> Unit) {
         items.filter { it.group.checkedByDefault }.forEach { checked += it.file }
         scanning = false
     }
+
+    if (CleanPreviewHost(preview)) return
 
     ToolScaffold("Junk files", onBack) {
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
@@ -606,11 +934,25 @@ fun JunkScreen(onBack: () -> Unit) {
                                     else checked.add(junk.file)
                                 }) {
                                     Column(modifier = Modifier.padding(8.dp)) {
-                                        RoundCheckbox(checked = isChecked,
-                                            onCheckedChange = { v ->
-                                                if (v) checked.add(junk.file)
-                                                else checked.remove(junk.file)
-                                            })
+                                        DeletionCandidateGridPreview(
+                                            entry = candidateEntry(junk.file),
+                                            onPreview = {
+                                                preview.open(
+                                                    context,
+                                                    candidateEntry(junk.file),
+                                                    items.map {
+                                                        candidateEntry(it.file)
+                                                    }
+                                                ) { message = it }
+                                            },
+                                            checked = isChecked,
+                                            onToggle = {
+                                                if (isChecked) {
+                                                    checked.remove(junk.file)
+                                                } else checked.add(junk.file)
+                                            }
+                                        )
+                                        Spacer(modifier = Modifier.height(6.dp))
                                         Text(junk.file.name, maxLines = 2,
                                             style = MaterialTheme.typography.bodyMedium)
                                         Text(junk.sizeText,
@@ -681,7 +1023,22 @@ fun JunkScreen(onBack: () -> Unit) {
                                                 else checked.remove(junk.file)
                                             }
                                         )
-                                        Column(modifier = Modifier.weight(1f)) {
+                                        DeletionCandidateThumbnail(
+                                            entry = candidateEntry(junk.file),
+                                            onPreview = {
+                                                preview.open(
+                                                    context,
+                                                    candidateEntry(junk.file),
+                                                    items.map {
+                                                        candidateEntry(it.file)
+                                                    }
+                                                ) { message = it }
+                                            }
+                                        )
+                                        Column(
+                                            modifier = Modifier.weight(1f)
+                                                .padding(start = 12.dp)
+                                        ) {
                                             Text(junk.file.name, style = MaterialTheme.typography.bodyMedium)
                                             Text(
                                                 junk.file.absolutePath,
@@ -720,7 +1077,11 @@ fun JunkScreen(onBack: () -> Unit) {
 // ---- Duplicates -------------------------------------------------------
 
 @Composable
-fun DuplicatesScreen(onBack: () -> Unit) {
+fun DuplicatesScreen(
+    onBack: () -> Unit,
+    onBarVisibilityChange: (Boolean) -> Unit = {}
+) {
+    val preview = rememberCleanPreview(onBarVisibilityChange)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var scanning by remember { mutableStateOf(true) }
@@ -742,6 +1103,8 @@ fun DuplicatesScreen(onBack: () -> Unit) {
         groups.forEach { group -> checked += group.files.drop(1) }
         scanning = false
     }
+
+    if (CleanPreviewHost(preview)) return
 
     ToolScaffold("Duplicates", onBack) {
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
@@ -792,11 +1155,26 @@ fun DuplicatesScreen(onBack: () -> Unit) {
                                     else checked.add(file)
                                 }) {
                                     Column(modifier = Modifier.padding(8.dp)) {
-                                        RoundCheckbox(checked = isChecked,
-                                            onCheckedChange = { v ->
-                                                if (v) checked.add(file)
-                                                else checked.remove(file)
-                                            })
+                                        DeletionCandidateGridPreview(
+                                            entry = candidateEntry(file),
+                                            onPreview = {
+                                                preview.open(
+                                                    context,
+                                                    candidateEntry(file),
+                                                    groups.flatMap { it.files }
+                                                        .map {
+                                                            candidateEntry(it)
+                                                        }
+                                                ) { message = it }
+                                            },
+                                            checked = isChecked,
+                                            onToggle = {
+                                                if (isChecked) {
+                                                    checked.remove(file)
+                                                } else checked.add(file)
+                                            }
+                                        )
+                                        Spacer(modifier = Modifier.height(6.dp))
                                         Text(file.name, maxLines = 2,
                                             style = MaterialTheme.typography.bodyMedium)
                                         Text(
@@ -859,7 +1237,23 @@ fun DuplicatesScreen(onBack: () -> Unit) {
                                                 if (value) checked.add(file) else checked.remove(file)
                                             }
                                         )
-                                        Column(modifier = Modifier.weight(1f)) {
+                                        DeletionCandidateThumbnail(
+                                            entry = candidateEntry(file),
+                                            onPreview = {
+                                                preview.open(
+                                                    context,
+                                                    candidateEntry(file),
+                                                    groups.flatMap { it.files }
+                                                        .map {
+                                                            candidateEntry(it)
+                                                        }
+                                                ) { message = it }
+                                            }
+                                        )
+                                        Column(
+                                            modifier = Modifier.weight(1f)
+                                                .padding(start = 12.dp)
+                                        ) {
                                             Text(file.name, style = MaterialTheme.typography.bodyMedium)
                                             Text(
                                                 file.absolutePath,
@@ -906,7 +1300,12 @@ fun DuplicatesScreen(onBack: () -> Unit) {
 // ---- Group files (V1.0.8, real implementation) ------------------------
 
 @Composable
-fun GroupFilesScreen(onBack: () -> Unit) {
+fun GroupFilesScreen(
+    onBack: () -> Unit,
+    onBarVisibilityChange: (Boolean) -> Unit = {}
+) {
+    val preview = rememberCleanPreview(onBarVisibilityChange)
+    var previewInfo by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     var viewMode by remember { mutableStateOf(Settings.viewMode(context)) }
     val scope = rememberCoroutineScope()
@@ -938,6 +1337,8 @@ fun GroupFilesScreen(onBack: () -> Unit) {
     }
     LaunchedEffect(Unit) { rescan() }
 
+    if (CleanPreviewHost(preview)) return
+
     ToolScaffold(title = "Group files", onBack = onBack) {
         val current = candidates
         Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
@@ -947,6 +1348,10 @@ fun GroupFilesScreen(onBack: () -> Unit) {
                     "you tap Group.",
                 style = MaterialTheme.typography.bodyMedium
             )
+            previewInfo?.let {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(it, color = MaterialTheme.colorScheme.primary)
+            }
             Spacer(modifier = Modifier.height(12.dp))
             ViewModePills(viewMode) { mode ->
                 viewMode = mode; Settings.setViewMode(context, mode)
@@ -996,6 +1401,28 @@ fun GroupFilesScreen(onBack: () -> Unit) {
                                     }) { candidate ->
                                         Card(modifier = Modifier.fillMaxWidth()) {
                                             Column(modifier = Modifier.padding(8.dp)) {
+                                                DeletionCandidateGridPreview(
+                                                    entry = candidateEntry(
+                                                        candidate.file
+                                                    ),
+                                                    onPreview = {
+                                                        preview.open(
+                                                            context,
+                                                            candidateEntry(
+                                                                candidate.file
+                                                            ),
+                                                            current.map {
+                                                                candidateEntry(
+                                                                    it.file
+                                                                )
+                                                            }
+                                                        ) { previewInfo = it }
+                                                    }
+                                                )
+                                                Spacer(
+                                                    modifier = Modifier
+                                                        .height(6.dp)
+                                                )
                                                 Text(candidate.file.name, maxLines = 2,
                                                     style = MaterialTheme.typography.bodyMedium)
                                                 Text("→ ${group.folderName}/",
@@ -1058,17 +1485,43 @@ fun GroupFilesScreen(onBack: () -> Unit) {
                                 items(items, key = {
                                     it.file.absolutePath
                                 }) { candidate ->
-                                    Text(
-                                        "    ${candidate.file.name}  →  " +
-                                            "${group.folderName}/",
-                                        style = MaterialTheme.typography
-                                            .bodySmall,
-                                        color = MaterialTheme.colorScheme
-                                            .onSurfaceVariant,
-                                        modifier = Modifier.padding(
-                                            vertical = 2.dp
+                                    Row(
+                                        verticalAlignment =
+                                            Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 4.dp)
+                                    ) {
+                                        DeletionCandidateThumbnail(
+                                            entry = candidateEntry(
+                                                candidate.file
+                                            ),
+                                            onPreview = {
+                                                preview.open(
+                                                    context,
+                                                    candidateEntry(
+                                                        candidate.file
+                                                    ),
+                                                    current.map {
+                                                        candidateEntry(
+                                                            it.file
+                                                        )
+                                                    }
+                                                ) { previewInfo = it }
+                                            }
                                         )
-                                    )
+                                        Text(
+                                            "${candidate.file.name}  →  " +
+                                                "${group.folderName}/",
+                                            style = MaterialTheme
+                                                .typography.bodySmall,
+                                            color = MaterialTheme
+                                                .colorScheme
+                                                .onSurfaceVariant,
+                                            modifier = Modifier
+                                                .padding(start = 12.dp)
+                                        )
+                                    }
                                 }
                             }
                     }

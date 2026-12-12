@@ -1,8 +1,6 @@
 package com.hizvoice.filemanger.ui.tools
 
 import com.hizvoice.filemanger.ui.components.PillButton
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -39,14 +37,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.core.app.NotificationCompat
 import com.hizvoice.filemanger.data.FileEntry
 import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.root.RootShell
+import com.hizvoice.filemanger.tasks.BackgroundTasks
+import com.hizvoice.filemanger.tasks.TaskStatus
+import com.hizvoice.filemanger.tasks.rememberNotificationGate
 import com.hizvoice.filemanger.tools.DevTools
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -56,6 +54,16 @@ import java.io.File
  * rename, split/merge, bookmarks, remount RW, permission editor.
  * Engines live in tools/DevTools.kt (unit-tested); these are thin
  * Compose shells with progress + cancel where work can be long.
+ *
+ * V1.2.0: the long operations (checksum, compress, batch rename,
+ * split/merge) run in BackgroundTasks, not the dialog scope.
+ * While running, the dismiss button becomes Hide: the dialog
+ * closes, work continues with notification progress + a
+ * completion notification carrying the result (hash / archive
+ * size / part count). Reopening the same dialog reattaches to a
+ * still-running task by key. Batch rename has no cancel poll in
+ * its engine, so it offers Hide only — renames are not
+ * interrupted half-way.
  */
 
 @Composable
@@ -65,17 +73,19 @@ private fun ToolProgress(name: String, done: Long, total: Long) {
             Text(name, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
             Spacer(modifier = Modifier.height(8.dp))
         }
-        LinearProgressIndicator(
-            progress = {
-                if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f)
-                else 0f
-            },
-            modifier = Modifier.fillMaxWidth()
-        )
-        Text(
-            "${FileEntry.formatSize(done)} of ${FileEntry.formatSize(total)}",
-            style = MaterialTheme.typography.bodySmall
-        )
+        if (total > 0) {
+            LinearProgressIndicator(
+                progress = { (done.toFloat() / total).coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text(
+                "${FileEntry.formatSize(done)} of " +
+                    FileEntry.formatSize(total),
+                style = MaterialTheme.typography.bodySmall
+            )
+        } else {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
     }
 }
 
@@ -84,35 +94,56 @@ private fun ToolProgress(name: String, done: Long, total: Long) {
 fun ChecksumDialog(file: File, onDismiss: () -> Unit, onMessage: (String) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val withNotifications = rememberNotificationGate()
     var algorithm by remember { mutableStateOf("SHA-256") }
     var result by remember { mutableStateOf<String?>(null) }
     var expected by remember { mutableStateOf("") }
-    var running by remember { mutableStateOf(false) }
-    var progress by remember { mutableStateOf(0L to file.length()) }
-    var job by remember { mutableStateOf<Job?>(null) }
-    var cancelledFlag by remember { mutableStateOf(false) }
+    var taskId by remember {
+        mutableStateOf(
+            BackgroundTasks.findRunning("checksum:" + file.absolutePath)?.id
+        )
+    }
+    var handledTaskId by remember { mutableStateOf<Long?>(null) }
+    val task = taskId?.let { BackgroundTasks.tasks[it] }
+    val running = task?.isRunning == true
+    val progress = (task?.doneBytes ?: 0L) to
+        (task?.totalBytes?.takeIf { it > 0 } ?: file.length())
+
+    LaunchedEffect(task?.id, task?.status) {
+        val current = task ?: return@LaunchedEffect
+        if (current.isRunning || handledTaskId == current.id) {
+            return@LaunchedEffect
+        }
+        handledTaskId = current.id
+        when (current.status) {
+            TaskStatus.SUCCEEDED -> result = current.resultMessage
+            TaskStatus.CANCELLED -> onMessage("Checksum cancelled")
+            TaskStatus.FAILED ->
+                onMessage("Checksum failed: ${current.resultMessage}")
+            TaskStatus.RUNNING -> Unit
+        }
+    }
 
     fun compute() {
-        running = true
+        if (running) return
         result = null
-        cancelledFlag = false
-        job = scope.launch {
-            try {
-                result = withContext(Dispatchers.IO) {
-                    DevTools.checksum(
-                        file, algorithm,
-                        isCancelled = { cancelledFlag },
-                        onProgress = { done, total ->
-                            scope.launch { progress = done to total }
-                        }
-                    )
-                }
-            } catch (_: CancellationException) {
-                onMessage("Checksum cancelled")
-            } catch (e: Exception) {
-                onMessage("Checksum failed: ${e.message}")
-            } finally {
-                running = false
+        val algo = algorithm
+        withNotifications {
+            handledTaskId = null
+            taskId = BackgroundTasks.start(
+                context = context,
+                title = "Checksum $algo ${file.name}",
+                key = "checksum:" + file.absolutePath
+            ) { handle ->
+                // Result summary is the hash itself, so the
+                // completion notification carries it when hidden.
+                DevTools.checksum(
+                    file, algo,
+                    isCancelled = { handle.isCancelled() },
+                    onProgress = { done, total ->
+                        handle.progress(file.name, done, total)
+                    }
+                )
             }
         }
     }
@@ -204,13 +235,19 @@ fun ChecksumDialog(file: File, onDismiss: () -> Unit, onMessage: (String) -> Uni
         },
         confirmButton = {
             if (running) {
-                TextButton(onClick = { cancelledFlag = true; job?.cancel() }) { Text("Cancel") }
+                TextButton(onClick = {
+                    taskId?.let { BackgroundTasks.cancel(it) }
+                }) { Text("Cancel") }
             } else {
                 TextButton(onClick = { compute() }) { Text("Compute") }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
+            // While running this is Hide: dialog closes, checksum
+            // continues with notification progress.
+            TextButton(onClick = onDismiss) {
+                Text(if (running) "Hide" else "Close")
+            }
         }
     )
 }
@@ -223,17 +260,46 @@ fun CreateArchiveDialog(
     onDismiss: () -> Unit,
     onDone: (String) -> Unit
 ) {
-    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val withNotifications = rememberNotificationGate()
     var format by remember { mutableStateOf(DevTools.CreateFormat.ZIP_DEFLATE) }
     var name by remember {
         mutableStateOf(
             if (sources.size == 1) sources.first().name else "archive"
         )
     }
-    var running by remember { mutableStateOf(false) }
-    var progress by remember { mutableStateOf(Triple("", 0L, 0L)) }
-    var job by remember { mutableStateOf<Job?>(null) }
-    var cancelledFlag by remember { mutableStateOf(false) }
+    var taskId by remember {
+        mutableStateOf(
+            BackgroundTasks.findRunning(
+                "create:" + destDir.absolutePath + ":"
+            )?.id
+        )
+    }
+    var handledTaskId by remember { mutableStateOf<Long?>(null) }
+    val task = taskId?.let { BackgroundTasks.tasks[it] }
+    val running = task?.isRunning == true
+    val progress = Triple(
+        task?.detail ?: "",
+        task?.doneBytes ?: 0L,
+        task?.totalBytes?.takeIf { it > 0 } ?: 0L
+    )
+
+    LaunchedEffect(task?.id, task?.status) {
+        val current = task ?: return@LaunchedEffect
+        if (current.isRunning || handledTaskId == current.id) {
+            return@LaunchedEffect
+        }
+        handledTaskId = current.id
+        onDone(
+            when (current.status) {
+                TaskStatus.SUCCEEDED, TaskStatus.CANCELLED ->
+                    current.resultMessage ?: "Compress done"
+                TaskStatus.FAILED ->
+                    "Compress failed: ${current.resultMessage}"
+                TaskStatus.RUNNING -> return@LaunchedEffect
+            }
+        )
+    }
 
     fun extension(): String = when (format) {
         DevTools.CreateFormat.TAR_GZ -> ".tar.gz"
@@ -280,49 +346,48 @@ fun CreateArchiveDialog(
         },
         confirmButton = {
             if (running) {
-                TextButton(onClick = { cancelledFlag = true; job?.cancel() }) { Text("Cancel") }
+                TextButton(onClick = {
+                    taskId?.let { BackgroundTasks.cancel(it) }
+                }) { Text("Cancel") }
             } else {
                 TextButton(onClick = {
                     val clean = name.trim().replace('/', '_')
                     if (clean.isBlank()) return@TextButton
                     val dest = File(destDir, clean + extension())
-                    running = true
-                    cancelledFlag = false
-                    job = scope.launch {
-                        try {
-                            val result = withContext(Dispatchers.IO) {
-                                DevTools.createArchive(
-                                    sources, dest, format,
-                                    isCancelled = { cancelledFlag },
-                                    onProgress = { entry, done, total ->
-                                        scope.launch {
-                                            progress = Triple(entry, done, total)
-                                        }
-                                    }
-                                )
-                            }
-                            onDone(
-                                if (result.cancelled) {
-                                    dest.delete(); "Compress cancelled"
-                                } else {
-                                    "Created ${dest.name} " +
-                                        "(${FileEntry.formatSize(dest.length())})"
+                    val fmt = format
+                    val srcs = sources
+                    withNotifications {
+                        handledTaskId = null
+                        taskId = BackgroundTasks.start(
+                            context = context,
+                            title = "Compress ${dest.name}",
+                            key = "create:" + destDir.absolutePath +
+                                ":" + dest.name
+                        ) { handle ->
+                            val result = DevTools.createArchive(
+                                srcs, dest, fmt,
+                                isCancelled = { handle.isCancelled() },
+                                onProgress = { entry, done, total ->
+                                    handle.progress(entry, done, total)
                                 }
                             )
-                        } catch (_: CancellationException) {
-                            dest.delete()
-                            onDone("Compress cancelled")
-                        } catch (e: Exception) {
-                            onDone("Compress failed: ${e.message}")
-                        } finally {
-                            running = false
+                            if (result.cancelled) {
+                                handle.noteCancelled()
+                                dest.delete()
+                                "Compress cancelled"
+                            } else {
+                                "Created ${dest.name} " +
+                                    "(${FileEntry.formatSize(dest.length())})"
+                            }
                         }
                     }
                 }) { Text("Compress") }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) {
+                Text(if (running) "Hide" else "Cancel")
+            }
         }
     )
 }
@@ -333,7 +398,8 @@ fun BatchRenameDialog(
     onDismiss: () -> Unit,
     onDone: (String) -> Unit
 ) {
-    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val withNotifications = rememberNotificationGate()
     var find by remember { mutableStateOf("") }
     var replace by remember { mutableStateOf("") }
     var useRegex by remember { mutableStateOf(false) }
@@ -351,6 +417,31 @@ fun BatchRenameDialog(
         )
     }
     val problems = remember(plans) { DevTools.renameProblems(plans) }
+    var taskId by remember {
+        mutableStateOf(
+            BackgroundTasks.findRunning("batchrename:")?.id
+        )
+    }
+    var handledTaskId by remember { mutableStateOf<Long?>(null) }
+    val task = taskId?.let { BackgroundTasks.tasks[it] }
+    val running = task?.isRunning == true
+
+    LaunchedEffect(task?.id, task?.status) {
+        val current = task ?: return@LaunchedEffect
+        if (current.isRunning || handledTaskId == current.id) {
+            return@LaunchedEffect
+        }
+        handledTaskId = current.id
+        onDone(
+            when (current.status) {
+                TaskStatus.SUCCEEDED, TaskStatus.CANCELLED ->
+                    current.resultMessage ?: "Renamed"
+                TaskStatus.FAILED ->
+                    "Batch rename failed: ${current.resultMessage}"
+                TaskStatus.RUNNING -> return@LaunchedEffect
+            }
+        )
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -414,23 +505,46 @@ fun BatchRenameDialog(
                         color = MaterialTheme.colorScheme.error
                     )
                 }
+                if (running) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    ToolProgress(task?.detail ?: "Renaming…", 0L, 0L)
+                }
             }
         },
         confirmButton = {
-            TextButton(
-                enabled = problems.isEmpty() && plans.any { it.changed },
-                onClick = {
-                    scope.launch {
-                        val renamed = withContext(Dispatchers.IO) {
-                            DevTools.applyBatchRename(plans)
+            if (!running) {
+                TextButton(
+                    enabled = problems.isEmpty() && plans.any { it.changed },
+                    onClick = {
+                        val toApply = plans
+                        withNotifications {
+                            handledTaskId = null
+                            taskId = BackgroundTasks.start(
+                                context = context,
+                                title = "Batch rename ${toApply.size} item(s)",
+                                key = "batchrename:" +
+                                    (files.firstOrNull()?.parent ?: "")
+                            ) { handle ->
+                                handle.progress(
+                                    "Renaming ${toApply.count { it.changed }} item(s)…",
+                                    0L, -1L
+                                )
+                                // No cancel poll in applyBatchRename:
+                                // a rename set is never interrupted
+                                // half-way; Hide is the way out.
+                                val renamed =
+                                    DevTools.applyBatchRename(toApply)
+                                "Renamed $renamed item(s)"
+                            }
                         }
-                        onDone("Renamed $renamed item(s)")
                     }
-                }
-            ) { Text("Rename") }
+                ) { Text("Rename") }
+            }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) {
+                Text(if (running) "Hide" else "Cancel")
+            }
         }
     )
 }
@@ -441,13 +555,36 @@ fun SplitMergeDialog(
     onDismiss: () -> Unit,
     onDone: (String) -> Unit
 ) {
-    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val withNotifications = rememberNotificationGate()
     val parts = remember(file.absolutePath) { DevTools.splitParts(file) }
     var partSizeMb by remember { mutableStateOf("100") }
-    var running by remember { mutableStateOf(false) }
-    var progress by remember { mutableStateOf(0L to 0L) }
-    var job by remember { mutableStateOf<Job?>(null) }
-    var cancelledFlag by remember { mutableStateOf(false) }
+    var taskId by remember {
+        mutableStateOf(
+            BackgroundTasks.findRunning("splitmerge:" + file.absolutePath)?.id
+        )
+    }
+    var handledTaskId by remember { mutableStateOf<Long?>(null) }
+    val task = taskId?.let { BackgroundTasks.tasks[it] }
+    val running = task?.isRunning == true
+    val progress = (task?.doneBytes ?: 0L) to
+        (task?.totalBytes?.takeIf { it > 0 } ?: 0L)
+
+    LaunchedEffect(task?.id, task?.status) {
+        val current = task ?: return@LaunchedEffect
+        if (current.isRunning || handledTaskId == current.id) {
+            return@LaunchedEffect
+        }
+        handledTaskId = current.id
+        onDone(
+            when (current.status) {
+                TaskStatus.SUCCEEDED, TaskStatus.CANCELLED ->
+                    current.resultMessage ?: "Done"
+                TaskStatus.FAILED -> "Failed: ${current.resultMessage}"
+                TaskStatus.RUNNING -> return@LaunchedEffect
+            }
+        )
+    }
 
     AlertDialog(
         onDismissRequest = { if (!running) onDismiss() },
@@ -487,63 +624,76 @@ fun SplitMergeDialog(
         },
         confirmButton = {
             if (running) {
-                TextButton(onClick = { cancelledFlag = true; job?.cancel() }) { Text("Cancel") }
+                TextButton(onClick = {
+                    taskId?.let { BackgroundTasks.cancel(it) }
+                }) { Text("Cancel") }
             } else {
                 TextButton(onClick = {
-                    running = true
-                    cancelledFlag = false
-                    job = scope.launch {
-                        try {
-                            val message = withContext(Dispatchers.IO) {
-                                if (parts.isNotEmpty()) {
-                                    val destName = file.name
-                                        .replace(Regex("\\.\\d{3}$"), "")
-                                    var dest = File(file.parentFile, destName)
-                                    if (dest.exists()) {
-                                        dest = File(
-                                            file.parentFile,
-                                            "$destName (merged)"
+                    val merge = parts.isNotEmpty()
+                    val partList = parts
+                    val sizeMb = partSizeMb
+                    withNotifications {
+                        handledTaskId = null
+                        taskId = BackgroundTasks.start(
+                            context = context,
+                            title = (if (merge) "Merge " else "Split ") +
+                                file.name,
+                            key = "splitmerge:" + file.absolutePath
+                        ) { handle ->
+                            if (merge) {
+                                val destName = file.name
+                                    .replace(Regex("\\.\\d{3}$"), "")
+                                var dest = File(file.parentFile, destName)
+                                if (dest.exists()) {
+                                    dest = File(
+                                        file.parentFile,
+                                        "$destName (merged)"
+                                    )
+                                }
+                                val existedBefore = dest.exists()
+                                try {
+                                    DevTools.mergeParts(
+                                        partList, dest,
+                                        isCancelled = {
+                                            handle.isCancelled()
+                                        },
+                                        onProgress = { done, total ->
+                                            handle.progress(
+                                                dest.name, done, total
+                                            )
+                                        }
+                                    )
+                                } catch (e: Exception) {
+                                    // Never leave a partial merge
+                                    // looking like the real file.
+                                    if (!existedBefore) dest.delete()
+                                    throw e
+                                }
+                                "Merged into ${dest.name} " +
+                                    "(${FileEntry.formatSize(dest.length())})"
+                            } else {
+                                val size = (sizeMb.toLongOrNull()
+                                    ?: 100L) * 1024 * 1024
+                                val created = DevTools.splitFile(
+                                    file, size,
+                                    isCancelled = { handle.isCancelled() },
+                                    onProgress = { done, total ->
+                                        handle.progress(
+                                            file.name, done, total
                                         )
                                     }
-                                    DevTools.mergeParts(
-                                        parts, dest,
-                                        isCancelled = { cancelledFlag },
-                                        onProgress = { done, total ->
-                                            scope.launch {
-                                                progress = done to total
-                                            }
-                                        }
-                                    )
-                                    "Merged into ${dest.name}"
-                                } else {
-                                    val size = (partSizeMb.toLongOrNull()
-                                        ?: 100L) * 1024 * 1024
-                                    val created = DevTools.splitFile(
-                                        file, size,
-                                        isCancelled = { cancelledFlag },
-                                        onProgress = { done, total ->
-                                            scope.launch {
-                                                progress = done to total
-                                            }
-                                        }
-                                    )
-                                    "Split into ${created.size} part(s)"
-                                }
+                                )
+                                "Split into ${created.size} part(s)"
                             }
-                            onDone(message)
-                        } catch (_: CancellationException) {
-                            onDone("Cancelled")
-                        } catch (e: Exception) {
-                            onDone("Failed: ${e.message}")
-                        } finally {
-                            running = false
                         }
                     }
                 }) { Text(if (parts.isNotEmpty()) "Merge" else "Split") }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) {
+                Text(if (running) "Hide" else "Cancel")
+            }
         }
     )
 }
@@ -837,66 +987,4 @@ fun PermissionEditorDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
-}
-
-/** Copy/move notification-panel progress (V1.0.8 Hide option). */
-object PasteNotifier {
-    private const val CHANNEL = "files_paste"
-    const val NOTIFICATION_ID = 4208
-
-    fun showProgress(
-        context: Context,
-        title: String,
-        currentName: String,
-        done: Long,
-        total: Long
-    ) {
-        val manager = context.getSystemService(
-            Context.NOTIFICATION_SERVICE
-        ) as NotificationManager
-        manager.createNotificationChannel(
-            NotificationChannel(
-                CHANNEL, "Copy / move",
-                NotificationManager.IMPORTANCE_LOW
-            )
-        )
-        val percent = if (total > 0) {
-            ((done * 100) / total).toInt().coerceIn(0, 100)
-        } else 0
-        val notification = NotificationCompat.Builder(context, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(title)
-            .setContentText("$currentName • $percent%")
-            .setProgress(100, percent, total <= 0)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .build()
-        runCatching { manager.notify(NOTIFICATION_ID, notification) }
-    }
-
-    fun showDone(context: Context, message: String) {
-        val manager = context.getSystemService(
-            Context.NOTIFICATION_SERVICE
-        ) as NotificationManager
-        manager.createNotificationChannel(
-            NotificationChannel(
-                CHANNEL, "Copy / move",
-                NotificationManager.IMPORTANCE_LOW
-            )
-        )
-        val notification = NotificationCompat.Builder(context, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_sys_download_done)
-            .setContentTitle("Files")
-            .setContentText(message)
-            .setAutoCancel(true)
-            .build()
-        runCatching { manager.notify(NOTIFICATION_ID, notification) }
-    }
-
-    fun cancel(context: Context) {
-        val manager = context.getSystemService(
-            Context.NOTIFICATION_SERVICE
-        ) as NotificationManager
-        manager.cancel(NOTIFICATION_ID)
-    }
 }

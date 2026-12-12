@@ -366,9 +366,7 @@ private suspend fun PointerInputScope.dragSelectLoop(
                 onDragRange(minOf(anchor, current)..maxOf(anchor, current), select)
             }
 
-            try {
-                run {
-                    // Edge auto-scroll: while the finger sits in an
+            // Edge auto-scroll: while the finger sits in an
                     // edge zone, scroll proportionally to proximity
                     // and re-map the still finger to whatever item
                     // slid under it. Only this child scrolls; the
@@ -403,11 +401,8 @@ private suspend fun PointerInputScope.dragSelectLoop(
                             if (!change.pressed) break
                             updateCurrent(change.position)
                         }
-                    } finally {
-                        autoScroll.cancel()
-                    }
-                }
             } finally {
+                autoScroll.cancel()
                 onDragEnd()
             }
         }

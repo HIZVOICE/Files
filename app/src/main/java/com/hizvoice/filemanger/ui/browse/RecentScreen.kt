@@ -73,11 +73,13 @@ import com.hizvoice.filemanger.data.ViewMode
 import com.hizvoice.filemanger.data.SortOrder
 import com.hizvoice.filemanger.data.TrashRepository
 import com.hizvoice.filemanger.ui.player.isMediaFile
+import com.hizvoice.filemanger.tasks.BackgroundTasks
+import com.hizvoice.filemanger.tasks.TaskProgressDialog
+import com.hizvoice.filemanger.tasks.TaskStatus
+import com.hizvoice.filemanger.tasks.rememberNotificationGate
 import com.hizvoice.filemanger.ui.share.ShareSheet
 import java.io.File
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -120,8 +122,17 @@ fun RecentScreen(
     )
     var clipboard by remember { mutableStateOf<List<File>>(emptyList()) }
     var clipboardMove by remember { mutableStateOf(false) }
-    var pasteProgress by remember { mutableStateOf<PasteProgress?>(null) }
-    var pasteJob by remember { mutableStateOf<Job?>(null) }
+    // V1.2.0: paste runs in BackgroundTasks like Browse — this
+    // dialog previously had no Hide at all and leaving the tab
+    // cancelled the copy. Hide backgrounds it with notification
+    // progress; returning reattaches to a running paste.
+    val withNotifications = rememberNotificationGate()
+    var pasteTaskId by remember {
+        mutableStateOf(BackgroundTasks.findRunning("paste:")?.id)
+    }
+    var pasteHandledTaskId by remember { mutableStateOf<Long?>(null) }
+    var pasteHidden by remember { mutableStateOf(pasteTaskId != null) }
+    val pasteTask = pasteTaskId?.let { BackgroundTasks.tasks[it] }
 
     // V1.0.5: floating pill menu + full chip sheet (see Browse).
     var pillEntry by remember { mutableStateOf<FileEntry?>(null) }
@@ -150,6 +161,31 @@ fun RecentScreen(
         RecentEntriesCache.clear()
         FolderStatsCache.clear()
         refreshKey++
+    }
+
+    LaunchedEffect(pasteTask?.id, pasteTask?.status) {
+        val task = pasteTask ?: return@LaunchedEffect
+        if (task.isRunning || pasteHandledTaskId == task.id) {
+            return@LaunchedEffect
+        }
+        pasteHandledTaskId = task.id
+        clipboard = emptyList()
+        selected.clear()
+        refresh()
+        if (!pasteHidden) {
+            showMessage(
+                when (task.status) {
+                    TaskStatus.SUCCEEDED ->
+                        (task.resultMessage ?: "Paste done") +
+                            " to Internal storage"
+                    TaskStatus.CANCELLED -> "Paste cancelled"
+                    TaskStatus.FAILED ->
+                        "Paste failed: ${task.resultMessage}"
+                    TaskStatus.RUNNING -> return@LaunchedEffect
+                }
+            )
+        }
+        pasteHidden = false
     }
 
     // Re-check All Files Access on resume; only a change reloads
@@ -242,24 +278,29 @@ fun RecentScreen(
 
     fun startPaste() {
         val sources = clipboard
-        if (sources.isEmpty()) return
+        if (sources.isEmpty() || pasteTask?.isRunning == true) return
         val move = clipboardMove
-        pasteJob = scope.launch {
-            try {
-                val result = withContext(Dispatchers.IO) {
-                    pasteFiles(sources, internalRoot, move) { progress ->
-                        withContext(Dispatchers.Main) { pasteProgress = progress }
-                    }
+        val title = (if (move) "Move " else "Copy ") +
+            if (sources.size == 1) {
+                sources.first().name
+            } else {
+                "${sources.size} items"
+            }
+        withNotifications {
+            pasteHidden = false
+            pasteHandledTaskId = null
+            pasteTaskId = BackgroundTasks.start(
+                context = context,
+                title = title,
+                key = "paste:" + internalRoot.absolutePath
+            ) { handle ->
+                pasteFiles(sources, internalRoot, move) { progress ->
+                    handle.progress(
+                        progress.currentName,
+                        progress.copiedBytes,
+                        progress.totalBytes
+                    )
                 }
-                pasteProgress = null
-                clipboard = emptyList()
-                selected.clear()
-                refresh()
-                showMessage("$result to Internal storage")
-            } catch (_: CancellationException) {
-                pasteProgress = null
-                refresh()
-                showMessage("Paste cancelled")
             }
         }
     }
@@ -680,27 +721,16 @@ fun RecentScreen(
         )
     }
 
-    pasteProgress?.let { progress ->
-        AlertDialog(
-            onDismissRequest = {},
-            title = { Text(if (clipboardMove) "Moving…" else "Copying…") },
-            text = {
-                Column {
-                    Text(progress.currentName, style = MaterialTheme.typography.bodyMedium)
-                    Spacer(modifier = Modifier.height(8.dp))
-                    LinearProgressIndicator(
-                        progress = { progress.fraction },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Text(
-                        "${FileEntry.formatSize(progress.copiedBytes)} of ${FileEntry.formatSize(progress.totalBytes)}",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
+    pasteTask?.takeIf { it.isRunning && !pasteHidden }?.let { task ->
+        TaskProgressDialog(
+            state = task,
+            onHide = {
+                pasteHidden = true
+                clipboard = emptyList()
+                selected.clear()
+                showMessage("Continuing in notification panel")
             },
-            confirmButton = {
-                TextButton(onClick = { pasteJob?.cancel() }) { Text("Cancel") }
-            }
+            onCancel = { BackgroundTasks.cancel(task.id) }
         )
     }
 

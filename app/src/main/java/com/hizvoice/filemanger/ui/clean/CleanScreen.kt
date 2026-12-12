@@ -94,22 +94,34 @@ fun CleanScreen(onBarVisibilityChange: (Boolean) -> Unit = {}) {
     when (openTool) {
         CleanToolKind.JUNK -> {
             BackHandler { openTool = null }
-            JunkScreen(onBack = { openTool = null })
+            JunkScreen(
+                onBack = { openTool = null },
+                onBarVisibilityChange = onBarVisibilityChange
+            )
             return
         }
         CleanToolKind.DUPLICATES -> {
             BackHandler { openTool = null }
-            DuplicatesScreen(onBack = { openTool = null })
+            DuplicatesScreen(
+                onBack = { openTool = null },
+                onBarVisibilityChange = onBarVisibilityChange
+            )
             return
         }
         CleanToolKind.TRASH -> {
             BackHandler { openTool = null }
-            TrashScreen(onBack = { openTool = null })
+            TrashScreen(
+                onBack = { openTool = null },
+                onBarVisibilityChange = onBarVisibilityChange
+            )
             return
         }
         CleanToolKind.GROUP -> {
             BackHandler { openTool = null }
-            GroupFilesScreen(onBack = { openTool = null })
+            GroupFilesScreen(
+                onBack = { openTool = null },
+                onBarVisibilityChange = onBarVisibilityChange
+            )
             return
         }
         else -> { }

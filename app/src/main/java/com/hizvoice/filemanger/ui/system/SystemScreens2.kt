@@ -54,12 +54,28 @@ import com.hizvoice.filemanger.system.createSymlink
 import com.hizvoice.filemanger.system.resolveLinkTarget
 import com.hizvoice.filemanger.system.scanStorage
 import com.hizvoice.filemanger.system.symlinkInfo
+import com.hizvoice.filemanger.tasks.BackgroundTasks
+import com.hizvoice.filemanger.tasks.TaskProgressRow
+import com.hizvoice.filemanger.tasks.TaskStatus
+import com.hizvoice.filemanger.tasks.rememberNotificationGate
+import com.hizvoice.filemanger.ui.browse.pasteFiles
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 // ---- Storage analyzer -------------------------------------------------
+
+/**
+ * Last completed storage scan + its task, process-lifetime so the
+ * scan (V1.2.0 BackgroundTasks) survives leaving the screen:
+ * Hide/back no longer cancels it, and reopening shows the running
+ * progress or the finished report instead of rescanning.
+ */
+private object StorageScanCache {
+    @Volatile
+    var report: StorageReport? = null
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -69,29 +85,111 @@ fun StorageAnalyzerScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var report by remember { mutableStateOf<StorageReport?>(null) }
+    val withNotifications = rememberNotificationGate()
+    var report by remember { mutableStateOf(StorageScanCache.report) }
     var message by remember { mutableStateOf<String?>(null) }
     var refreshKey by remember { mutableIntStateOf(0) }
-    LaunchedEffect(refreshKey) {
-        report = null
-        report = withContext(Dispatchers.IO) {
-            scanStorage(
+    var taskId by remember {
+        mutableStateOf(BackgroundTasks.findRunning("storage-analyzer")?.id)
+    }
+    var handledTaskId by remember { mutableStateOf<Long?>(null) }
+    var hidden by remember { mutableStateOf(false) }
+    val task = taskId?.let { BackgroundTasks.tasks[it] }
+    val scanning = task?.isRunning == true
+
+    fun startScan() {
+        if (scanning) return
+        val showHidden = Settings.showHidden(context)
+        handledTaskId = null
+        hidden = false
+        taskId = BackgroundTasks.start(
+            context = context,
+            title = "Storage analyzer scan",
+            key = "storage-analyzer"
+        ) { handle ->
+            handle.progress("Scanning internal storage…", 0L, -1L)
+            val result = scanStorage(
                 FileRepository.internalStorageRoot(),
-                Settings.showHidden(context)
+                showHidden
             )
+            // scanStorage has no cancel poll: a cancel during the
+            // walk discards the result here instead of caching it.
+            handle.throwIfCancelled()
+            StorageScanCache.report = result
+            "Scanned ${FileEntry.formatSize(result.totalBytes)} " +
+                "of files in internal storage"
         }
     }
+
+    // First entry with no cached report (or an explicit refresh
+    // after trashing a large file) starts a scan; reopening with
+    // a cached report or a running scan does not rescan.
+    LaunchedEffect(refreshKey) {
+        if (refreshKey > 0) {
+            report = null
+            StorageScanCache.report = null
+            startScan()
+        } else if (report == null && !scanning) {
+            startScan()
+        }
+    }
+
+    LaunchedEffect(task?.id, task?.status) {
+        val current = task ?: return@LaunchedEffect
+        if (current.isRunning || handledTaskId == current.id) {
+            return@LaunchedEffect
+        }
+        handledTaskId = current.id
+        when (current.status) {
+            TaskStatus.SUCCEEDED -> report = StorageScanCache.report
+            TaskStatus.CANCELLED -> message = "Scan cancelled"
+            TaskStatus.FAILED ->
+                message = "Scan failed: ${current.resultMessage}"
+            TaskStatus.RUNNING -> Unit
+        }
+        hidden = false
+    }
+
     Scaffold(topBar = { SystemTopBar("Storage analyzer", onBack) }) { padding ->
         val r = report
         if (r == null) {
             Column(
-                Modifier.fillMaxSize().padding(padding),
+                Modifier.fillMaxSize().padding(padding)
+                    .padding(horizontal = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                CircularProgressIndicator()
-                Spacer(Modifier.height(8.dp))
-                Text("Scanning internal storage…")
+                val currentTask = task
+                if (scanning && currentTask != null && !hidden) {
+                    Text("Scanning internal storage…")
+                    Spacer(Modifier.height(16.dp))
+                    TaskProgressRow(
+                        state = currentTask,
+                        onHide = {
+                            // Hide = leave; scan continues with
+                            // notification progress/completion.
+                            withNotifications {
+                                hidden = true
+                                onBack()
+                            }
+                        },
+                        onCancel = {
+                            BackgroundTasks.cancel(currentTask.id)
+                        }
+                    )
+                } else {
+                    CircularProgressIndicator()
+                    Spacer(Modifier.height(8.dp))
+                    Text(message ?: "Scanning internal storage…")
+                    if (!scanning) {
+                        Spacer(Modifier.height(16.dp))
+                        PillButton(
+                            label = "Scan again",
+                            onClick = { refreshKey++ },
+                            filled = true
+                        )
+                    }
+                }
             }
             return@Scaffold
         }
@@ -184,39 +282,10 @@ private fun SizedRow(item: SizedItem, total: Long, onClick: () -> Unit) {
 
 // ---- Dual pane --------------------------------------------------------
 
-private fun copyRecursively(src: File, dest: File): Boolean {
-    return try {
-        if (src.isDirectory) {
-            dest.mkdirs()
-            src.listFiles()?.all { copyRecursively(it, File(dest, it.name)) } ?: true
-        } else {
-            dest.parentFile?.mkdirs()
-            src.inputStream().use { i -> dest.outputStream().use { i.copyTo(it) } }
-            true
-        }
-    } catch (_: Exception) {
-        false
-    }
-}
-
-private fun uniqueIn(dir: File, name: String): File {
-    var candidate = File(dir, name)
-    if (!candidate.exists()) return candidate
-    val base = name.substringBeforeLast('.', name)
-    val ext = name.substringAfterLast('.', "")
-    var i = 1
-    while (candidate.exists()) {
-        candidate = File(dir, if (ext.isEmpty()) "$base ($i)" else "$base ($i).$ext")
-        i++
-    }
-    return candidate
-}
-
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun DualPaneScreen(onBack: () -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val root = remember { FileRepository.internalStorageRoot() }
     val showHidden = remember { Settings.showHidden(context) }
     var dirA by remember { mutableStateOf(root) }
@@ -227,26 +296,70 @@ fun DualPaneScreen(onBack: () -> Unit) {
     var message by remember { mutableStateOf<String?>(null) }
     var refreshKey by remember { mutableIntStateOf(0) }
 
+    // V1.2.0: transfers run in BackgroundTasks with the same
+    // chunked, cancellable paste engine as Browse (before: a
+    // silent scope-bound recursive copy with no progress, no
+    // cancel, cancelled by leaving the screen). Hide collapses
+    // the progress row; notification carries progress/completion.
+    val withNotifications = rememberNotificationGate()
+    var transferTaskId by remember {
+        mutableStateOf(BackgroundTasks.findRunning("paste:")?.id)
+    }
+    var transferHandledTaskId by remember { mutableStateOf<Long?>(null) }
+    var transferHidden by remember {
+        mutableStateOf(transferTaskId != null)
+    }
+    val transferTask = transferTaskId?.let { BackgroundTasks.tasks[it] }
+
+    LaunchedEffect(transferTask?.id, transferTask?.status) {
+        val current = transferTask ?: return@LaunchedEffect
+        if (current.isRunning || transferHandledTaskId == current.id) {
+            return@LaunchedEffect
+        }
+        transferHandledTaskId = current.id
+        selectedA = null
+        selectedB = null
+        refreshKey++
+        if (!transferHidden) {
+            message = when (current.status) {
+                TaskStatus.SUCCEEDED -> current.resultMessage
+                TaskStatus.CANCELLED -> "Transfer cancelled"
+                TaskStatus.FAILED ->
+                    "Transfer failed: ${current.resultMessage}"
+                TaskStatus.RUNNING -> null
+            }
+        }
+        transferHidden = false
+    }
+
     fun transfer(from: File?, destDir: File, move: Boolean) {
         if (from == null) {
             message = "Long-press a file or folder to select it first."
             return
         }
-        scope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                val dest = uniqueIn(destDir, from.name)
-                val copied = copyRecursively(from, dest)
-                if (copied && move) from.deleteRecursively()
-                copied
+        if (transferTask?.isRunning == true) {
+            message = "A transfer is already running — Hide it or " +
+                "wait for it to finish."
+            return
+        }
+        withNotifications {
+            transferHidden = false
+            transferHandledTaskId = null
+            transferTaskId = BackgroundTasks.start(
+                context = context,
+                title = (if (move) "Move " else "Copy ") + from.name,
+                key = "paste:" + destDir.absolutePath
+            ) { handle ->
+                val result = pasteFiles(listOf(from), destDir, move) {
+                    progress ->
+                    handle.progress(
+                        progress.currentName,
+                        progress.copiedBytes,
+                        progress.totalBytes
+                    )
+                }
+                "$result → ${destDir.name}"
             }
-            message = if (ok) {
-                "${if (move) "Moved" else "Copied"} ${from.name} → ${destDir.name}"
-            } else {
-                "Transfer failed for ${from.name}"
-            }
-            selectedA = null
-            selectedB = null
-            refreshKey++
         }
     }
 
@@ -328,6 +441,20 @@ fun DualPaneScreen(onBack: () -> Unit) {
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                 )
             }
+            transferTask?.takeIf { it.isRunning && !transferHidden }
+                ?.let { current ->
+                    Column(
+                        Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                    ) {
+                        TaskProgressRow(
+                            state = current,
+                            onHide = { transferHidden = true },
+                            onCancel = {
+                                BackgroundTasks.cancel(current.id)
+                            }
+                        )
+                    }
+                }
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),

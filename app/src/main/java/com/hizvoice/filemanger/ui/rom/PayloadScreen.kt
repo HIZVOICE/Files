@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -19,7 +18,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -31,22 +29,23 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.hizvoice.filemanger.data.FileEntry
 import com.hizvoice.filemanger.rom.PayloadBin
 import com.hizvoice.filemanger.rom.PayloadExtractor
 import com.hizvoice.filemanger.rom.PayloadInfo
 import com.hizvoice.filemanger.rom.PayloadPartition
+import com.hizvoice.filemanger.tasks.BackgroundTasks
+import com.hizvoice.filemanger.tasks.TaskProgressRow
+import com.hizvoice.filemanger.tasks.TaskStatus
+import com.hizvoice.filemanger.tasks.rememberNotificationGate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * payload.bin screen (V1.0 listing, V1.0.4 extraction): header facts,
@@ -54,6 +53,14 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Download/FilesPayload/<name>/ with progress, cancel, and SHA-256
  * verification against the manifest. Delta partitions (source ops)
  * are labelled and skipped honestly.
+ *
+ * V1.2.0: extraction runs in BackgroundTasks, not this screen's
+ * scope — Hide collapses the progress row (and leaving the screen
+ * no longer cancels a multi-GB extract); notification progress +
+ * completion summary carry it. Reopening the same payload
+ * reattaches to the running task (per-partition status lines are
+ * screen-local and restart, the progress detail names the current
+ * partition).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -65,15 +72,37 @@ fun PayloadScreen(file: File, onBack: () -> Unit) {
         parseDone = true
     }
 
-    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val withNotifications = rememberNotificationGate()
     val statuses = remember { mutableStateMapOf<String, String>() }
-    var running by remember { mutableStateOf(false) }
-    var currentName by remember { mutableStateOf("") }
-    var progressFraction by remember { mutableStateOf(0f) }
-    var progressText by remember { mutableStateOf("") }
     var summary by remember { mutableStateOf("") }
-    var job by remember { mutableStateOf<Job?>(null) }
-    val cancelFlag = remember { AtomicBoolean(false) }
+    var taskId by remember {
+        mutableStateOf(
+            BackgroundTasks.findRunning("payload:" + file.absolutePath)?.id
+        )
+    }
+    var handledTaskId by remember { mutableStateOf<Long?>(null) }
+    var hidden by remember { mutableStateOf(false) }
+    val task = taskId?.let { BackgroundTasks.tasks[it] }
+    val running = task?.isRunning == true
+
+    LaunchedEffect(task?.id, task?.status) {
+        val current = task ?: return@LaunchedEffect
+        if (current.isRunning || handledTaskId == current.id) {
+            return@LaunchedEffect
+        }
+        handledTaskId = current.id
+        if (!hidden) {
+            summary = when (current.status) {
+                TaskStatus.SUCCEEDED, TaskStatus.CANCELLED ->
+                    current.resultMessage ?: ""
+                TaskStatus.FAILED ->
+                    "Extraction failed: ${current.resultMessage}"
+                TaskStatus.RUNNING -> ""
+            }
+        }
+        hidden = false
+    }
 
     fun outputDir(): File {
         val base = if (file.name.equals("payload.bin", ignoreCase = true)) {
@@ -93,55 +122,71 @@ fun PayloadScreen(file: File, onBack: () -> Unit) {
     fun startExtraction(targets: List<PayloadPartition>) {
         val loaded = info ?: return
         if (running) return
-        cancelFlag.set(false)
-        running = true
-        summary = ""
         val dir = outputDir()
-        job = scope.launch {
-            var done = 0
-            var failed = 0
-            var skipped = 0
-            var totalBytes = 0L
-            val totalWork = targets.filter { it.isExtractable }
-                .sumOf { it.sizeBytes }.coerceAtLeast(1L)
-            var completedWork = 0L
-            try {
+        val title = if (targets.size == 1) {
+            "Extract ${targets.first().name} from ${file.name}"
+        } else {
+            "Extract payload ${file.name}"
+        }
+        withNotifications {
+            summary = ""
+            hidden = false
+            handledTaskId = null
+            taskId = BackgroundTasks.start(
+                context = context,
+                title = title,
+                key = "payload:" + file.absolutePath
+            ) { handle ->
+                var done = 0
+                var failed = 0
+                var skipped = 0
+                var totalBytes = 0L
+                val totalWork = targets.filter { it.isExtractable }
+                    .sumOf { it.sizeBytes }.coerceAtLeast(1L)
+                var completedWork = 0L
                 for (partition in targets) {
-                    if (cancelFlag.get()) break
+                    if (handle.isCancelled()) break
                     if (!partition.isExtractable) {
                         skipped++
                         statuses[partition.name] =
-                            "Skipped — needs delta ops (${partition.unsupportedOps.joinToString()})"
+                            "Skipped — needs delta ops " +
+                                "(${partition.unsupportedOps.joinToString()})"
                         continue
                     }
-                    currentName = partition.name
                     statuses[partition.name] = "Extracting…"
-                    val safeName = partition.name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    val safeName = partition.name
+                        .replace(Regex("[^A-Za-z0-9._-]"), "_")
                     val outFile = File(dir, "$safeName.img")
                     try {
-                        val result = withContext(Dispatchers.IO) {
-                            PayloadExtractor.extract(
-                                payload = file,
-                                info = loaded,
-                                partition = partition,
-                                outFile = outFile,
-                                isCancelled = { cancelFlag.get() },
-                                onProgress = { written, total ->
-                                    val overall = if (total > 0) {
-                                        (completedWork + partition.sizeBytes * written / total)
-                                            .toFloat() / totalWork.toFloat()
-                                    } else 0f
-                                    progressFraction = overall.coerceIn(0f, 1f)
-                                    progressText =
-                                        "${partition.name}: ${FileEntry.formatSize(written)} / " +
-                                            FileEntry.formatSize(total)
+                        val result = PayloadExtractor.extract(
+                            payload = file,
+                            info = loaded,
+                            partition = partition,
+                            outFile = outFile,
+                            isCancelled = { handle.isCancelled() },
+                            onProgress = { written, total ->
+                                val overallDone = if (total > 0) {
+                                    completedWork +
+                                        partition.sizeBytes * written / total
+                                } else {
+                                    completedWork
                                 }
-                            )
-                        }
+                                handle.progress(
+                                    "${partition.name}: " +
+                                        "${FileEntry.formatSize(written)} / " +
+                                        FileEntry.formatSize(total),
+                                    overallDone,
+                                    totalWork
+                                )
+                            }
+                        )
                         done++
                         totalBytes += result.sizeBytes
                         statuses[partition.name] = buildString {
-                            append("Done — ${FileEntry.formatSize(result.sizeBytes)}")
+                            append(
+                                "Done — " +
+                                    FileEntry.formatSize(result.sizeBytes)
+                            )
                             append(
                                 when (result.hashVerified) {
                                     true -> " · SHA-256 verified ✓"
@@ -152,28 +197,36 @@ fun PayloadScreen(file: File, onBack: () -> Unit) {
                         }
                     } catch (e: PayloadExtractor.CancelledException) {
                         statuses[partition.name] = "Cancelled"
+                        handle.noteCancelled()
                         break
                     } catch (e: CancellationException) {
                         statuses[partition.name] = "Cancelled"
+                        handle.noteCancelled()
                         break
                     } catch (e: Exception) {
                         failed++
-                        statuses[partition.name] = "Failed — ${e.message ?: e.javaClass.simpleName}"
+                        statuses[partition.name] =
+                            "Failed — ${e.message ?: e.javaClass.simpleName}"
                     }
                     completedWork += partition.sizeBytes
-                    progressFraction =
-                        (completedWork.toFloat() / totalWork.toFloat()).coerceIn(0f, 1f)
-                }
-            } finally {
-                running = false
-                currentName = ""
-                progressText = ""
-                summary = buildString {
-                    append(
-                        if (cancelFlag.get()) "Extraction cancelled. "
-                        else "Extraction finished. "
+                    handle.progress(
+                        partition.name, completedWork, totalWork
                     )
-                    append("$done extracted (${FileEntry.formatSize(totalBytes)})")
+                }
+                if (handle.isCancelled()) handle.noteCancelled()
+                if (done == 0 && failed > 0) handle.noteFailed()
+                buildString {
+                    append(
+                        if (handle.isCancelled()) {
+                            "Extraction cancelled. "
+                        } else {
+                            "Extraction finished. "
+                        }
+                    )
+                    append(
+                        "$done extracted " +
+                            "(${FileEntry.formatSize(totalBytes)})"
+                    )
                     if (skipped > 0) append(", $skipped skipped (delta)")
                     if (failed > 0) append(", $failed failed")
                     append(".\nFolder: ${dir.absolutePath}")
@@ -252,27 +305,16 @@ fun PayloadScreen(file: File, onBack: () -> Unit) {
                             ) {
                                 Text("Extract all")
                             }
-                            if (running) {
-                                Spacer(modifier = Modifier.width(12.dp))
-                                OutlinedButton(onClick = {
-                                    cancelFlag.set(true)
-                                    job?.cancel()
-                                }) {
-                                    Text("Cancel")
-                                }
-                            }
                         }
-                        if (running) {
+                        val currentTask = task
+                        if (running && !hidden && currentTask != null) {
                             Spacer(modifier = Modifier.height(12.dp))
-                            LinearProgressIndicator(
-                                progress = { progressFraction },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                progressText.ifEmpty { "Extracting $currentName…" },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            TaskProgressRow(
+                                state = currentTask,
+                                onHide = { hidden = true },
+                                onCancel = {
+                                    BackgroundTasks.cancel(currentTask.id)
+                                }
                             )
                         }
                         if (summary.isNotEmpty()) {

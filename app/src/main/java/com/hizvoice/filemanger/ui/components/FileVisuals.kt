@@ -3,6 +3,9 @@ package com.hizvoice.filemanger.ui.components
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.media.MediaMetadataRetriever
 import android.media.ThumbnailUtils
 import android.util.Size
@@ -42,6 +45,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
@@ -182,12 +186,79 @@ private fun loadArtwork(file: File): Bitmap? = try {
     null
 }
 
+/**
+ * Small in-memory cache of APK app icons (path -> bitmap,
+ * null = unparseable). Same cap/shape as the video/artwork caches.
+ */
+private object ApkIconCache {
+    private const val MAX_ENTRIES = 60
+    private val cache = LinkedHashMap<String, Bitmap?>()
+
+    @Synchronized
+    fun get(path: String): Bitmap?? = if (cache.containsKey(path)) cache[path] else null
+
+    @Synchronized
+    fun has(path: String): Boolean = cache.containsKey(path)
+
+    @Synchronized
+    fun put(path: String, bitmap: Bitmap?) {
+        cache[path] = bitmap
+        while (cache.size > MAX_ENTRIES) {
+            cache.remove(cache.keys.first())
+        }
+    }
+}
+
+private fun drawableToBitmap(drawable: Drawable): Bitmap? = try {
+    if (drawable is BitmapDrawable && drawable.bitmap != null) {
+        drawable.bitmap
+    } else {
+        val size = 144
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        drawable.setBounds(0, 0, size, size)
+        drawable.draw(canvas)
+        bitmap
+    }
+} catch (_: Exception) {
+    null
+}
+
+/**
+ * Real app icon from a plain .apk (archive parse, off the main
+ * thread at the call site). Bundles (xapk/apks/apkm) keep the
+ * Android type icon: their icon lives in the inner base.apk and
+ * extracting it per thumbnail is not worth the IO. Works for
+ * Trash copies too — the stored name keeps the .apk extension.
+ */
+@Suppress("DEPRECATION")
+private fun loadApkIcon(context: Context, file: File): Bitmap? = try {
+    val pm = context.packageManager
+    val info = pm.getPackageArchiveInfo(file.absolutePath, 0)
+    val appInfo = info?.applicationInfo
+    if (appInfo == null) {
+        null
+    } else {
+        // Archive ApplicationInfo needs source paths for its icon
+        // (same fix as SystemTools.loadApkDetails).
+        appInfo.sourceDir = file.absolutePath
+        appInfo.publicSourceDir = file.absolutePath
+        drawableToBitmap(appInfo.loadIcon(pm))
+    }
+} catch (_: Exception) {
+    null
+}
+
 @Composable
-private fun IconBox(icon: ImageVector, modifier: Modifier = Modifier) {
+private fun IconBox(
+    icon: ImageVector,
+    modifier: Modifier = Modifier,
+    size: Dp = 44.dp
+) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .size(44.dp)
+            .size(size)
             .clip(RoundedCornerShape(10.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
     ) {
@@ -195,35 +266,44 @@ private fun IconBox(icon: ImageVector, modifier: Modifier = Modifier) {
             icon,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(24.dp)
+            modifier = Modifier.size(size * 0.55f)
         )
     }
 }
 
 /**
  * Leading visual for a file row (V1.0.2): real thumbnails for
- * images and videos, embedded artwork for audio, and a distinct
- * type icon in a tinted container for everything else. Fixed 44dp
- * so row height stays consistent. Thumbnails load async via Coil
- * (cached); the type icon shows behind while loading and on error.
+ * images and videos, embedded artwork for audio, the real app
+ * icon for plain APKs, and a distinct type icon in a tinted
+ * container for everything else. 44dp by default so row height
+ * stays consistent; deletion-candidate screens (Junk /
+ * Duplicates / Group files / Trash, and Smart Cleaner next)
+ * pass a larger [size] so nothing is deleted sight-unseen.
+ * Thumbnails load async (Coil / IO dispatcher, all cached);
+ * the type icon shows behind while loading and on error, so a
+ * missing/unreadable file degrades to its type icon.
  */
 @Composable
-fun FileLeadingVisual(entry: FileEntry, modifier: Modifier = Modifier) {
+fun FileLeadingVisual(
+    entry: FileEntry,
+    modifier: Modifier = Modifier,
+    size: Dp = 44.dp
+) {
     val context = LocalContext.current
     val shape = RoundedCornerShape(10.dp)
     when {
-        entry.isDirectory -> IconBox(Icons.Filled.Folder, modifier)
+        entry.isDirectory -> IconBox(Icons.Filled.Folder, modifier, size)
 
         entry.extension in IMAGE_EXTENSIONS -> {
-            Box(modifier = modifier.size(44.dp)) {
-                IconBox(Icons.Filled.Image)
+            Box(modifier = modifier.size(size)) {
+                IconBox(Icons.Filled.Image, size = size)
                 AsyncImage(
                     model = Uri.fromFile(entry.file),
                     imageLoader = thumbnailLoader(context),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(size)
                         .clip(shape)
                 )
             }
@@ -241,8 +321,8 @@ fun FileLeadingVisual(entry: FileEntry, modifier: Modifier = Modifier) {
                     value = loaded
                 }
             }
-            Box(modifier = modifier.size(44.dp)) {
-                IconBox(Icons.Filled.VideoFile)
+            Box(modifier = modifier.size(size)) {
+                IconBox(Icons.Filled.VideoFile, size = size)
                 val bitmap = thumbnail
                 if (bitmap != null) {
                     Image(
@@ -250,7 +330,7 @@ fun FileLeadingVisual(entry: FileEntry, modifier: Modifier = Modifier) {
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(size)
                             .clip(shape)
                     )
                 }
@@ -258,7 +338,7 @@ fun FileLeadingVisual(entry: FileEntry, modifier: Modifier = Modifier) {
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .size(16.dp)
+                        .size(size * 0.36f)
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.primary)
                 ) {
@@ -266,7 +346,7 @@ fun FileLeadingVisual(entry: FileEntry, modifier: Modifier = Modifier) {
                         Icons.Filled.PlayArrow,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(11.dp)
+                        modifier = Modifier.size(size * 0.25f)
                     )
                 }
             }
@@ -291,14 +371,44 @@ fun FileLeadingVisual(entry: FileEntry, modifier: Modifier = Modifier) {
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = modifier
-                        .size(44.dp)
+                        .size(size)
                         .clip(shape)
                 )
             } else {
-                IconBox(Icons.Filled.Audiotrack, modifier)
+                IconBox(Icons.Filled.Audiotrack, modifier, size)
             }
         }
 
-        else -> IconBox(typeIcon(entry), modifier)
+        entry.extension == "apk" -> {
+            val path = entry.file.absolutePath
+            val icon by produceState<Bitmap?>(
+                initialValue = ApkIconCache.get(path),
+                key1 = path
+            ) {
+                if (!ApkIconCache.has(path)) {
+                    val loaded = withContext(Dispatchers.IO) {
+                        loadApkIcon(context, entry.file)
+                    }
+                    ApkIconCache.put(path, loaded)
+                    value = loaded
+                }
+            }
+            Box(modifier = modifier.size(size)) {
+                IconBox(Icons.Filled.Android, size = size)
+                val bitmap = icon
+                if (bitmap != null) {
+                    Image(
+                        bitmap = bitmap.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(size)
+                            .clip(shape)
+                    )
+                }
+            }
+        }
+
+        else -> IconBox(typeIcon(entry), modifier, size)
     }
 }

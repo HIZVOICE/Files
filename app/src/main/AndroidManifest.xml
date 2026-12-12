@@ -86,6 +86,14 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- V1.2.0: background-task foreground service — extract /
+             compress / checksum / split-merge / payload / copy-move
+             keep running (Hide) with notification progress. -->
+        <service
+            android:name=".tasks.TaskService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <!-- V1.0.2: Media3 playback service — audio keeps playing in
              the background with a media notification (artwork +
              transport controls). Exported for the media session. -->

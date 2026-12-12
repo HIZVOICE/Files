@@ -67,6 +67,8 @@ import com.hizvoice.filemanger.system.ApkDetails
 import com.hizvoice.filemanger.system.InstalledApp
 import com.hizvoice.filemanger.system.QueryResult
 import com.hizvoice.filemanger.system.backupAppApks
+import com.hizvoice.filemanger.tasks.BackgroundTasks
+import com.hizvoice.filemanger.tasks.rememberNotificationGate
 import com.hizvoice.filemanger.system.databaseTables
 import com.hizvoice.filemanger.system.isWriteQuery
 import com.hizvoice.filemanger.system.loadApkDetails
@@ -248,6 +250,7 @@ fun AppManagerScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val rootEnabled = remember { Settings.rootEnabled(context) }
+    val withNotifications = rememberNotificationGate()
     var apps by remember { mutableStateOf<List<InstalledApp>?>(null) }
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("User") }
@@ -359,15 +362,44 @@ fun AppManagerScreen(onBack: () -> Unit) {
                             label = label,
                             onClick = {
                                 when (label) {
-                                    "Backup APK" -> scope.launch {
+                                    "Backup APK" -> {
+                                        // V1.2.0: background task —
+                                        // leaving this screen no
+                                        // longer cancels the copy;
+                                        // completion notification
+                                        // carries the destination.
+                                        // backupAppApks has no
+                                        // progress/cancel poll, so
+                                        // progress is indeterminate.
                                         val dest = File(
-                                            FileRepository.downloadsDir(), "FilesAppBackup"
+                                            FileRepository.downloadsDir(),
+                                            "FilesAppBackup"
                                         )
-                                        val n = withContext(Dispatchers.IO) {
-                                            backupAppApks(app, dest)
+                                        val target = app
+                                        withNotifications {
+                                            BackgroundTasks.start(
+                                                context = context,
+                                                title = "Backup APK " +
+                                                    target.name,
+                                                key = "apkbackup:" +
+                                                    target.packageName
+                                            ) { handle ->
+                                                handle.progress(
+                                                    target.packageName,
+                                                    0L, -1L
+                                                )
+                                                val n = backupAppApks(
+                                                    target, dest
+                                                )
+                                                handle.throwIfCancelled()
+                                                "Backed up $n APK file(s) to " +
+                                                    "Download/FilesAppBackup/" +
+                                                    "${target.packageName}/"
+                                            }
+                                            message = "Backing up " +
+                                                "${target.name} in the " +
+                                                "background…"
                                         }
-                                        message = "Backed up $n APK file(s) to " +
-                                            "Download/FilesAppBackup/${app.packageName}/"
                                         selected = null
                                     }
                                     "App info" -> {

@@ -135,7 +135,10 @@ import com.hizvoice.filemanger.ui.tools.BatchRenameDialog
 import com.hizvoice.filemanger.ui.tools.BookmarksDialog
 import com.hizvoice.filemanger.ui.tools.ChecksumDialog
 import com.hizvoice.filemanger.ui.tools.CreateArchiveDialog
-import com.hizvoice.filemanger.ui.tools.PasteNotifier
+import com.hizvoice.filemanger.tasks.BackgroundTasks
+import com.hizvoice.filemanger.tasks.TaskProgressDialog
+import com.hizvoice.filemanger.tasks.TaskStatus
+import com.hizvoice.filemanger.tasks.rememberNotificationGate
 import com.hizvoice.filemanger.ui.tools.PermissionEditorDialog
 import com.hizvoice.filemanger.ui.tools.RemountDialog
 import com.hizvoice.filemanger.ui.tools.SplitMergeDialog
@@ -144,7 +147,6 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -231,8 +233,18 @@ fun BrowseScreen(
     // Clipboard for Copy / Move -> Paste
     var clipboard by remember { mutableStateOf<List<File>>(emptyList()) }
     var clipboardMove by remember { mutableStateOf(false) }
-    var pasteProgress by remember { mutableStateOf<PasteProgress?>(null) }
-    var pasteJob by remember { mutableStateOf<Job?>(null) }
+    // V1.2.0: paste runs in BackgroundTasks (app scope + foreground
+    // service). Before, Hide only hid the dialog — the job lived in
+    // this composition, so leaving Browse/tab-switching cancelled
+    // the copy and there was no Cancel in the notification. Now
+    // Hide truly backgrounds it; returning to Browse reattaches
+    // to a still-running paste and shows its progress again.
+    val withNotifications = rememberNotificationGate()
+    var pasteTaskId by remember {
+        mutableStateOf(BackgroundTasks.findRunning("paste:")?.id)
+    }
+    var pasteHandledTaskId by remember { mutableStateOf<Long?>(null) }
+    val pasteTask = pasteTaskId?.let { BackgroundTasks.tasks[it] }
 
     var renameTarget by remember { mutableStateOf<FileEntry?>(null) }
     // V1.0.5: floating pill menu target (⋮ tap) + full chip sheet
@@ -258,7 +270,9 @@ fun BrowseScreen(
     var showRemount by remember { mutableStateOf(false) }
     var permissionTarget by remember { mutableStateOf<File?>(null) }
     var showSelectionTools by remember { mutableStateOf(false) }
-    var pasteHidden by remember { mutableStateOf(false) }
+    // A paste reattached on tab return stays hidden (the user
+    // already hid it); the notification is its progress display.
+    var pasteHidden by remember { mutableStateOf(pasteTaskId != null) }
 
     var entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
     // V1.0.1: entries/loadedKey are screen-local remember state, so
@@ -337,6 +351,33 @@ fun BrowseScreen(
         BrowseEntriesCache.clear()
         FolderStatsCache.clear()
         refreshKey++
+    }
+
+    // Paste terminal handling: refresh either way (the folder
+    // changed under the user); snackbar only when the dialog was
+    // not hidden — hidden completion is the notification's job.
+    LaunchedEffect(pasteTask?.id, pasteTask?.status) {
+        val task = pasteTask ?: return@LaunchedEffect
+        if (task.isRunning || pasteHandledTaskId == task.id) {
+            return@LaunchedEffect
+        }
+        pasteHandledTaskId = task.id
+        clipboard = emptyList()
+        selected.clear()
+        refresh()
+        if (!pasteHidden) {
+            showMessage(
+                when (task.status) {
+                    TaskStatus.SUCCEEDED ->
+                        task.resultMessage ?: "Paste done"
+                    TaskStatus.CANCELLED -> "Paste cancelled"
+                    TaskStatus.FAILED ->
+                        "Paste failed: ${task.resultMessage}"
+                    TaskStatus.RUNNING -> return@LaunchedEffect
+                }
+            )
+        }
+        pasteHidden = false
     }
 
     // Returning from system Settings after granting (or revoking)
@@ -556,60 +597,43 @@ fun BrowseScreen(
 
     fun startPaste() {
         val sources = clipboard
-        if (sources.isEmpty()) return
+        if (sources.isEmpty() || pasteTask?.isRunning == true) return
         val move = clipboardMove
         val destDir = currentDir
-        pasteHidden = false
-        pasteJob = scope.launch {
-            try {
-                val result = withContext(Dispatchers.IO) {
-                    // Root engine when any source or the destination
-                    // needs the root shell; plain engine otherwise.
-                    val useRoot = rootEnabled && (sources.any { RootFiles.needsRoot(it, roots) } ||
+        val title = (if (move) "Move " else "Copy ") +
+            if (sources.size == 1) {
+                sources.first().name
+            } else {
+                "${sources.size} items"
+            }
+        withNotifications {
+            pasteHidden = false
+            pasteHandledTaskId = null
+            pasteTaskId = BackgroundTasks.start(
+                context = context,
+                title = title,
+                key = "paste:" + destDir.absolutePath
+            ) { handle ->
+                // Root engine when any source or the destination
+                // needs the root shell; plain engine otherwise.
+                val useRoot = rootEnabled &&
+                    (sources.any { RootFiles.needsRoot(it, roots) } ||
                         RootFiles.destNeedsRoot(destDir, roots))
-                    if (useRoot) {
-                        RootFiles.pasteRoot(sources, destDir, move, roots, rootEnabled) { name, doneBytes, totalBytes ->
-                            withContext(Dispatchers.Main) {
-                                pasteProgress = PasteProgress(name, doneBytes, totalBytes)
-                                if (pasteHidden) {
-                                    PasteNotifier.showProgress(
-                                        context,
-                                        if (move) "Moving…" else "Copying…",
-                                        name, doneBytes, totalBytes
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        pasteFiles(sources, destDir, move) { progress ->
-                            withContext(Dispatchers.Main) {
-                                pasteProgress = progress
-                                if (pasteHidden) {
-                                    PasteNotifier.showProgress(
-                                        context,
-                                        if (move) "Moving…" else "Copying…",
-                                        progress.currentName,
-                                        progress.copiedBytes,
-                                        progress.totalBytes
-                                    )
-                                }
-                            }
-                        }
+                if (useRoot) {
+                    RootFiles.pasteRoot(
+                        sources, destDir, move, roots, rootEnabled
+                    ) { name, doneBytes, totalBytes ->
+                        handle.progress(name, doneBytes, totalBytes)
+                    }
+                } else {
+                    pasteFiles(sources, destDir, move) { progress ->
+                        handle.progress(
+                            progress.currentName,
+                            progress.copiedBytes,
+                            progress.totalBytes
+                        )
                     }
                 }
-                pasteProgress = null
-                clipboard = emptyList()
-                selected.clear()
-                refresh()
-                if (pasteHidden) PasteNotifier.showDone(context, result)
-                pasteHidden = false
-                showMessage(result)
-            } catch (_: CancellationException) {
-                pasteProgress = null
-                PasteNotifier.cancel(context)
-                pasteHidden = false
-                refresh()
-                showMessage("Paste cancelled")
             }
         }
     }
@@ -1578,42 +1602,18 @@ fun BrowseScreen(
         )
     }
 
-    pasteProgress?.takeIf { !pasteHidden }?.let { progress ->
-        AlertDialog(
-            onDismissRequest = {},
-            title = { Text(if (clipboardMove) "Moving…" else "Copying…") },
-            text = {
-                Column {
-                    Text(progress.currentName, style = MaterialTheme.typography.bodyMedium)
-                    Spacer(modifier = Modifier.height(8.dp))
-                    LinearProgressIndicator(
-                        progress = { progress.fraction },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Text(
-                        "${FileEntry.formatSize(progress.copiedBytes)} of ${FileEntry.formatSize(progress.totalBytes)}",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
+    pasteTask?.takeIf { it.isRunning && !pasteHidden }?.let { task ->
+        TaskProgressDialog(
+            state = task,
+            onHide = {
+                pasteHidden = true
+                // Clear the clipboard so the paste bar cannot start
+                // a duplicate of the now-background operation.
+                clipboard = emptyList()
+                selected.clear()
+                showMessage("Continuing in notification panel")
             },
-            confirmButton = {
-                Row {
-                    TextButton(onClick = {
-                        pasteHidden = true
-                        PasteNotifier.showProgress(
-                            context,
-                            if (clipboardMove) "Moving…" else "Copying…",
-                            progress.currentName,
-                            progress.copiedBytes,
-                            progress.totalBytes
-                        )
-                        showMessage("Continuing in notification panel")
-                    }) { Text("Hide") }
-                    TextButton(onClick = { pasteJob?.cancel() }) {
-                        Text("Cancel")
-                    }
-                }
-            }
+            onCancel = { BackgroundTasks.cancel(task.id) }
         )
     }
 
@@ -2805,7 +2805,13 @@ internal fun NewFolderDialog(
  * Direct extract without opening the archive browser (V1.0.7):
  * choose Extract all (subfolder named after the archive) or
  * Extract here (archive's own folder), then streaming progress
- * with cancel — same engine and defaults as ArchiveScreen.
+ * with Hide + Cancel — same engine and defaults as ArchiveScreen.
+ *
+ * V1.2.0: extraction runs in BackgroundTasks. Hide closes this
+ * dialog (onDismiss) and the work continues with notification
+ * progress + completion summary; reopening Extract on the same
+ * archive reattaches to the running task. A visible dialog shows
+ * the result with Open, as before.
  */
 @Composable
 internal fun ExtractArchiveDialog(
@@ -2814,64 +2820,83 @@ internal fun ExtractArchiveDialog(
     onDone: (String) -> Unit,
     onOpenFolder: (File) -> Unit = {}
 ) {
-    val scope = rememberCoroutineScope()
-    var extracting by remember { mutableStateOf(false) }
-    var progressName by remember { mutableStateOf("") }
-    var progressDone by remember { mutableStateOf(0L) }
-    var progressTotal by remember { mutableStateOf(-1L) }
-    var cancelExtract by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val context = LocalContext.current
+    val withNotifications = rememberNotificationGate()
+    var taskId by remember {
+        mutableStateOf(
+            BackgroundTasks.findRunning(
+                "extract:" + archiveFile.absolutePath
+            )?.id
+        )
+    }
+    var handledTaskId by remember { mutableStateOf<Long?>(null) }
+    val task = taskId?.let { BackgroundTasks.tasks[it] }
+    val extracting = task?.isRunning == true
     var resultMessage by remember { mutableStateOf<String?>(null) }
     var resultDest by remember { mutableStateOf<File?>(null) }
+    var extractDest by remember { mutableStateOf<File?>(null) }
     val parentDir = archiveFile.parentFile ?: File("/storage/emulated/0")
     val subfolder = File(parentDir, ArchiveSupport.baseName(archiveFile))
 
+    LaunchedEffect(task?.id, task?.status) {
+        val current = task ?: return@LaunchedEffect
+        if (current.isRunning || handledTaskId == current.id) {
+            return@LaunchedEffect
+        }
+        handledTaskId = current.id
+        resultDest = if (current.status == TaskStatus.SUCCEEDED) {
+            extractDest
+        } else {
+            null
+        }
+        resultMessage = when (current.status) {
+            TaskStatus.SUCCEEDED, TaskStatus.CANCELLED ->
+                current.resultMessage
+            TaskStatus.FAILED ->
+                "Extract failed: ${current.resultMessage}"
+            TaskStatus.RUNNING -> null
+        }
+    }
+
     fun start(destDir: File, label: String) {
         if (extracting) return
-        extracting = true
-        progressName = ""
-        progressDone = 0L
-        progressTotal = -1L
-        var cancelledFlag = false
-        cancelExtract = { cancelledFlag = true }
-        scope.launch {
-            try {
-                val total = withContext(Dispatchers.IO) {
-                    ArchiveSupport.listEntries(archiveFile)
-                        .filter { !it.isDirectory }
-                        .sumOf { it.size }
-                }
-                progressTotal = total
-                val result = withContext(Dispatchers.IO) {
-                    ArchiveSupport.extract(
-                        file = archiveFile,
-                        destDir = destDir,
-                        totalBytes = total,
-                        isCancelled = { cancelledFlag },
-                        onProgress = { entryName, done, tot ->
-                            scope.launch {
-                                progressName = entryName
-                                progressDone = done
-                                progressTotal = tot
-                            }
-                        }
-                    )
-                }
-                resultDest = if (result.cancelled) null else destDir
-                resultMessage = buildString {
-                        append(if (result.cancelled) "$label cancelled. " else "$label done. ")
-                        append(
-                            "${result.extractedFiles} file(s), " +
-                                "${FileEntry.formatSize(result.extractedBytes)} " +
-                                "extracted to ${destDir.absolutePath}."
-                        )
-                        if (result.blockedEntries > 0) {
-                            append(" ${result.blockedEntries} unsafe entries blocked.")
-                        }
+        withNotifications {
+            handledTaskId = null
+            extractDest = destDir
+            taskId = BackgroundTasks.start(
+                context = context,
+                title = "$label ${archiveFile.name}",
+                key = "extract:" + archiveFile.absolutePath
+            ) { handle ->
+                val total = ArchiveSupport.listEntries(archiveFile)
+                    .filter { !it.isDirectory }
+                    .sumOf { it.size }
+                val result = ArchiveSupport.extract(
+                    file = archiveFile,
+                    destDir = destDir,
+                    totalBytes = total,
+                    isCancelled = { handle.isCancelled() },
+                    onProgress = { entryName, done, tot ->
+                        handle.progress(entryName, done, tot)
                     }
-            } catch (e: Exception) {
-                resultMessage = "$label failed: ${e.message ?: e.javaClass.simpleName}"
-            } finally {
-                extracting = false
+                )
+                if (result.cancelled) handle.noteCancelled()
+                buildString {
+                    append(
+                        if (result.cancelled) "$label cancelled. "
+                        else "$label done. "
+                    )
+                    append(
+                        "${result.extractedFiles} file(s), " +
+                            "${FileEntry.formatSize(result.extractedBytes)} " +
+                            "extracted to ${destDir.absolutePath}."
+                    )
+                    if (result.blockedEntries > 0) {
+                        append(
+                            " ${result.blockedEntries} unsafe entries blocked."
+                        )
+                    }
+                }
             }
         }
     }
@@ -2881,28 +2906,30 @@ internal fun ExtractArchiveDialog(
         title = { Text(if (extracting) "Extracting…" else "Extract archive") },
         text = {
             val result = resultMessage
+            val current = task
             if (result != null) {
                 Text(result)
-            } else if (extracting) {
+            } else if (extracting && current != null) {
                 Column {
                     Text(
-                        progressName.ifBlank { "Preparing…" },
+                        current.detail.ifBlank { "Preparing…" },
                         style = MaterialTheme.typography.bodySmall,
                         maxLines = 2
                     )
                     Spacer(modifier = Modifier.height(12.dp))
-                    if (progressTotal > 0) {
+                    if (current.totalBytes > 0) {
                         LinearProgressIndicator(
                             progress = {
-                                (progressDone.toFloat() / progressTotal.toFloat())
+                                (current.doneBytes.toFloat() /
+                                    current.totalBytes.toFloat())
                                     .coerceIn(0f, 1f)
                             },
                             modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            "${FileEntry.formatSize(progressDone)} of " +
-                                FileEntry.formatSize(progressTotal),
+                            "${FileEntry.formatSize(current.doneBytes)} of " +
+                                FileEntry.formatSize(current.totalBytes),
                             style = MaterialTheme.typography.bodySmall
                         )
                     } else {
@@ -2929,7 +2956,12 @@ internal fun ExtractArchiveDialog(
         },
         confirmButton = {
             if (extracting) {
-                TextButton(onClick = { cancelExtract?.invoke() }) { Text("Cancel") }
+                Row {
+                    TextButton(onClick = onDismiss) { Text("Hide") }
+                    TextButton(onClick = {
+                        taskId?.let { BackgroundTasks.cancel(it) }
+                    }) { Text("Cancel") }
+                }
             } else if (resultMessage != null) {
                 Row {
                     resultDest?.let { dest ->
