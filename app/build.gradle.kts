@@ -17,8 +17,8 @@ android {
         ndk {
             abiFilters += "arm64-v8a"
         }
-        versionCode = 18
-        versionName = "1.1.0"
+        versionCode = 19
+        versionName = "1.2.0"
     }
 
     buildTypes {
@@ -53,6 +53,20 @@ android {
 
     buildFeatures {
         compose = true
+    }
+
+    packaging {
+        resources {
+            // BouncyCastle (smbj/sshj) ships signed multi-release
+            // jars; duplicate META-INF entries break packaging.
+            excludes += setOf(
+                "META-INF/INDEX.LIST",
+                "META-INF/*.SF",
+                "META-INF/*.DSA",
+                "META-INF/*.RSA",
+                "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
+            )
+        }
     }
 }
 
@@ -106,6 +120,18 @@ dependencies {
     // compile deps; the bzip2 decoder path is identical and the
     // synthetic-payload unit tests pass against 1.21 standalone.
     implementation("org.apache.commons:commons-compress:1.21")
+
+    // V1.2.0 Network stage: SMB (smbj) + SFTP (sshj), both
+    // Apache-2.0 (hierynomus). Amaze (GPL-3.0, behavior reference
+    // only) ships the same pair on Android with bcprov-jdk18on;
+    // versions pinned so BouncyCastle aligns (1.80). WebDAV is an
+    // own client over HttpURLConnection — no extra dependency.
+    // R8: both libraries use reflection/ServiceLoader — wholesale
+    // keeps + CI mapping gate (see proguard-rules.pro).
+    implementation("com.hierynomus:smbj:0.14.0")
+    implementation("com.hierynomus:sshj:0.40.0")
+    // QR code for the WiFi-share address (Apache-2.0).
+    implementation("com.google.zxing:core:3.5.3")
 
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")

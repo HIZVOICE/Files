@@ -1870,10 +1870,10 @@ private fun CategoryGrid(
                         Column(modifier = Modifier.padding(12.dp)) {
                             Icon(Icons.Filled.Wifi, contentDescription = null, modifier = Modifier.size(24.dp))
                             Spacer(modifier = Modifier.height(6.dp))
-                            Text("FTP", style = MaterialTheme.typography.titleSmall)
+                            Text("Network", style = MaterialTheme.typography.titleSmall)
                             Text(
-                                if (FtpServer.isRunning) "Running — tap to manage"
-                                else "Share files to PC",
+                                if (FtpServer.isRunning) "FTP running — tap to manage"
+                                else "Servers, WiFi share, downloads",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
@@ -1891,10 +1891,10 @@ private fun CategoryGrid(
                     Column(modifier = Modifier.padding(12.dp)) {
                         Icon(Icons.Filled.Wifi, contentDescription = null, modifier = Modifier.size(24.dp))
                         Spacer(modifier = Modifier.height(6.dp))
-                        Text("FTP", style = MaterialTheme.typography.titleSmall)
+                        Text("Network", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            if (FtpServer.isRunning) "Running — tap to manage"
-                            else "Share files to PC",
+                            if (FtpServer.isRunning) "FTP running — tap to manage"
+                            else "Servers, WiFi share, downloads",
                             style = MaterialTheme.typography.bodySmall
                         )
                     }

@@ -1,5 +1,6 @@
 package com.hizvoice.filemanger.ui.reader
 
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.Arrangement
 import com.hizvoice.filemanger.ui.components.PillButton
 import android.content.Intent
@@ -9,7 +10,9 @@ import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -114,13 +117,17 @@ fun ImageViewerScreen(
             )
         },
         bottomBar = {
+            // Scrollable intrinsic-width pills: labels never truncate
+            // ("Properties" -> "Propert" on narrow screens, V1.2.0 fix).
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
-                PillButton(label = "Share", filled = true, modifier = Modifier.weight(1f), onClick = {
+                PillButton(label = "Share", filled = true, onClick = {
                     try {
                         val uri = FileProvider.getUriForFile(
                             context,
@@ -144,17 +151,14 @@ fun ImageViewerScreen(
                 PillButton(
                     label = "Delete",
                     destructive = true,
-                    modifier = Modifier.weight(1f),
                     onClick = { confirmDelete = true }
                 )
                 PillButton(
                     label = "Properties",
-                    modifier = Modifier.weight(1f),
                     onClick = { showProperties = true }
                 )
                 PillButton(
                     label = "Tools",
-                    modifier = Modifier.weight(1f),
                     onClick = { showTools = true }
                 )
             }

@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- No XML layouts, themes, or values files: all UI is Jetpack Compose in Kotlin.
+<!-- usesCleartextTraffic: V1.2.0 LAN WebDAV/HTTP downloads and
+     user-chosen servers are often plain HTTP on the local network.
+     No XML layouts, themes, or values files: all UI is Jetpack Compose in Kotlin.
      XML here is only what Android requires: this manifest, plus
      res/xml/file_paths.xml for the FileProvider used by per-file Share. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -34,6 +36,7 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
+        android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <!-- V1.0.5 fullscreen fix: configChanges keeps the activity
              (and Compose navigation state) alive across rotation.
@@ -68,6 +71,18 @@
              server alive in the background with a Stop notification. -->
         <service
             android:name=".share.FtpService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- V1.2.0: HTTP WiFi-share foreground service. -->
+        <service
+            android:name=".share.HttpShareService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- V1.2.0: download manager foreground service. -->
+        <service
+            android:name=".download.DownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 

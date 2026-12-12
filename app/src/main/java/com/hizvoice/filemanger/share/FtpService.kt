@@ -37,7 +37,13 @@ class FtpService : Service() {
                 return START_NOT_STICKY
             }
             else -> {
-                val ip = FtpServer.start(FileRepository.internalStorageRoot())
+                // V1.2.0: folder picker — serve the chosen folder,
+                // defaulting to internal storage root.
+                val rootPath = intent?.getStringExtra(EXTRA_ROOT)
+                val root = rootPath?.let { java.io.File(it) }
+                    ?.takeIf { it.isDirectory }
+                    ?: FileRepository.internalStorageRoot()
+                val ip = FtpServer.start(root)
                 val address = ip?.let { "ftp://$it:${FtpServer.PORT}" }
                 startForegroundCompat(buildNotification(address))
                 if (ip == null) {
@@ -92,9 +98,15 @@ class FtpService : Service() {
         private const val NOTIFICATION_ID = 4201
         const val ACTION_STOP = "com.hizvoice.filemanger.FTP_STOP"
 
-        fun start(context: Context) {
+        const val EXTRA_ROOT = "ftp_root_path"
+
+        fun start(context: Context) = start(context, null)
+
+        fun start(context: Context, rootPath: String?) {
             ContextCompat.startForegroundService(
-                context, Intent(context, FtpService::class.java)
+                context,
+                Intent(context, FtpService::class.java)
+                    .putExtra(EXTRA_ROOT, rootPath)
             )
         }
 

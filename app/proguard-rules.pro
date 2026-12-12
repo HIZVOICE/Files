@@ -55,3 +55,18 @@
 -dontwarn org.xerial.snappy.**
 -dontwarn org.tukaani.xz.**
 -dontwarn org.objectweb.asm.**
+
+# smbj + sshj (V1.2.0 SMB/SFTP): both use reflection and
+# ServiceLoader-style discovery (sshj crypto/key providers, smbj
+# message factories, BouncyCastle JCE providers). Same lesson as
+# commons-compress: keep wholesale, gate in CI mapping check.
+# Size cost accepted; correctness in release is the priority.
+-keep class com.hierynomus.** { *; }
+-keep class net.schmizz.** { *; }
+-keep class org.bouncycastle.** { *; }
+-keep class net.engio.mbassador.** { *; }
+# Optional sshj/smbj integrations we do not ship.
+-dontwarn org.ietf.jgss.**
+-dontwarn javax.security.auth.**
+-dontwarn com.sun.**
+-dontwarn org.slf4j.**

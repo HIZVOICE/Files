@@ -51,7 +51,9 @@ import com.hizvoice.filemanger.ui.rom.PayloadScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.hizvoice.filemanger.ui.clean.CleanScreen
-import com.hizvoice.filemanger.ui.ftp.FtpScreen
+import com.hizvoice.filemanger.network.SavedConnection
+import com.hizvoice.filemanger.ui.network.NetworkScreen
+import com.hizvoice.filemanger.ui.network.RemoteBrowserScreen
 import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.ui.editor.CodeEditorScreen
 import com.hizvoice.filemanger.ui.editor.DiffScreen
@@ -142,7 +144,11 @@ fun FilesApp(
     )
     var barVisible by remember { mutableStateOf(true) }
     var showSettings by remember { mutableStateOf(false) }
-    var showFtp by remember { mutableStateOf(false) }
+    // V1.2.0: the Categories tile opens the Network hub (saved
+    // connections, WiFi share, FTP, downloads) instead of the old
+    // FTP-only screen. Callback name onOpenFtp kept in BrowseScreen.
+    var showNetwork by remember { mutableStateOf(false) }
+    var openConnection by remember { mutableStateOf<SavedConnection?>(null) }
 
     val textFile = openTextFile
     if (textFile != null) {
@@ -305,9 +311,25 @@ fun FilesApp(
         return
     }
 
-    if (showFtp) {
-        BackHandler { showFtp = false }
-        FtpScreen(onBack = { showFtp = false })
+    // Remote browser sits on top of the Network hub: leaving it
+    // returns to the hub. It owns its BackHandler (back walks up
+    // folders first, then calls onBack), so no competing handler
+    // is registered here.
+    val connection = openConnection
+    if (connection != null) {
+        RemoteBrowserScreen(
+            conn = connection,
+            onBack = { openConnection = null }
+        )
+        return
+    }
+
+    if (showNetwork) {
+        BackHandler { showNetwork = false }
+        NetworkScreen(
+            onBack = { showNetwork = false },
+            onConnect = { openConnection = it }
+        )
         return
     }
 
@@ -333,7 +355,7 @@ fun FilesApp(
                     handlers = handlers,
                     onBarVisibilityChange = { barVisible = it },
                     onOpenSettings = { showSettings = true },
-                    onOpenFtp = { showFtp = true },
+                    onOpenFtp = { showNetwork = true },
                     onOpenSystem = { systemPage = it },
                     jumpDir = browseJumpDir,
                     onJumpConsumed = { browseJumpDir = null }

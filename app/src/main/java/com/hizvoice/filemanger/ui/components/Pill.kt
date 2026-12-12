@@ -50,14 +50,14 @@ fun PillButton(
                 contentColor = MaterialTheme.colorScheme.onErrorContainer
             ),
             modifier = mod
-        ) { Text(label, maxLines = 1) }
+        ) { Text(label, maxLines = 1, softWrap = false) }
         filled -> Button(
             onClick = onClick,
             enabled = enabled,
             shape = PillShape,
             contentPadding = PillContentPadding,
             modifier = mod
-        ) { Text(label, maxLines = 1) }
+        ) { Text(label, maxLines = 1, softWrap = false) }
         else -> OutlinedButton(
             onClick = onClick,
             enabled = enabled,
@@ -71,7 +71,7 @@ fun PillButton(
                 ButtonDefaults.outlinedButtonColors()
             },
             modifier = mod
-        ) { Text(label, maxLines = 1) }
+        ) { Text(label, maxLines = 1, softWrap = false) }
     }
 }
 

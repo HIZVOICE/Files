@@ -13,6 +13,20 @@ else's app. Copy *features / ideas* only, reimplement them your way.
 - **Min SDK:** 30 (Android 11+), **Target SDK:** 35, **Compile SDK:** 35
 - **UI style:** Material 3 Expressive (dynamic colour on Android 12+)
 
+## Network (V1.2.0)
+
+- **SMB / SFTP / WebDAV clients** — Categories → Network: saved
+  connections (credentials AES-256-GCM encrypted with an Android
+  Keystore key), browse, download/upload with progress + cancel,
+  rename/delete/mkdir. SMB via smbj, SFTP via sshj (password or
+  key file, host-key trust-on-first-use), WebDAV own client.
+- **HTTP WiFi share** — serve a folder to any browser on the same
+  Wi-Fi, optional PIN, QR code for the address, foreground service.
+- **FTP folder picker** — the FTP server can serve a chosen folder,
+  not only internal storage root.
+- **Download manager** — paste a URL, pause/resume (Range),
+  cancel, notification progress, SHA-256 computed on completion.
+
 ## What works (V1.0)
 
 V1.0 (2026-12-11) — the V1 roadmap build:
