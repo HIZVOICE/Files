@@ -32,10 +32,47 @@ data class FileEntry(
     val dateText: String
         get() = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(lastModified))
 
+    /** Exact date + time for Properties. */
+    val dateTimeText: String
+        get() = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())
+            .format(Date(lastModified))
+
+    /** Relative label for rows: "Just now", "5 min ago", … */
+    val relativeDateText: String
+        get() = formatRelativeTime(lastModified, System.currentTimeMillis())
+
     val sizeText: String
         get() = formatSize(sizeBytes)
 
     companion object {
+        /**
+         * Relative timestamp (V1.0.7): <1 min "Just now", minutes,
+         * hours, "Yesterday" (24–48 h), days up to a week, then the
+         * plain date. Future timestamps (clock skew) read "Just now".
+         */
+        fun formatRelativeTime(modifiedMs: Long, nowMs: Long): String {
+            if (modifiedMs <= 0L) return "—"
+            val diff = nowMs - modifiedMs
+            val minute = 60_000L
+            val hour = 60 * minute
+            val day = 24 * hour
+            return when {
+                diff < minute -> "Just now"
+                diff < hour -> {
+                    val mins = diff / minute
+                    if (mins == 1L) "1 min ago" else "$mins min ago"
+                }
+                diff < day -> {
+                    val hours = diff / hour
+                    if (hours == 1L) "1 hour ago" else "$hours hours ago"
+                }
+                diff < 2 * day -> "Yesterday"
+                diff < 7 * day -> "${diff / day} days ago"
+                else -> SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
+                    .format(Date(modifiedMs))
+            }
+        }
+
         fun formatSize(bytes: Long): String {
             // Decimal (SI) units, matching Android Settings.
             // Input is already in bytes (StatFs.totalBytes / availableBytes,

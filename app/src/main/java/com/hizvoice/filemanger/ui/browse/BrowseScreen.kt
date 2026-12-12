@@ -206,6 +206,8 @@ fun BrowseScreen(
     // permanent-delete confirmation.
     var permanentDeleteTargets by remember { mutableStateOf<List<File>?>(null) }
     var propertiesTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var showNewFolder by remember { mutableStateOf(false) }
+    var extractTarget by remember { mutableStateOf<FileEntry?>(null) }
 
     var entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
     // V1.0.1: entries/loadedKey are screen-local remember state, so
@@ -267,6 +269,7 @@ fun BrowseScreen(
         // the reload lands; no other view can serve a pre-mutation
         // list afterwards.
         BrowseEntriesCache.clear()
+        FolderStatsCache.clear()
         refreshKey++
     }
 
@@ -497,7 +500,8 @@ fun BrowseScreen(
         onShare = { shareSmart(listOf(entry.file)) },
         onRename = { renameTarget = entry },
         onDelete = { deleteTargets = listOf(entry.file) },
-        onProperties = { propertiesTarget = entry }
+        onProperties = { propertiesTarget = entry },
+        onExtract = { extractTarget = entry }
     )
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -558,6 +562,23 @@ fun BrowseScreen(
                     }
                     Spacer(modifier = Modifier.height(16.dp))
                     HorizontalDivider()
+                    if (categoryFilter == null && query.isBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showTopSheet = false; showNewFolder = true }
+                                .padding(vertical = 16.dp)
+                        ) {
+                            Icon(Icons.Filled.Folder, contentDescription = null)
+                            Text(
+                                "New folder",
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier.padding(start = 16.dp)
+                            )
+                        }
+                        HorizontalDivider()
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
@@ -664,6 +685,7 @@ fun BrowseScreen(
                                             if (selected.contains(entry.file)) selected.remove(entry.file)
                                             else selected.add(entry.file)
                                         },
+                                        showHidden = showHidden, rootEnabled = rootEnabled, roots = roots,
                                         actions = rowActions(entry).copy(onOpen = {
                                             searchExpanded = false
                                             openEntry(entry)
@@ -858,6 +880,11 @@ fun BrowseScreen(
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.weight(1f)
                     )
+                    if (categoryFilter == null && query.isBlank()) {
+                        TextButton(onClick = { showNewFolder = true }) {
+                            Text("New folder")
+                        }
+                    }
                 }
             }
 
@@ -891,6 +918,7 @@ fun BrowseScreen(
                         if (selected.contains(entry.file)) selected.remove(entry.file)
                         else selected.add(entry.file)
                     },
+                    showHidden = showHidden, rootEnabled = rootEnabled, roots = roots,
                     actions = rowActions(entry),
                     onPill = { pillEntry = it }
                 )
@@ -1098,6 +1126,16 @@ fun BrowseScreen(
                 }
             }
         }
+        var folderStats by remember(entry.file.absolutePath) {
+            mutableStateOf<FolderStats?>(null)
+        }
+        LaunchedEffect(entry.file.absolutePath) {
+            if (entry.isDirectory) {
+                folderStats = withContext(Dispatchers.IO) {
+                    folderStatsFor(entry.file, showHidden, rootEnabled, roots)
+                }
+            }
+        }
         AlertDialog(
             onDismissRequest = { propertiesTarget = null },
             title = { Text("Properties") },
@@ -1105,8 +1143,19 @@ fun BrowseScreen(
                 Column {
                     Text("Name: ${entry.name}")
                     Text("Path: ${entry.file.absolutePath}")
-                    Text("Size: ${if (entry.isDirectory) "Folder" else entry.sizeText}")
-                    Text("Modified: ${entry.dateText}")
+                    if (entry.isDirectory) {
+                        val stats = folderStats
+                        if (stats == null) {
+                            Text("Contents: counting…")
+                        } else {
+                            Text("Files: ${stats.fileCount}")
+                            Text("Folders: ${stats.folderCount}")
+                            Text("Total size: ${FileEntry.formatSize(stats.totalBytes)}")
+                        }
+                    } else {
+                        Text("Size: ${entry.sizeText}")
+                    }
+                    Text("Modified: ${entry.dateTimeText}")
                     if (isRootPath) {
                         Text("Root path — operations use su")
                         rootStat?.let { stat ->
@@ -1118,6 +1167,33 @@ fun BrowseScreen(
             },
             confirmButton = {
                 TextButton(onClick = { propertiesTarget = null }) { Text("Close") }
+            }
+        )
+    }
+
+    if (showNewFolder) {
+        NewFolderDialog(
+            parentDir = currentDir,
+            rootEnabled = rootEnabled,
+            roots = roots,
+            onDismiss = { showNewFolder = false },
+            onCreated = { name ->
+                showNewFolder = false
+                refresh()
+                showMessage("Folder \"$name\" created")
+            },
+            onError = { showMessage(it) }
+        )
+    }
+
+    extractTarget?.let { entry ->
+        ExtractArchiveDialog(
+            archiveFile = entry.file,
+            onDismiss = { extractTarget = null },
+            onDone = { message ->
+                extractTarget = null
+                refresh()
+                showMessage(message)
             }
         )
     }
@@ -1281,7 +1357,9 @@ internal data class RowActions(
     val onShare: () -> Unit,
     val onRename: () -> Unit,
     val onDelete: () -> Unit,
-    val onProperties: () -> Unit
+    val onProperties: () -> Unit,
+    // V1.0.7: archives get a direct Extract action (pill + sheet).
+    val onExtract: () -> Unit = {}
 )
 
 @Composable
@@ -1482,6 +1560,10 @@ internal fun FileRow(
     actions: RowActions,
     selectionMode: Boolean = false,
     onToggleSelect: () -> Unit = {},
+    // V1.0.7: folder count/size context (async + cached).
+    showHidden: Boolean = false,
+    rootEnabled: Boolean = false,
+    roots: List<File> = emptyList(),
     // V1.0.5: when set, ⋮ opens the parent's floating pill menu
     // instead of this row's own chip sheet (More reopens the sheet
     // via the parent). Long-press multi-select is untouched.
@@ -1513,10 +1595,14 @@ internal fun FileRow(
             FileLeadingVisual(entry)
             Column(modifier = Modifier.weight(1f).padding(start = 12.dp)) {
                 Text(entry.name, style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    if (entry.isDirectory) entry.dateText else "${entry.sizeText} • ${entry.dateText}",
-                    style = MaterialTheme.typography.bodySmall
-                )
+                if (entry.isDirectory) {
+                    FolderStatsText(entry.file, showHidden, rootEnabled, roots, entry.relativeDateText)
+                } else {
+                    Text(
+                        "${entry.sizeText} • ${entry.relativeDateText}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
             }
             // Rows show only the ⋮ button (hidden in selection mode);
             // actions live in the sheet below.
@@ -1550,8 +1636,8 @@ internal fun FileRow(
                     maxLines = 2
                 )
                 Text(
-                    if (entry.isDirectory) entry.dateText
-                    else "${entry.sizeText} • ${entry.dateText}",
+                    if (entry.isDirectory) entry.relativeDateText
+                    else "${entry.sizeText} • ${entry.relativeDateText}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1563,6 +1649,11 @@ internal fun FileRow(
                     if (!entry.isDirectory) {
                         ActionChip("Open with") {
                             showActions = false; actions.onOpenWith()
+                        }
+                    }
+                    if (!entry.isDirectory && ArchiveSupport.isArchive(entry.file)) {
+                        ActionChip("Extract") {
+                            showActions = false; actions.onExtract()
                         }
                     }
                     ActionChip("Copy") {
@@ -1667,6 +1758,11 @@ internal fun PillMenuOverlay(
                     PillItem("Delete", destructive = true) {
                         onDismiss(); actions.onDelete()
                     }
+                    if (!entry.isDirectory && ArchiveSupport.isArchive(entry.file)) {
+                        PillItem("Extract") {
+                            onDismiss(); actions.onExtract()
+                        }
+                    }
                     PillItem("More") {
                         onMore(entry)
                     }
@@ -1725,8 +1821,8 @@ internal fun ActionChipSheet(
         ) {
             Text(entry.name, style = MaterialTheme.typography.titleMedium, maxLines = 2)
             Text(
-                if (entry.isDirectory) entry.dateText
-                else "${entry.sizeText} • ${entry.dateText}",
+                if (entry.isDirectory) entry.relativeDateText
+                else "${entry.sizeText} • ${entry.relativeDateText}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1737,6 +1833,9 @@ internal fun ActionChipSheet(
             ) {
                 if (!entry.isDirectory) {
                     ActionChip("Open with") { onDismiss(); actions.onOpenWith() }
+                }
+                if (!entry.isDirectory && ArchiveSupport.isArchive(entry.file)) {
+                    ActionChip("Extract") { onDismiss(); actions.onExtract() }
                 }
                 ActionChip("Copy") { onDismiss(); actions.onCopy() }
                 ActionChip("Move") { onDismiss(); actions.onMove() }
@@ -1887,4 +1986,342 @@ private object BrowseEntriesCache {
     }
 
     fun clear() = cache.clear()
+}
+
+// ---- V1.0.7: folder stats, New folder, direct Extract -------------------
+
+internal data class FolderStats(
+    val fileCount: Int,
+    val folderCount: Int,
+    val totalBytes: Long
+)
+
+/** Process-lifetime cache so scrolling never recounts a folder. */
+internal object FolderStatsCache {
+    private val cache = mutableMapOf<String, FolderStats>()
+    @Synchronized fun get(key: String): FolderStats? = cache[key]
+    @Synchronized fun put(key: String, stats: FolderStats) {
+        if (cache.size > 512) cache.clear()
+        cache[key] = stats
+    }
+    @Synchronized fun clear() = cache.clear()
+}
+
+/**
+ * Recursive contents count + size. Hidden entries follow the
+ * Settings toggle. Root paths count via the root shell (find);
+ * user-storage folders walk with plain File. Symlinks are not
+ * followed (walkTopDown default), so loops cannot hang the count.
+ */
+internal fun folderStatsFor(
+    dir: File,
+    showHidden: Boolean,
+    rootEnabled: Boolean,
+    roots: List<File>
+): FolderStats {
+    val key = "${dir.absolutePath}|$showHidden|$rootEnabled"
+    FolderStatsCache.get(key)?.let { return it }
+    val stats = if (rootEnabled && RootFiles.needsRoot(dir, roots)) {
+        val hiddenFilter = if (showHidden) "" else " ! -path '*/.*'"
+        val result = RootShell.exec(
+            "find ${RootShell.quote(dir.absolutePath)} -mindepth 1$hiddenFilter " +
+                "-printf '%y %s\\n' 2>/dev/null | head -n 200000",
+            timeoutMs = 30_000
+        )
+        var files = 0
+        var folders = 0
+        var bytes = 0L
+        for (line in result.output.lineSequence()) {
+            val parts = line.trim().split(" ")
+            if (parts.size < 2) continue
+            when (parts[0]) {
+                "d" -> folders++
+                "f" -> {
+                    files++
+                    bytes += parts[1].toLongOrNull() ?: 0L
+                }
+            }
+        }
+        FolderStats(files, folders, bytes)
+    } else {
+        var files = 0
+        var folders = 0
+        var bytes = 0L
+        dir.walkTopDown()
+            .onEnter { d ->
+                d == dir || showHidden || !d.name.startsWith(".")
+            }
+            .forEach { item ->
+                if (item == dir) return@forEach
+                if (!showHidden && item.name.startsWith(".")) return@forEach
+                if (item.isDirectory) {
+                    folders++
+                } else if (item.isFile) {
+                    files++
+                    bytes += item.length()
+                }
+            }
+        FolderStats(files, folders, bytes)
+    }
+    FolderStatsCache.put(key, stats)
+    return stats
+}
+
+@Composable
+internal fun FolderStatsText(
+    dir: File,
+    showHidden: Boolean,
+    rootEnabled: Boolean,
+    roots: List<File>,
+    dateText: String
+) {
+    var stats by remember(dir.absolutePath, showHidden, rootEnabled) {
+        mutableStateOf<FolderStats?>(null)
+    }
+    LaunchedEffect(dir.absolutePath, showHidden, rootEnabled) {
+        stats = withContext(Dispatchers.IO) {
+            folderStatsFor(dir, showHidden, rootEnabled, roots)
+        }
+    }
+    val current = stats
+    Text(
+        if (current == null) {
+            dateText
+        } else {
+            "${current.fileCount + current.folderCount} item(s) • " +
+                "${FileEntry.formatSize(current.totalBytes)} • $dateText"
+        },
+        style = MaterialTheme.typography.bodySmall,
+        maxLines = 1
+    )
+}
+
+/** Create [name] inside [parentDir]; returns error text or null. */
+internal fun createFolder(
+    parentDir: File,
+    name: String,
+    rootEnabled: Boolean,
+    roots: List<File>
+): String? {
+    val target = File(parentDir, name)
+    val useRoot = rootEnabled && RootFiles.destNeedsRoot(parentDir, roots)
+    val exists = if (useRoot) {
+        RootShell.exists(target.absolutePath)
+    } else {
+        target.exists()
+    }
+    if (exists) return "\"$name\" already exists here."
+    val ok = if (useRoot) {
+        val made = RootShell.mkdirs(target.absolutePath)
+        if (made && RootFiles.isUnderUserStorage(target, roots)) {
+            RootShell.fixPerms(target.absolutePath, isDir = true)
+        }
+        made
+    } else {
+        target.mkdir()
+    }
+    return if (ok) null else "Could not create \"$name\" here."
+}
+
+@Composable
+internal fun NewFolderDialog(
+    parentDir: File,
+    rootEnabled: Boolean,
+    roots: List<File>,
+    onDismiss: () -> Unit,
+    onCreated: (String) -> Unit,
+    onError: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var name by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("New folder") },
+        text = {
+            Column {
+                Text(
+                    "In ${parentDir.absolutePath}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it; error = null },
+                    singleLine = true,
+                    label = { Text("Folder name") },
+                    isError = error != null,
+                    supportingText = error?.let { { Text(it) } }
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !busy,
+                onClick = {
+                    val trimmed = name.trim()
+                    when {
+                        trimmed.isBlank() -> error = "Name cannot be empty."
+                        trimmed.contains('/') -> error = "Name cannot contain /."
+                        trimmed == "." || trimmed == ".." ->
+                            error = "That name is reserved."
+                        else -> {
+                            busy = true
+                            scope.launch {
+                                val failure = withContext(Dispatchers.IO) {
+                                    createFolder(parentDir, trimmed, rootEnabled, roots)
+                                }
+                                busy = false
+                                if (failure == null) {
+                                    onCreated(trimmed)
+                                } else {
+                                    error = failure
+                                    onError(failure)
+                                }
+                            }
+                        }
+                    }
+                }
+            ) { Text("Create") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+/**
+ * Direct extract without opening the archive browser (V1.0.7):
+ * choose Extract all (subfolder named after the archive) or
+ * Extract here (archive's own folder), then streaming progress
+ * with cancel — same engine and defaults as ArchiveScreen.
+ */
+@Composable
+internal fun ExtractArchiveDialog(
+    archiveFile: File,
+    onDismiss: () -> Unit,
+    onDone: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var extracting by remember { mutableStateOf(false) }
+    var progressName by remember { mutableStateOf("") }
+    var progressDone by remember { mutableStateOf(0L) }
+    var progressTotal by remember { mutableStateOf(-1L) }
+    var cancelExtract by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val parentDir = archiveFile.parentFile ?: File("/storage/emulated/0")
+    val subfolder = File(parentDir, ArchiveSupport.baseName(archiveFile))
+
+    fun start(destDir: File, label: String) {
+        if (extracting) return
+        extracting = true
+        progressName = ""
+        progressDone = 0L
+        progressTotal = -1L
+        var cancelledFlag = false
+        cancelExtract = { cancelledFlag = true }
+        scope.launch {
+            try {
+                val total = withContext(Dispatchers.IO) {
+                    ArchiveSupport.listEntries(archiveFile)
+                        .filter { !it.isDirectory }
+                        .sumOf { it.size }
+                }
+                progressTotal = total
+                val result = withContext(Dispatchers.IO) {
+                    ArchiveSupport.extract(
+                        file = archiveFile,
+                        destDir = destDir,
+                        totalBytes = total,
+                        isCancelled = { cancelledFlag },
+                        onProgress = { entryName, done, tot ->
+                            scope.launch {
+                                progressName = entryName
+                                progressDone = done
+                                progressTotal = tot
+                            }
+                        }
+                    )
+                }
+                onDone(
+                    buildString {
+                        append(if (result.cancelled) "$label cancelled. " else "$label done. ")
+                        append(
+                            "${result.extractedFiles} file(s), " +
+                                "${FileEntry.formatSize(result.extractedBytes)} " +
+                                "extracted to ${destDir.absolutePath}."
+                        )
+                        if (result.blockedEntries > 0) {
+                            append(" ${result.blockedEntries} unsafe entries blocked.")
+                        }
+                    }
+                )
+            } catch (e: Exception) {
+                onDone("$label failed: ${e.message ?: e.javaClass.simpleName}")
+            } finally {
+                extracting = false
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!extracting) onDismiss() },
+        title = { Text(if (extracting) "Extracting…" else "Extract archive") },
+        text = {
+            if (extracting) {
+                Column {
+                    Text(
+                        progressName.ifBlank { "Preparing…" },
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    if (progressTotal > 0) {
+                        LinearProgressIndicator(
+                            progress = {
+                                (progressDone.toFloat() / progressTotal.toFloat())
+                                    .coerceIn(0f, 1f)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            "${FileEntry.formatSize(progressDone)} of " +
+                                FileEntry.formatSize(progressTotal),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        archiveFile.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2
+                    )
+                    Button(
+                        onClick = { start(subfolder, "Extract all") },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Extract all → ${subfolder.name}/") }
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = { start(parentDir, "Extract here") },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Extract here → ${parentDir.name}/") }
+                }
+            }
+        },
+        confirmButton = {
+            if (extracting) {
+                TextButton(onClick = { cancelExtract?.invoke() }) { Text("Cancel") }
+            }
+        },
+        dismissButton = {
+            if (!extracting) {
+                TextButton(onClick = onDismiss) { Text("Close") }
+            }
+        }
+    )
 }

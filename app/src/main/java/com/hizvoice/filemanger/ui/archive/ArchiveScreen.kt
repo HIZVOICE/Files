@@ -25,6 +25,8 @@ import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -332,14 +334,14 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.padding(horizontal = 16.dp)
             ) {
-                AssistChip(
+                Button(
                     onClick = {
                         startExtract(subfolder, null, "", "Extract all")
                     },
                     enabled = entries != null && !extracting,
-                    label = { Text("Extract all") }
-                )
-                AssistChip(
+                    modifier = Modifier.weight(1f)
+                ) { Text("Extract all") }
+                OutlinedButton(
                     onClick = {
                         val hereSelection = if (prefix.isEmpty()) {
                             null
@@ -349,8 +351,8 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit) {
                         startExtract(parentDir, hereSelection, prefix, "Extract here")
                     },
                     enabled = entries != null && !extracting,
-                    label = { Text("Extract here") }
-                )
+                    modifier = Modifier.weight(1f)
+                ) { Text("Extract here") }
                 if (selected.isNotEmpty()) {
                     AssistChip(
                         onClick = {
@@ -489,14 +491,10 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit) {
                                                 append(" • ")
                                             }
                                             append(
-                                                if (row.modifiedMs > 0) {
-                                                    SimpleDateFormat(
-                                                        "dd MMM yyyy",
-                                                        Locale.getDefault()
-                                                    ).format(Date(row.modifiedMs))
-                                                } else {
-                                                    "—"
-                                                }
+                                                FileEntry.formatRelativeTime(
+                                                    row.modifiedMs,
+                                                    System.currentTimeMillis()
+                                                )
                                             )
                                         },
                                         style = MaterialTheme.typography.bodySmall,

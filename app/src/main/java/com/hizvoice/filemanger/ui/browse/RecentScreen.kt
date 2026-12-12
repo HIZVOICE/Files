@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
@@ -114,6 +115,8 @@ fun RecentScreen(
     var propertiesTarget by remember { mutableStateOf<FileEntry?>(null) }
     var shareFiles by remember { mutableStateOf<List<File>?>(null) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
+    var showNewFolder by remember { mutableStateOf(false) }
+    var extractTarget by remember { mutableStateOf<FileEntry?>(null) }
 
     val hasAccess = Permissions.hasAllFilesAccess()
 
@@ -125,6 +128,7 @@ fun RecentScreen(
         // Mutations (paste / rename / delete) can change the recent
         // list; drop the cached copy before reloading.
         RecentEntriesCache.clear()
+        FolderStatsCache.clear()
         refreshKey++
     }
 
@@ -241,7 +245,8 @@ fun RecentScreen(
         onShare = { shareFiles = listOf(entry.file) },
         onRename = { renameTarget = entry },
         onDelete = { deleteTargets = listOf(entry.file) },
-        onProperties = { propertiesTarget = entry }
+        onProperties = { propertiesTarget = entry },
+        onExtract = { extractTarget = entry }
     )
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -264,6 +269,10 @@ fun RecentScreen(
             SortChip("Largest", sort == SortOrder.SIZE) {
                 sort = SortOrder.SIZE; Settings.setSortOrder(context, SortOrder.SIZE)
             }
+            AssistChip(
+                onClick = { showNewFolder = true },
+                label = { Text("New folder") }
+            )
         }
 
         Box(modifier = Modifier.weight(1f)) {
@@ -342,6 +351,7 @@ fun RecentScreen(
                             if (selected.contains(entry.file)) selected.remove(entry.file)
                             else selected.add(entry.file)
                         },
+                        showHidden = showHidden,
                         actions = rowActions(entry),
                         onPill = { pillEntry = it }
                     )
@@ -470,6 +480,16 @@ fun RecentScreen(
     }
 
     propertiesTarget?.let { entry ->
+        var folderStats by remember(entry.file.absolutePath) {
+            mutableStateOf<FolderStats?>(null)
+        }
+        LaunchedEffect(entry.file.absolutePath) {
+            if (entry.isDirectory) {
+                folderStats = withContext(Dispatchers.IO) {
+                    folderStatsFor(entry.file, showHidden, false, emptyList())
+                }
+            }
+        }
         AlertDialog(
             onDismissRequest = { propertiesTarget = null },
             title = { Text("Properties") },
@@ -477,12 +497,50 @@ fun RecentScreen(
                 Column {
                     Text("Name: ${entry.name}")
                     Text("Path: ${entry.file.absolutePath}")
-                    Text("Size: ${if (entry.isDirectory) "Folder" else entry.sizeText}")
-                    Text("Modified: ${entry.dateText}")
+                    if (entry.isDirectory) {
+                        val stats = folderStats
+                        if (stats == null) {
+                            Text("Contents: counting…")
+                        } else {
+                            Text("Files: ${stats.fileCount}")
+                            Text("Folders: ${stats.folderCount}")
+                            Text("Total size: ${FileEntry.formatSize(stats.totalBytes)}")
+                        }
+                    } else {
+                        Text("Size: ${entry.sizeText}")
+                    }
+                    Text("Modified: ${entry.dateTimeText}")
                 }
             },
             confirmButton = {
                 TextButton(onClick = { propertiesTarget = null }) { Text("Close") }
+            }
+        )
+    }
+
+    if (showNewFolder) {
+        NewFolderDialog(
+            parentDir = internalRoot,
+            rootEnabled = false,
+            roots = listOf(internalRoot),
+            onDismiss = { showNewFolder = false },
+            onCreated = { name ->
+                showNewFolder = false
+                refresh()
+                showMessage("Folder \"$name\" created in Internal storage")
+            },
+            onError = { showMessage(it) }
+        )
+    }
+
+    extractTarget?.let { entry ->
+        ExtractArchiveDialog(
+            archiveFile = entry.file,
+            onDismiss = { extractTarget = null },
+            onDone = { message ->
+                extractTarget = null
+                refresh()
+                showMessage(message)
             }
         )
     }
