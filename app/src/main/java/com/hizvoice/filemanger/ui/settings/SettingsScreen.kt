@@ -130,6 +130,12 @@ fun SettingsScreen(
                     selected = themeMode == ThemeMode.PURE_BLACK,
                     onClick = { onThemeModeChange(ThemeMode.PURE_BLACK) }
                 )
+                ThemeModeRow(
+                    label = "Liquid Glass",
+                    supporting = "Frosted translucent surfaces over a gradient, follows light/dark",
+                    selected = themeMode == ThemeMode.LIQUID_GLASS,
+                    onClick = { onThemeModeChange(ThemeMode.LIQUID_GLASS) }
+                )
             }
         }
 

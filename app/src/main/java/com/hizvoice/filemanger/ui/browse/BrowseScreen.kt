@@ -1,6 +1,8 @@
 package com.hizvoice.filemanger.ui.browse
 
 import com.hizvoice.filemanger.ui.components.PillItem
+import com.hizvoice.filemanger.ui.components.dragSelectKey
+import com.hizvoice.filemanger.ui.components.dragSelectList
 import com.hizvoice.filemanger.ui.components.PillButton
 import android.content.ActivityNotFoundException
 import android.content.Intent
@@ -31,6 +33,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -87,6 +90,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -94,6 +98,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -101,6 +106,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.hizvoice.filemanger.data.FileCategory
@@ -207,6 +215,11 @@ fun BrowseScreen(
     var infoMessage by remember { mutableStateOf<String?>(null) }
     var shareFiles by remember { mutableStateOf<List<File>?>(null) }
     val selected = remember { mutableStateListOf<File>() }
+    // Drag-select (V1.2.0): selection snapshot captured when a
+    // long-press drag starts; every range update is recomputed from
+    // it (snapshot + range, or snapshot - range when the anchor was
+    // already selected), so sliding back restores items.
+    var dragSnapshot by remember { mutableStateOf<List<File>>(emptyList()) }
     // Floating selection bar slide: 0dp = fully shown, 96dp = hidden
     // below the bottom edge (AnimatedVisibility's ColumnScope
     // overload clashes inside the list Box, so animate the offset).
@@ -223,7 +236,7 @@ fun BrowseScreen(
 
     var renameTarget by remember { mutableStateOf<FileEntry?>(null) }
     // V1.0.5: floating pill menu target (⋮ tap) + full chip sheet
-    // target (pill's More). Long-press still starts multi-select.
+    // target (pill's More). Long-press starts drag-select.
     var pillEntry by remember { mutableStateOf<FileEntry?>(null) }
     var sheetEntry by remember { mutableStateOf<FileEntry?>(null) }
     var deleteTargets by remember { mutableStateOf<List<File>?>(null) }
@@ -271,7 +284,11 @@ fun BrowseScreen(
     }
 
     LaunchedEffect(categoryFilter) { subcategory = null }
-    val hasAccess = Permissions.hasAllFilesAccess()
+    // State, not a plain val: granting All Files Access in system
+    // Settings must drop the banner and refresh counts on return
+    // (the ON_RESUME observer below re-checks). entriesKey carries
+    // hasAccess, so flipping it also reloads the entry list.
+    var hasAccess by remember { mutableStateOf(Permissions.hasAllFilesAccess()) }
     val atHome = query.isBlank() && categoryFilter == null &&
         roots.any { it.absolutePath == currentDir.absolutePath }
 
@@ -320,6 +337,30 @@ fun BrowseScreen(
         BrowseEntriesCache.clear()
         FolderStatsCache.clear()
         refreshKey++
+    }
+
+    // Returning from system Settings after granting (or revoking)
+    // All Files Access: re-check on resume and, only if it changed,
+    // refresh so the banner, category counts/sizes and entries
+    // update immediately instead of staying at their pre-permission
+    // values (category tiles stuck at "0 files · 0 B"). Changed-only
+    // also means the observer's initial ON_RESUME dispatch and
+    // ordinary resumes trigger no reload, so no refresh loop.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val hasAccessNow by rememberUpdatedState(hasAccess)
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val granted = Permissions.hasAllFilesAccess()
+                if (granted != hasAccessNow) {
+                    hasAccess = granted
+                    FolderStatsCache.clear()
+                    refreshKey++
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     // Silent background refresh: the cached list for this key (if
@@ -393,6 +434,7 @@ fun BrowseScreen(
 
     // ---- Auto-hide bottom bar on scroll --------------------------------
     val listState = rememberLazyListState()
+    val searchListState = rememberLazyListState()
     LaunchedEffect(listState) {
         var lastIndex = 0
         var lastOffset = 0
@@ -609,6 +651,21 @@ fun BrowseScreen(
         }
     )
 
+    // Drag-select range application, shared by the main list and the
+    // search-results list (both show shownEntries).
+    val onDragSelectRange: (IntRange, Boolean) -> Unit = { range, select ->
+        val rangeFiles = range.mapNotNull { shownEntries.getOrNull(it)?.file }
+        val rangeSet = rangeFiles.toSet()
+        selected.clear()
+        selected.addAll(
+            if (select) (dragSnapshot + rangeFiles).distinct()
+            else dragSnapshot.filterNot { it in rangeSet }
+        )
+    }
+    val dragSelectIsSelected: (Int) -> Boolean = { index ->
+        shownEntries.getOrNull(index)?.file?.let { it in selected } == true
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         // ---- Top bar: title + ⋮ menu (Sort by / Settings) --------------
         Row(
@@ -774,7 +831,15 @@ fun BrowseScreen(
         Box(modifier = Modifier.weight(1f)) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().dragSelectList(
+                state = listState,
+                totalCount = shownEntries.size,
+                columns = if (viewMode == ViewMode.GRID) 3 else 1,
+                horizontalPadding = 16.dp,
+                isSelected = dragSelectIsSelected,
+                onDragStart = { _, _ -> dragSnapshot = selected.toList() },
+                onDragRange = onDragSelectRange
+            ),
             // Extra bottom padding in selection mode so the floating
             // selection bar never covers the last row.
             contentPadding = androidx.compose.foundation.layout.PaddingValues(
@@ -842,14 +907,28 @@ fun BrowseScreen(
                     } else {
                         Box(modifier = Modifier.fillMaxSize()) {
                             LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
+                                state = searchListState,
+                                modifier = Modifier.fillMaxSize().dragSelectList(
+                                    state = searchListState,
+                                    totalCount = shownEntries.size,
+                                    columns = 1,
+                                    horizontalPadding = 16.dp,
+                                    isSelected = dragSelectIsSelected,
+                                    onDragStart = { _, _ ->
+                                        dragSnapshot = selected.toList()
+                                    },
+                                    onDragRange = onDragSelectRange
+                                ),
                                 contentPadding = androidx.compose.foundation.layout.PaddingValues(
                                     start = 16.dp, end = 16.dp, top = 8.dp,
                                     bottom = if (selected.isNotEmpty()) 92.dp else 16.dp
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                items(shownEntries) { entry ->
+                                itemsIndexed(
+                                    shownEntries,
+                                    key = { index, _ -> dragSelectKey(index) }
+                                ) { _, entry ->
                                     FileRow(
                                         entry = entry,
                                         isSelected = selected.contains(entry.file),
@@ -1085,7 +1164,10 @@ fun BrowseScreen(
             }
 
             if (viewMode == ViewMode.GRID) {
-                items(shownEntries.chunked(3)) { rowEntries ->
+                itemsIndexed(
+                    shownEntries.chunked(3),
+                    key = { index, _ -> dragSelectKey(index * 3) }
+                ) { _, rowEntries ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (entry in rowEntries) {
                             Box(modifier = Modifier.weight(1f)) {
@@ -1111,7 +1193,10 @@ fun BrowseScreen(
                     }
                 }
             } else {
-                items(shownEntries) { entry ->
+                itemsIndexed(
+                    shownEntries,
+                    key = { index, _ -> dragSelectKey(index) }
+                ) { _, entry ->
                     FileRow(
                         entry = entry,
                         isSelected = selected.contains(entry.file),
@@ -2042,7 +2127,7 @@ internal fun FileRow(
     roots: List<File> = emptyList(),
     // V1.0.5: when set, ⋮ opens the parent's floating pill menu
     // instead of this row's own chip sheet (More reopens the sheet
-    // via the parent). Long-press multi-select is untouched.
+    // via the parent).
     onPill: ((FileEntry) -> Unit)? = null
 ) {
     var showActions by remember { mutableStateOf(false) }
@@ -2051,9 +2136,12 @@ internal fun FileRow(
             .fillMaxWidth()
             .combinedClickable(
                 // In selection mode a tap toggles the checkbox instead
-                // of opening the file (V1.0).
-                onClick = { if (selectionMode) onToggleSelect() else actions.onOpen() },
-                onLongClick = { if (selectionMode) onToggleSelect() else actions.onSelect() }
+                // of opening the file (V1.0). No onLongClick: the
+                // list-level drag-select modifier owns long-press
+                // (long-press selects the anchor, sliding extends the
+                // range); a row-level long-click would fire mid-drag
+                // and toggle the anchor back off.
+                onClick = { if (selectionMode) onToggleSelect() else actions.onOpen() }
             )
     ) {
         Row(
@@ -2865,8 +2953,8 @@ internal fun ExtractArchiveDialog(
 
 /**
  * V1.0.7 grid cell: thumbnail/icon, name, size + relative time
- * (folder count/size for folders), ⋮ pill access, long-press
- * multi-select — same actions as FileRow.
+ * (folder count/size for folders), ⋮ pill access — same actions
+ * as FileRow. Long-press multi-select is list-level drag-select.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -2885,8 +2973,8 @@ internal fun FileGridCell(
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(
-                onClick = { if (selectionMode) onToggleSelect() else actions.onOpen() },
-                onLongClick = { if (selectionMode) onToggleSelect() else actions.onSelect() }
+                // Long-press is owned by drag-select (see FileRow).
+                onClick = { if (selectionMode) onToggleSelect() else actions.onOpen() }
             )
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {

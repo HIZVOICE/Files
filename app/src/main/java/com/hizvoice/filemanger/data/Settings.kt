@@ -3,7 +3,7 @@ package com.hizvoice.filemanger.data
 import android.content.Context
 
 /** Theme choice from Settings. SYSTEM follows the phone; PURE_BLACK is the AMOLED true-black variant (V0.1.5). */
-enum class ThemeMode { SYSTEM, LIGHT, DARK, PURE_BLACK }
+enum class ThemeMode { SYSTEM, LIGHT, DARK, PURE_BLACK, LIQUID_GLASS }
 
 /** Browse/Recent/archive layout (V1.0.7 grid toggle). */
 enum class ViewMode { LIST, GRID }

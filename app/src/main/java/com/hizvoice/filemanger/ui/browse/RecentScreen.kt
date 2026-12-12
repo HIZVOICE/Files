@@ -3,6 +3,8 @@ package com.hizvoice.filemanger.ui.browse
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import com.hizvoice.filemanger.ui.components.PillButton
+import com.hizvoice.filemanger.ui.components.dragSelectKey
+import com.hizvoice.filemanger.ui.components.dragSelectList
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.webkit.MimeTypeMap
@@ -21,6 +23,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
@@ -42,6 +45,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -49,11 +53,15 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.hizvoice.filemanger.data.FileEntry
@@ -103,6 +111,8 @@ fun RecentScreen(
     var loadedKey by remember { mutableStateOf<Pair<SortOrder, Boolean>?>(null) }
 
     val selected = remember { mutableStateListOf<File>() }
+    // Drag-select (V1.2.0) pre-drag selection snapshot (see Browse).
+    var dragSnapshot by remember { mutableStateOf<List<File>>(emptyList()) }
     // Floating selection bar slide (see BrowseScreen).
     val selectionBarOffset by animateDpAsState(
         targetValue = if (selected.isNotEmpty()) 0.dp else 96.dp,
@@ -125,7 +135,10 @@ fun RecentScreen(
     var extractTarget by remember { mutableStateOf<FileEntry?>(null) }
     var compareFirst by remember { mutableStateOf<File?>(null) }
 
-    val hasAccess = Permissions.hasAllFilesAccess()
+    // State, not a plain val, so granting All Files Access in
+    // system Settings drops the banner on return (ON_RESUME
+    // observer below; see BrowseScreen).
+    var hasAccess by remember { mutableStateOf(Permissions.hasAllFilesAccess()) }
 
     fun showMessage(message: String) {
         scope.launch { snackbarHostState.showSnackbar(message) }
@@ -137,6 +150,25 @@ fun RecentScreen(
         RecentEntriesCache.clear()
         FolderStatsCache.clear()
         refreshKey++
+    }
+
+    // Re-check All Files Access on resume; only a change reloads
+    // (banner + entries), so no refresh loop and no reload on
+    // ordinary resumes. Observer removed on dispose.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val hasAccessNow by rememberUpdatedState(hasAccess)
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val granted = Permissions.hasAllFilesAccess()
+                if (granted != hasAccessNow) {
+                    hasAccess = granted
+                    refresh()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     // V1.0: hidden files off by default (Settings toggle reveals them);
@@ -265,6 +297,17 @@ fun RecentScreen(
         onCompare = { compareFirst = entry.file }
     )
 
+    // Drag-select range application (see BrowseScreen).
+    val onDragSelectRange: (IntRange, Boolean) -> Unit = { range, select ->
+        val rangeFiles = range.mapNotNull { shownEntries.getOrNull(it)?.file }
+        val rangeSet = rangeFiles.toSet()
+        selected.clear()
+        selected.addAll(
+            if (select) (dragSnapshot + rangeFiles).distinct()
+            else dragSnapshot.filterNot { it in rangeSet }
+        )
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         Text(
             "Recent",
@@ -302,7 +345,17 @@ fun RecentScreen(
         Box(modifier = Modifier.weight(1f)) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().dragSelectList(
+                    state = listState,
+                    totalCount = shownEntries.size,
+                    columns = if (viewMode == ViewMode.GRID) 3 else 1,
+                    horizontalPadding = 16.dp,
+                    isSelected = { index ->
+                        shownEntries.getOrNull(index)?.file?.let { it in selected } == true
+                    },
+                    onDragStart = { _, _ -> dragSnapshot = selected.toList() },
+                    onDragRange = onDragSelectRange
+                ),
                 // Extra bottom padding in selection mode so the
                 // floating selection bar never covers the last row.
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(
@@ -349,7 +402,10 @@ fun RecentScreen(
                 }
 
                 if (viewMode == ViewMode.GRID) {
-                    items(shownEntries.chunked(3)) { rowEntries ->
+                    itemsIndexed(
+                        shownEntries.chunked(3),
+                        key = { index, _ -> dragSelectKey(index * 3) }
+                    ) { _, rowEntries ->
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             for (entry in rowEntries) {
                                 Box(modifier = Modifier.weight(1f)) {
@@ -373,7 +429,10 @@ fun RecentScreen(
                         }
                     }
                 } else {
-                    items(shownEntries) { entry ->
+                    itemsIndexed(
+                        shownEntries,
+                        key = { index, _ -> dragSelectKey(index) }
+                    ) { _, entry ->
                         FileRow(
                             entry = entry,
                             isSelected = selected.contains(entry.file),

@@ -9,6 +9,8 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +24,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
@@ -60,6 +64,9 @@ import com.hizvoice.filemanger.data.JunkItem
 import com.hizvoice.filemanger.data.TrashItem
 import com.hizvoice.filemanger.data.TrashRepository
 import com.hizvoice.filemanger.ui.components.RoundCheckbox
+import com.hizvoice.filemanger.ui.components.dragSelectGrid
+import com.hizvoice.filemanger.ui.components.dragSelectKey
+import com.hizvoice.filemanger.ui.components.dragSelectList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -96,6 +103,9 @@ fun TrashScreen(onBack: () -> Unit) {
     var confirmEmpty by remember { mutableStateOf(false) }
     var confirmDeleteSelected by remember { mutableStateOf(false) }
     val selected = remember { mutableStateListOf<String>() }
+    // Drag-select (V1.2.0): list state + pre-drag selection snapshot.
+    val trashListState = rememberLazyListState()
+    var dragSnapshot by remember { mutableStateOf<List<String>>(emptyList()) }
     var grid by remember {
         mutableStateOf(
             com.hizvoice.filemanger.data.Settings.viewMode(context) ==
@@ -223,8 +233,38 @@ fun TrashScreen(onBack: () -> Unit) {
                 // section order = most days left first (newest first).
                 val sections = items.groupBy { it.daysLeft }
                     .toSortedMap(compareByDescending { it })
+                // Drag-select index space = flattened section order
+                // (headers carry no dragSelectKey, so they are
+                // skipped by the gesture and ranges flow across
+                // sections).
+                val flatItems = sections.values.flatten()
+                val sectionOffsets = mutableMapOf<Long, Int>()
+                var runningOffset = 0
+                for ((days, sectionItems) in sections) {
+                    sectionOffsets[days] = runningOffset
+                    runningOffset += sectionItems.size
+                }
                 LazyColumn(
-                    modifier = Modifier.weight(1f),
+                    state = trashListState,
+                    modifier = Modifier.weight(1f).dragSelectList(
+                        state = trashListState,
+                        totalCount = flatItems.size,
+                        columns = if (grid) 3 else 1,
+                        isSelected = { index ->
+                            flatItems.getOrNull(index)?.id in selected
+                        },
+                        onDragStart = { _, _ -> dragSnapshot = selected.toList() },
+                        onDragRange = { range, select ->
+                            val rangeIds =
+                                range.mapNotNull { flatItems.getOrNull(it)?.id }
+                            val rangeSet = rangeIds.toSet()
+                            selected.clear()
+                            selected.addAll(
+                                if (select) (dragSnapshot + rangeIds).distinct()
+                                else dragSnapshot.filterNot { it in rangeSet }
+                            )
+                        }
+                    ),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     sections.forEach { (daysLeft, sectionItems) ->
@@ -243,7 +283,11 @@ fun TrashScreen(onBack: () -> Unit) {
                         if (grid) {
                             items(
                                 count = (sectionItems.size + 2) / 3,
-                                key = { "grid-$daysLeft-$it" }
+                                key = {
+                                    dragSelectKey(
+                                        (sectionOffsets[daysLeft] ?: 0) + it * 3
+                                    )
+                                }
                             ) { rowIndex ->
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -267,7 +311,14 @@ fun TrashScreen(onBack: () -> Unit) {
                                 }
                             }
                         } else {
-                            items(sectionItems, key = { it.id }) { item ->
+                            itemsIndexed(
+                                sectionItems,
+                                key = { index, _ ->
+                                    dragSelectKey(
+                                        (sectionOffsets[daysLeft] ?: 0) + index
+                                    )
+                                }
+                            ) { _, item ->
                                 TrashRow(
                                     item = item,
                                     checked = item.id in selected,
@@ -448,6 +499,10 @@ fun JunkScreen(onBack: () -> Unit) {
     var status by remember { mutableStateOf("Scanning…") }
     var items by remember { mutableStateOf<List<JunkItem>>(emptyList()) }
     val checked = remember { mutableStateListOf<File>() }
+    // Drag-select (V1.2.0): states for both view modes + snapshot.
+    val junkListState = rememberLazyListState()
+    val junkGridState = rememberLazyGridState()
+    var dragSnapshot by remember { mutableStateOf<List<File>>(emptyList()) }
     var message by remember { mutableStateOf<String?>(null) }
     var viewMode by remember { mutableStateOf(Settings.viewMode(context)) }
 
@@ -485,25 +540,66 @@ fun JunkScreen(onBack: () -> Unit) {
                     viewMode = mode; Settings.setViewMode(context, mode)
                 }
                 Spacer(modifier = Modifier.height(12.dp))
+                // Drag-select index space = groups flattened in
+                // display order; group headers carry no
+                // dragSelectKey and are skipped by the gesture.
+                // Note some groups are checked by default, so a
+                // long-press on a checked item drag-DESELECTS.
+                val junkGroups = JunkGroup.values()
+                    .map { group -> group to items.filter { it.group == group } }
+                    .filter { it.second.isNotEmpty() }
+                val flatJunk = junkGroups.flatMap { it.second }
+                val junkOffsets = mutableMapOf<JunkGroup, Int>()
+                var junkRunning = 0
+                for ((group, groupItems) in junkGroups) {
+                    junkOffsets[group] = junkRunning
+                    junkRunning += groupItems.size
+                }
+                val junkIsSelected: (Int) -> Boolean = { index ->
+                    flatJunk.getOrNull(index)?.file in checked
+                }
+                val junkOnDragStart: (Int, Boolean) -> Unit = { _, _ ->
+                    dragSnapshot = checked.toList()
+                }
+                val junkOnDragRange: (IntRange, Boolean) -> Unit = { range, select ->
+                    val rangeFiles =
+                        range.mapNotNull { flatJunk.getOrNull(it)?.file }
+                    val rangeSet = rangeFiles.toSet()
+                    checked.clear()
+                    checked.addAll(
+                        if (select) (dragSnapshot + rangeFiles).distinct()
+                        else dragSnapshot.filterNot { it in rangeSet }
+                    )
+                }
                 if (items.isEmpty()) {
                     Text("No junk found. Storage is clean.", style = MaterialTheme.typography.bodyMedium)
                 } else if (viewMode == ViewMode.GRID) {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(2),
-                        modifier = Modifier.weight(1f),
+                        state = junkGridState,
+                        modifier = Modifier.weight(1f).dragSelectGrid(
+                            state = junkGridState,
+                            totalCount = flatJunk.size,
+                            isSelected = junkIsSelected,
+                            onDragStart = junkOnDragStart,
+                            onDragRange = junkOnDragRange
+                        ),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        JunkGroup.values().forEach { group ->
-                            val groupItems = items.filter { it.group == group }
-                            if (groupItems.isEmpty()) return@forEach
+                        junkGroups.forEach { (group, groupItems) ->
                             item(span = { GridItemSpan(2) }) {
                                 Text(
                                     "${group.label} · ${FileEntry.formatSize(groupItems.sumOf { it.sizeBytes })}",
                                     style = MaterialTheme.typography.titleSmall
                                 )
                             }
-                            gridItems(groupItems) { junk ->
+                            gridItemsIndexed(
+                                groupItems,
+                                key = { index, _ ->
+                                    dragSelectKey((junkOffsets[group] ?: 0) + index)
+                                }
+                            ) { _, junk ->
                                 val isChecked = checked.contains(junk.file)
                                 Card(modifier = Modifier.fillMaxWidth().clickable {
                                     if (isChecked) checked.remove(junk.file)
@@ -543,19 +639,30 @@ fun JunkScreen(onBack: () -> Unit) {
                     ) { Text("Clean selected (${FileEntry.formatSize(selectedSize)})") }
                 } else {
                     LazyColumn(
-                        modifier = Modifier.weight(1f),
+                        state = junkListState,
+                        modifier = Modifier.weight(1f).dragSelectList(
+                            state = junkListState,
+                            totalCount = flatJunk.size,
+                            columns = 1,
+                            isSelected = junkIsSelected,
+                            onDragStart = junkOnDragStart,
+                            onDragRange = junkOnDragRange
+                        ),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        JunkGroup.values().forEach { group ->
-                            val groupItems = items.filter { it.group == group }
-                            if (groupItems.isEmpty()) return@forEach
+                        junkGroups.forEach { (group, groupItems) ->
                             item {
                                 Text(
                                     "${group.label} · ${FileEntry.formatSize(groupItems.sumOf { it.sizeBytes })}",
                                     style = MaterialTheme.typography.titleSmall
                                 )
                             }
-                            items(groupItems) { junk ->
+                            itemsIndexed(
+                                groupItems,
+                                key = { index, _ ->
+                                    dragSelectKey((junkOffsets[group] ?: 0) + index)
+                                }
+                            ) { _, junk ->
                                 val isChecked = checked.contains(junk.file)
                                 Card(modifier = Modifier.fillMaxWidth()) {
                                     Row(

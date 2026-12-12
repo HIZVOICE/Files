@@ -8,7 +8,12 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 
@@ -58,6 +63,59 @@ private fun ColorScheme.toPureBlack(): ColorScheme = copy(
     outlineVariant = Color(0xFF2A2A32)
 )
 
+
+/**
+ * V1.2.0 Liquid Glass (Hizvoice request): frosted translucent surfaces
+ * over an aurora gradient backdrop, specular edge highlights via bright
+ * outline colours. Performance-safe by design: NO live backdrop blur
+ * (Compose has no stable backdrop-blur API; a blur library would cost
+ * frame time in lists on 4 GB phones) — translucency + gradient +
+ * edge light gives the glass read with zero list jank. Follows system
+ * light/dark. Accents keep dynamic colour when enabled.
+ */
+private fun ColorScheme.toLiquidGlass(dark: Boolean): ColorScheme = if (dark) copy(
+    background = Color.Transparent,
+    surface = Color(0xFF1E2433).copy(alpha = 0.55f),
+    onSurface = Color(0xFFF2F4FF),
+    surfaceVariant = Color(0xFF2A3247).copy(alpha = 0.50f),
+    onSurfaceVariant = Color(0xFFCBD3EA),
+    surfaceContainerLowest = Color(0xFF141926).copy(alpha = 0.45f),
+    surfaceContainerLow = Color(0xFF1A2130).copy(alpha = 0.50f),
+    surfaceContainer = Color(0xFF202839).copy(alpha = 0.55f),
+    surfaceContainerHigh = Color(0xFF273146).copy(alpha = 0.60f),
+    surfaceContainerHighest = Color(0xFF2F3A54).copy(alpha = 0.65f),
+    surfaceDim = Color(0xFF121722).copy(alpha = 0.50f),
+    surfaceBright = Color(0xFF35415E).copy(alpha = 0.65f),
+    // Specular edge: bright hairline catching the light.
+    outline = Color.White.copy(alpha = 0.45f),
+    outlineVariant = Color.White.copy(alpha = 0.22f)
+) else copy(
+    background = Color.Transparent,
+    surface = Color.White.copy(alpha = 0.55f),
+    onSurface = Color(0xFF141824),
+    surfaceVariant = Color(0xFFE8ECF7).copy(alpha = 0.50f),
+    onSurfaceVariant = Color(0xFF444B63),
+    surfaceContainerLowest = Color.White.copy(alpha = 0.40f),
+    surfaceContainerLow = Color.White.copy(alpha = 0.48f),
+    surfaceContainer = Color.White.copy(alpha = 0.55f),
+    surfaceContainerHigh = Color.White.copy(alpha = 0.62f),
+    surfaceContainerHighest = Color.White.copy(alpha = 0.70f),
+    surfaceDim = Color(0xFFDDE3F2).copy(alpha = 0.55f),
+    surfaceBright = Color.White.copy(alpha = 0.75f),
+    outline = Color.White.copy(alpha = 0.85f),
+    outlineVariant = Color(0xFF9AA6C8).copy(alpha = 0.40f)
+)
+
+private fun liquidGlassBackdrop(dark: Boolean): Brush = if (dark) {
+    Brush.verticalGradient(
+        listOf(Color(0xFF0B1026), Color(0xFF14213D), Color(0xFF1D2A4A), Color(0xFF10182E))
+    )
+} else {
+    Brush.verticalGradient(
+        listOf(Color(0xFFDCE9FF), Color(0xFFE9E4FF), Color(0xFFDFF3EE), Color(0xFFF2E9FF))
+    )
+}
+
 @Composable
 fun FilesTheme(
     themeMode: com.hizvoice.filemanger.data.ThemeMode =
@@ -70,11 +128,15 @@ fun FilesTheme(
     // backgrounds for AMOLED screens.
     val pureBlack =
         themeMode == com.hizvoice.filemanger.data.ThemeMode.PURE_BLACK
+    val liquidGlass =
+        themeMode == com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS
     val darkTheme = when (themeMode) {
         com.hizvoice.filemanger.data.ThemeMode.SYSTEM -> isSystemInDarkTheme()
         com.hizvoice.filemanger.data.ThemeMode.LIGHT -> false
         com.hizvoice.filemanger.data.ThemeMode.DARK -> true
         com.hizvoice.filemanger.data.ThemeMode.PURE_BLACK -> true
+        // Liquid Glass follows the phone's light/dark.
+        com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS -> isSystemInDarkTheme()
     }
     val baseScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
@@ -85,9 +147,21 @@ fun FilesTheme(
         else -> LightColors
     }
     // Dynamic colour may still supply accents, but pure-black backgrounds win.
-    val colorScheme = if (pureBlack) baseScheme.toPureBlack() else baseScheme
-    MaterialTheme(
-        colorScheme = colorScheme,
-        content = content
-    )
+    val colorScheme = when {
+        pureBlack -> baseScheme.toPureBlack()
+        liquidGlass -> baseScheme.toLiquidGlass(darkTheme)
+        else -> baseScheme
+    }
+    MaterialTheme(colorScheme = colorScheme) {
+        if (liquidGlass) {
+            // Aurora backdrop the frosted surfaces float over.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(liquidGlassBackdrop(darkTheme))
+            ) { content() }
+        } else {
+            content()
+        }
+    }
 }
