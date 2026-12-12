@@ -207,15 +207,34 @@ object ArchiveSupport {
             }
             ArchiveKind.RAR -> openRar(file, password).use { rar ->
                 for (header in rar.fileHeaders) {
-                    result.add(
-                        ArchiveEntryInfo(
-                            path = normalize(header.fileName),
-                            isDirectory = header.isDirectory,
-                            size = if (header.isDirectory) 0L
-                            else header.fullUnpackSize.coerceAtLeast(0L),
-                            modifiedMs = 0L
-                        )
-                    )
+                    if (cancelled) break
+                    if (isCancelled()) { cancelled = true; break }
+                    val path = normalize(header.fileName)
+                    if (header.isDirectory) {
+                        if (included(path)) handleDirectory(path)
+                        continue
+                    }
+                    if (!included(path)) {
+                        // Solid archives: decode skipped entries to a
+                        // sink so later entries stay in sync.
+                        rar.extractFile(header, java.io.OutputStream.nullOutputStream())
+                        continue
+                    }
+                    // junrar writes whole entries; stage via temp
+                    // file so writeEntry progress/cancel applies.
+                    val tmp = File.createTempFile("files-rar-", ".tmp")
+                    try {
+                        java.io.FileOutputStream(tmp).use { out ->
+                            rar.extractFile(header, out)
+                        }
+                        val input = tmp.inputStream()
+                        if (!writeEntry(path, input) { buf -> input.read(buf) }) {
+                            cancelled = true
+                        }
+                        input.close()
+                    } finally {
+                        tmp.delete()
+                    }
                 }
             }
             ArchiveKind.SEVEN_Z -> SevenZFile(file, password).use { sevenZ ->
@@ -442,15 +461,34 @@ object ArchiveSupport {
             }
             ArchiveKind.RAR -> openRar(file, password).use { rar ->
                 for (header in rar.fileHeaders) {
-                    result.add(
-                        ArchiveEntryInfo(
-                            path = normalize(header.fileName),
-                            isDirectory = header.isDirectory,
-                            size = if (header.isDirectory) 0L
-                            else header.fullUnpackSize.coerceAtLeast(0L),
-                            modifiedMs = 0L
-                        )
-                    )
+                    if (cancelled) break
+                    if (isCancelled()) { cancelled = true; break }
+                    val path = normalize(header.fileName)
+                    if (header.isDirectory) {
+                        if (included(path)) handleDirectory(path)
+                        continue
+                    }
+                    if (!included(path)) {
+                        // Solid archives: decode skipped entries to a
+                        // sink so later entries stay in sync.
+                        rar.extractFile(header, java.io.OutputStream.nullOutputStream())
+                        continue
+                    }
+                    // junrar writes whole entries; stage via temp
+                    // file so writeEntry progress/cancel applies.
+                    val tmp = File.createTempFile("files-rar-", ".tmp")
+                    try {
+                        java.io.FileOutputStream(tmp).use { out ->
+                            rar.extractFile(header, out)
+                        }
+                        val input = tmp.inputStream()
+                        if (!writeEntry(path, input) { buf -> input.read(buf) }) {
+                            cancelled = true
+                        }
+                        input.close()
+                    } finally {
+                        tmp.delete()
+                    }
                 }
             }
             ArchiveKind.SEVEN_Z -> SevenZFile(file, password).use { sevenZ ->

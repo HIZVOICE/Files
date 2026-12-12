@@ -6,7 +6,7 @@ import java.io.FileInputStream
 /**
  * Android binary XML (AXML) decoder (V1.4.3, Task C): own parser,
  * no dependency. Decodes the compiled XML inside APKs
- * (AndroidManifest.xml, res/layout/*.xml, ...) and standalone
+ * (AndroidManifest.xml, res/layout XML files, ...) and standalone
  * binary .xml files into indented text XML.
  *
  * Format (frameworks/base ResXMLTree): a RES_XML_TYPE (0x0003)
