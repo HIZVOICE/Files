@@ -30,26 +30,27 @@
     public static ** valueOf(java.lang.String);
 }
 
-# commons-compress (V1.0.6 archive crash fix, phone-proven):
+# commons-compress (V1.0.6/V1.0.7 archive crash, phone-proven twice):
 # ZipFile.<init> triggers ExtraFieldUtils.<clinit>, which registers
-# every *ExtraField class reflectively and checks each is concrete.
-# R8 full-mode optimization turned AsiExtraField non-concrete
-# (deobfuscated from the V1.0.5 mapping: k4.P=ZipFile,
-# k4.g=ExtraFieldUtils, k4.a=AsiExtraField), so opening ANY zip in
-# the release build crashed with "class k4.a is not a concrete
-# class" while unobfuscated unit tests passed. Keep the archive
-# entry points and extra-field registry intact; the CI mapping
-# gate fails the build if these names are ever renamed again.
--keep class org.apache.commons.compress.archivers.zip.*ExtraField { *; }
--keep class org.apache.commons.compress.archivers.zip.ExtraFieldUtils { *; }
--keep class org.apache.commons.compress.archivers.zip.ZipFile { *; }
--keep class org.apache.commons.compress.archivers.sevenz.** { *; }
--keep class org.apache.commons.compress.archivers.tar.** { *; }
--keep class org.apache.commons.compress.compressors.gzip.** { *; }
--keep class org.apache.commons.compress.compressors.bzip2.** { *; }
--keep class org.apache.commons.compress.compressors.xz.** { *; }
-# Optional commons-compress codecs we do not ship (zstd/brotli):
-# keeping compressors.** wholesale made R8 demand their classes.
+# every extra-field class reflectively and checks each is concrete.
+# R8 full-mode optimization turned AsiExtraField non-concrete in
+# V1.0.5 (k4.a) and X5455_ExtendedTimestamp in V1.0.6
+# (org.apache.commons.compress.archivers.zip.t — it does not match
+# the round-1 *ExtraField keep pattern, and siblings X000A_NTFS,
+# X7875_NewUnix etc. were renamed too), so opening ANY zip in the
+# release build crashed while unobfuscated unit tests passed.
+# Round 2 stops whack-a-mole: keep the whole library. Size cost is
+# small (library is ~1 MB) and the CI mapping gate now fails if
+# ANY org.apache.commons.compress class is renamed.
+-keep class org.apache.commons.compress.** { *; }
+-keep class org.tukaani.xz.** { *; }
+# Optional commons-compress codecs we do not ship: keeping the
+# library wholesale makes R8 demand their classes; dontwarn is the
+# documented route (commons-compress optional dependencies).
 -dontwarn com.github.luben.zstd.**
 -dontwarn org.brotli.dec.**
--keep class org.tukaani.xz.** { *; }
+-dontwarn org.lz4.**
+-dontwarn net.jpountz.**
+-dontwarn com.github.jponge.**
+-dontwarn org.xerial.snappy.**
+-dontwarn org.tukaani.xz.**

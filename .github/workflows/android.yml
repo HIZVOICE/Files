@@ -47,16 +47,27 @@ jobs:
       - name: Build release APK
         run: ./gradlew assembleRelease --stacktrace
 
-      # V1.0.6 R8 gate: the V1.0.5 archive crash shipped because
-      # unit tests run unobfuscated while R8 broke commons-compress
-      # ExtraFieldUtils' reflective registry in release only. Fail
-      # CI if the keep rules ever stop preserving these names.
+      # V1.0.7 R8 gate (round 2): V1.0.5 crashed on AsiExtraField
+      # (k4.a), V1.0.6 on X5455_ExtendedTimestamp (zip.t) — both
+      # ExtraFieldUtils reflective-registry victims in release only,
+      # while unobfuscated unit tests passed. Wholesale keep now;
+      # fail CI if ANY commons-compress class is renamed, plus the
+      # original named-class checks.
       - name: Verify R8 keeps commons-compress archive classes
         run: |
           MAPPING=app/build/outputs/mapping/release/mapping.txt
           fail=0
+          renamed=$(grep -E '^org\.apache\.commons\.compress\.[^ ]+ -> ' "$MAPPING" | grep -vE '^([^ ]+) -> \1:$' || true)
+          if [ -n "$renamed" ]; then
+            echo "RENAMED commons-compress classes (R8 keep broken):"
+            echo "$renamed"
+            fail=1
+          else
+            echo "no commons-compress class renamed"
+          fi
           for cls in \
             org.apache.commons.compress.archivers.zip.AsiExtraField \
+            org.apache.commons.compress.archivers.zip.X5455_ExtendedTimestamp \
             org.apache.commons.compress.archivers.zip.ExtraFieldUtils \
             org.apache.commons.compress.archivers.zip.ZipFile \
             org.apache.commons.compress.archivers.sevenz.SevenZFile \
