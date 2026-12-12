@@ -630,7 +630,7 @@ fun HexEditorScreen(file: File, rootEnabled: Boolean, onBack: () -> Unit) {
                 modifier = Modifier.padding(horizontal = 16.dp)
             )
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                items(rows, key = { "$it-$refreshKey" }) { row ->
+                items(count = rows, key = { "$it-$refreshKey" }) { row ->
                     val bytes = remember(row, refreshKey, workFile) { readRow(row) }
                     Row(
                         Modifier
@@ -919,7 +919,8 @@ fun DiffScreen(first: File, second: File, rootEnabled: Boolean, onBack: () -> Un
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                 )
                 LazyColumn(Modifier.fillMaxSize()) {
-                    items(diff) { line ->
+                    items(count = diff.size) { index ->
+                        val line = diff[index]
                         val bg = when (line.kind) {
                             DiffKind.ADDED -> Color(0x332E7D32)
                             DiffKind.REMOVED -> Color(0x33C62828)
