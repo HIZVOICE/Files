@@ -409,11 +409,12 @@ object ArchiveSupport {
             ((props[2].toInt() and 0xFF) shl 8) or
             ((props[3].toInt() and 0xFF) shl 16) or
             ((props[4].toInt() and 0xFF) shl 24)
+        // tukaani 1.10: (in, uncompressedSize, propsByte, dictSize)
         return org.tukaani.xz.LZMAInputStream(
             BufferedInputStream(raw, 64 * 1024),
-            dictSize.coerceAtLeast(4096),
+            -1L,
             props[0],
-            org.tukaani.xz.ArrayCache.getDefaultCache()
+            dictSize.coerceAtLeast(4096)
         )
     }
 }
