@@ -85,7 +85,7 @@ fun PayloadScreen(file: File, onBack: () -> Unit) {
         }
         val safe = base.replace(Regex("[^A-Za-z0-9._-]"), "_")
         return File(
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOAD),
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
             "FilesPayload/$safe"
         )
     }
