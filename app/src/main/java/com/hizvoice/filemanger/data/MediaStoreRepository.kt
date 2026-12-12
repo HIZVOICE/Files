@@ -131,9 +131,23 @@ object MediaStoreRepository {
 
     /** Counts honour the same hidden rule as the lists they label. */
     fun counts(context: Context, showHidden: Boolean = false): Map<FileCategory, Int> =
+        countsAndSizes(context, showHidden).mapValues { it.value.first }
+
+    /**
+     * Count + total bytes per category in one query pass each
+     * (V1.1.0 tile subtitle: "26 files • 26 MB"). Sizes come from
+     * the MediaStore SIZE column via FileEntry lengths.
+     */
+    fun countsAndSizes(
+        context: Context,
+        showHidden: Boolean = false
+    ): Map<FileCategory, Pair<Int, Long>> =
         FileCategory.values().associateWith { category ->
             val (selection, args) = selectionFor(category)
-            query(context, uriFor(category), selection, args, COUNT_SCAN_CAP, showHidden).size
+            val rows = query(
+                context, uriFor(category), selection, args, COUNT_SCAN_CAP, showHidden
+            )
+            rows.size to rows.sumOf { it.sizeBytes }
         }
 
     private const val COUNT_SCAN_CAP = 100_000

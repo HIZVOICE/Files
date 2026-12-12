@@ -22,6 +22,7 @@ object Settings {
     private const val KEY_SORT_ORDER = "sort_order"
     private const val KEY_SHOW_HIDDEN = "show_hidden"
     private const val KEY_CATEGORY_COUNTS = "category_counts_cache"
+    private const val KEY_CATEGORY_SIZES = "category_sizes_cache"
     private const val KEY_ROOT_ENABLED = "root_enabled"
     private const val KEY_BACKGROUND_VIDEO = "background_video"
     private const val KEY_VIEW_MODE = "view_mode"
@@ -142,6 +143,30 @@ object Settings {
             }
         }
         return result.ifEmpty { null }
+    }
+
+    /** V1.1.0: cached category total sizes, same pattern as counts. */
+    fun cachedCategorySizes(context: Context): Map<FileCategory, Long>? {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_CATEGORY_SIZES, null) ?: return null
+        val result = mutableMapOf<FileCategory, Long>()
+        raw.split(";").forEach { part ->
+            val pieces = part.split("=")
+            if (pieces.size == 2) {
+                val category = FileCategory.entries.firstOrNull { it.name == pieces[0] }
+                val size = pieces[1].toLongOrNull()
+                if (category != null && size != null) result[category] = size
+            }
+        }
+        return result.ifEmpty { null }
+    }
+
+    fun setCachedCategorySizes(context: Context, sizes: Map<FileCategory, Long>) {
+        val raw = sizes.entries.joinToString(";") { "${it.key.name}=${it.value}" }
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_CATEGORY_SIZES, raw)
+            .apply()
     }
 
     fun setCachedCategoryCounts(context: Context, counts: Map<FileCategory, Int>) {

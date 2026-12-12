@@ -107,6 +107,7 @@ import com.hizvoice.filemanger.data.FileCategory
 import com.hizvoice.filemanger.data.FileEntry
 import com.hizvoice.filemanger.data.FileRepository
 import com.hizvoice.filemanger.data.MediaStoreRepository
+import com.hizvoice.filemanger.data.Subcategories
 import com.hizvoice.filemanger.data.Permissions
 import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.data.SortOrder
@@ -202,6 +203,7 @@ fun BrowseScreen(
         Settings.setSortOrder(context, order)
     }
     var categoryFilter by remember { mutableStateOf<FileCategory?>(null) }
+    var subcategory by remember { mutableStateOf<String?>(null) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
     var shareFiles by remember { mutableStateOf<List<File>?>(null) }
     val selected = remember { mutableStateListOf<File>() }
@@ -264,7 +266,11 @@ fun BrowseScreen(
         mutableStateOf(Settings.cachedCategoryCounts(context) ?: emptyMap())
     }
     var countsLoaded by remember { mutableStateOf(categoryCounts.isNotEmpty()) }
+    var categorySizes by remember {
+        mutableStateOf(Settings.cachedCategorySizes(context) ?: emptyMap())
+    }
 
+    LaunchedEffect(categoryFilter) { subcategory = null }
     val hasAccess = Permissions.hasAllFilesAccess()
     val atHome = query.isBlank() && categoryFilter == null &&
         roots.any { it.absolutePath == currentDir.absolutePath }
@@ -290,8 +296,15 @@ fun BrowseScreen(
     // in this composition (loadedKey) or earlier in this process
     // (cache hit). Only then may an empty list read "Nothing here".
     val entriesLoaded = loadedKey == entriesKey || cachedEntries != null
-    val shownEntries =
+    val allShownEntries =
         if (loadedKey == entriesKey) entries else cachedEntries ?: emptyList()
+    // V1.1.0 subcategory source tabs filter the category list only;
+    // selection/pill/grid all read the filtered list.
+    val shownEntries = if (categoryFilter != null) {
+        Subcategories.filter(allShownEntries, subcategory)
+    } else {
+        allShownEntries
+    }
 
     fun showMessage(message: String) {
         scope.launch { snackbarHostState.showSnackbar(message) }
@@ -336,13 +349,21 @@ fun BrowseScreen(
         loadedKey = entriesKey
     }
     LaunchedEffect(refreshKey, showHidden) {
-        val fresh = withContext(Dispatchers.IO) {
-            val fromStore = MediaStoreRepository.counts(context, showHidden)
-            if (fromStore.values.all { it == 0 }) FileRepository.categoryCounts(roots, showHidden = showHidden) else fromStore
+        val (freshCounts, freshSizes) = withContext(Dispatchers.IO) {
+            val fromStore = MediaStoreRepository.countsAndSizes(context, showHidden)
+            if (fromStore.values.all { it.first == 0 }) {
+                FileRepository.categoryCounts(roots, showHidden = showHidden) to
+                    FileRepository.categorySizes(roots, showHidden = showHidden)
+            } else {
+                fromStore.mapValues { it.value.first } to
+                    fromStore.mapValues { it.value.second }
+            }
         }
-        categoryCounts = fresh
+        categoryCounts = freshCounts
+        categorySizes = freshSizes
         countsLoaded = true
-        Settings.setCachedCategoryCounts(context, fresh)
+        Settings.setCachedCategoryCounts(context, freshCounts)
+        Settings.setCachedCategorySizes(context, freshSizes)
     }
 
     // ---- Back-gesture ladder -------------------------------------------
@@ -904,6 +925,7 @@ fun BrowseScreen(
                 item {
                     CategoryGrid(
                         counts = categoryCounts,
+                        sizes = categorySizes,
                         countsLoaded = countsLoaded,
                         onCategory = { category ->
                             categoryFilter = if (categoryFilter == category) null else category
@@ -931,6 +953,33 @@ fun BrowseScreen(
                         Text(category.label, style = MaterialTheme.typography.labelLarge)
                         IconButton(onClick = { categoryFilter = null }) {
                             Icon(Icons.Filled.Close, contentDescription = "Clear category")
+                        }
+                    }
+                }
+                // V1.1.0 subcategory source tabs (All/Camera/
+                // Screenshots/WhatsApp/…), horizontal scroll,
+                // one pill size, counts on every tab.
+                item {
+                    val tabs = Subcategories.tabs(allShownEntries)
+                    if (tabs.size > 1) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.horizontalScroll(
+                                androidx.compose.foundation.rememberScrollState()
+                            )
+                        ) {
+                            PillButton(
+                                label = "All (${allShownEntries.count { !it.isDirectory }})",
+                                onClick = { subcategory = null },
+                                filled = subcategory == null
+                            )
+                            tabs.forEach { (label, count) ->
+                                PillButton(
+                                    label = "$label ($count)",
+                                    onClick = { subcategory = label },
+                                    filled = subcategory == label
+                                )
+                            }
                         }
                     }
                 }
@@ -1777,6 +1826,7 @@ private fun StorageCard(volume: StorageInfo, onClick: () -> Unit) {
 @Composable
 private fun CategoryGrid(
     counts: Map<FileCategory, Int>,
+    sizes: Map<FileCategory, Long> = emptyMap(),
     countsLoaded: Boolean,
     onCategory: (FileCategory) -> Unit,
     onFtp: () -> Unit,
@@ -1804,7 +1854,10 @@ private fun CategoryGrid(
                                 // Never present "0 files" as a loading
                                 // state: before the first count lands
                                 // (and with no cache) show "…".
-                                if (countsLoaded) "${counts[category] ?: 0} files" else "…",
+                                if (countsLoaded) {
+                                    "${counts[category] ?: 0} files • " +
+                                        FileEntry.formatSize(sizes[category] ?: 0L)
+                                } else "…",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }

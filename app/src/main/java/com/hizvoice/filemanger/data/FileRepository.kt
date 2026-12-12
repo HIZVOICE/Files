@@ -316,4 +316,35 @@ object FileRepository {
             listDir(downloadsDir(), showHidden = showHidden).count { !it.isDirectory }
         return counts
     }
+
+    /** Total bytes per category (bounded walk fallback, V1.1.0). */
+    fun categorySizes(roots: List<File>, scanCap: Int = 8000, showHidden: Boolean = false): Map<FileCategory, Long> {
+        val sizes = FileCategory.values().associateWith { 0L }.toMutableMap()
+        var scanned = 0
+        fun walk(dir: File, depth: Int) {
+            if (depth > 3 || scanned >= scanCap) return
+            val children = try { dir.listFiles() } catch (_: SecurityException) { null } ?: return
+            for (child in children) {
+                if (scanned >= scanCap) return
+                if (child.isDirectory) {
+                    if (child.name != TrashRepository.TRASH_DIR_NAME &&
+                        (showHidden || !isHiddenName(child.name))
+                    ) walk(child, depth + 1)
+                } else if (showHidden || !isHiddenName(child.name)) {
+                    scanned++
+                    val ext = child.extension.lowercase(Locale.ROOT)
+                    FileCategory.values().forEach { category ->
+                        if (ext in category.extensions) {
+                            sizes[category] = (sizes[category] ?: 0L) + child.length()
+                        }
+                    }
+                }
+            }
+        }
+        roots.forEach { walk(it, 0) }
+        sizes[FileCategory.DOWNLOADS] =
+            listDir(downloadsDir(), showHidden = showHidden)
+                .filter { !it.isDirectory }.sumOf { it.sizeBytes }
+        return sizes
+    }
 }
