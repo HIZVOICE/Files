@@ -206,7 +206,7 @@ fun CleanScreen(
         Spacer(Modifier.height(16.dp))
 
         // Compact 2-column tile grid — all four tools in about half the screen.
-        cleanTools.chunked(2) // V1.4.3: Clean tiles always grid.forEach { rowTools ->
+        cleanTools.chunked(2).forEach { rowTools -> // Clean tiles always grid (V1.4.3)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
