@@ -54,3 +54,4 @@
 -dontwarn com.github.jponge.**
 -dontwarn org.xerial.snappy.**
 -dontwarn org.tukaani.xz.**
+-dontwarn org.objectweb.asm.**

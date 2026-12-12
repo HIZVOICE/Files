@@ -67,6 +67,7 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -973,6 +974,28 @@ fun BrowseScreen(
             onDismiss = { pillEntry = null },
             modifier = Modifier.fillMaxSize()
         )
+
+        // V1.0.7: floating New folder button, always visible in a
+        // folder context (words-only label). Sits above the
+        // selection bar / pill / snackbar zone so nothing collides;
+        // tab-bar auto-hide never hides it.
+        if (categoryFilter == null && query.isBlank()) {
+            ExtendedFloatingActionButton(
+                onClick = { showNewFolder = true },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(
+                        end = 16.dp,
+                        bottom = if (selected.isNotEmpty() || pillEntry != null) {
+                            92.dp
+                        } else {
+                            16.dp
+                        }
+                    )
+            ) {
+                Text("New folder")
+            }
+        }
         }
     }
 
