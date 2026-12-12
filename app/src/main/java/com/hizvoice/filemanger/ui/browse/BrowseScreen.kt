@@ -833,7 +833,11 @@ fun BrowseScreen(
                     listOf(
                         "apps" to "App manager",
                         "storage" to "Storage analyzer",
-                        "dual" to "Dual pane"
+                        "dual" to "Dual pane",
+                        "terminal" to "Terminal",
+                        "vault" to "Vault",
+                        "scripts" to "Scripts",
+                        "module" to "Module creator"
                     ).forEach { (key, label) ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -2093,7 +2097,10 @@ data class OpenHandlers(
     val onCompare: (File, File) -> Unit = { _, _ -> },
     // V1.1.0 system stage: APK viewer + SQLite viewer.
     val onApk: (File) -> Unit = {},
-    val onDatabase: (File) -> Unit = {}
+    val onDatabase: (File) -> Unit = {},
+    // V1.3.0 Heavy stage: dev formats + DEX.
+    val onDev: (File) -> Unit = {},
+    val onDex: (File) -> Unit = {}
 )
 
 /**
@@ -2113,6 +2120,17 @@ internal fun openFile(
     if (entry.isDirectory) return
     when {
         PayloadBin.isPayloadBin(entry.file) -> handlers.onPayload(entry.file)
+        // V1.3.0: Android dev formats by magic bytes (.img is
+        // everything; module/recovery zips before generic archive).
+        entry.extension == "dex" -> handlers.onDex(entry.file)
+        entry.extension in setOf("img", "bin") ||
+            entry.name.contains("scatter", ignoreCase = true) ->
+            handlers.onDev(entry.file)
+        entry.extension == "zip" &&
+            com.hizvoice.filemanger.heavy.detectKind(entry.file) in setOf(
+                com.hizvoice.filemanger.heavy.ImgKind.MODULE_ZIP,
+                com.hizvoice.filemanger.heavy.ImgKind.RECOVERY_ZIP
+            ) -> handlers.onDev(entry.file)
         // V1.0.5: archives open in the built-in browser/extractor
         // instead of the "no built-in viewer" placeholder.
         ArchiveSupport.isArchive(entry.file) -> handlers.onArchive(entry.file)

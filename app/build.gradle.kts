@@ -17,8 +17,8 @@ android {
         ndk {
             abiFilters += "arm64-v8a"
         }
-        versionCode = 19
-        versionName = "1.2.0"
+        versionCode = 20
+        versionName = "1.3.0"
     }
 
     buildTypes {
@@ -132,6 +132,13 @@ dependencies {
     implementation("com.hierynomus:sshj:0.40.0")
     // QR code for the WiFi-share address (Apache-2.0).
     implementation("com.google.zxing:core:3.5.3")
+
+    // V1.3.0 Heavy stage: apksig (AOSP, Apache-2.0) re-signs edited
+    // APKs v1+v2; biometric unlocks the vault. DEX/dev-format
+    // parsers are own code (dexlib2 evaluated, not needed).
+    // R8: apksig reflection keeps + CI mapping gate.
+    implementation("com.android.tools.build:apksig:8.7.3")
+    implementation("androidx.biometric:biometric:1.1.0")
 
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")

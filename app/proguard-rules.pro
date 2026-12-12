@@ -72,3 +72,8 @@
 -dontwarn org.slf4j.**
 -dontwarn javax.el.**
 -dontwarn javax.naming.**
+
+# apksig (V1.3.0 APK re-sign): reflection over JCA providers and
+# signing-block parsers; keep wholesale, gate in CI mapping check.
+-keep class com.android.apksig.** { *; }
+-dontwarn com.android.apksig.**

@@ -130,7 +130,9 @@ internal fun InfoRow(label: String, value: String) {
 fun ApkViewerScreen(
     file: File,
     onBack: () -> Unit,
-    onInstallBundle: (File) -> Unit
+    onInstallBundle: (File) -> Unit,
+    onEditApk: (File) -> Unit = {},
+    onOpenDex: (File) -> Unit = {}
 ) {
     val context = LocalContext.current
     var details by remember { mutableStateOf<ApkDetails?>(null) }
@@ -206,6 +208,13 @@ fun ApkViewerScreen(
             message?.let {
                 Spacer(Modifier.height(8.dp))
                 Text(it, style = MaterialTheme.typography.bodySmall)
+            }
+            if (!d.isBundle) {
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PillButton("Edit APK") { onEditApk(file) }
+                    PillButton("DEX viewer") { onOpenDex(file) }
+                }
             }
             Spacer(Modifier.height(16.dp))
             SectionList("Permissions (${d.permissions.size})", d.permissions)

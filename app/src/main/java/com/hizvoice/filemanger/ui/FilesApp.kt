@@ -125,6 +125,9 @@ fun FilesApp(
     var openDiff by remember { mutableStateOf<Pair<File, File>?>(null) }
     var openApkFile by remember { mutableStateOf<File?>(null) }
     var openDbFile by remember { mutableStateOf<File?>(null) }
+    var openDevFile by remember { mutableStateOf<File?>(null) }
+    var openDexFile by remember { mutableStateOf<File?>(null) }
+    var openApkEditFile by remember { mutableStateOf<File?>(null) }
     var systemPage by remember { mutableStateOf<String?>(null) }
 
     val handlers = OpenHandlers(
@@ -139,7 +142,9 @@ fun FilesApp(
         onHex = { openHexFile = it },
         onCompare = { a, b -> openDiff = a to b },
         onApk = { openApkFile = it },
-        onDatabase = { openDbFile = it }
+        onDatabase = { openDbFile = it },
+        onDev = { openDevFile = it },
+        onDex = { openDexFile = it }
     )
     var barVisible by remember { mutableStateOf(true) }
     var showSettings by remember { mutableStateOf(false) }
@@ -254,7 +259,9 @@ fun FilesApp(
         com.hizvoice.filemanger.ui.system.ApkViewerScreen(
             file = apkFile,
             onBack = { openApkFile = null },
-            onInstallBundle = { openApkFile = null; installSplitFile = it }
+            onInstallBundle = { openApkFile = null; installSplitFile = it },
+            onEditApk = { openApkFile = null; openApkEditFile = it },
+            onOpenDex = { openApkFile = null; openDexFile = it }
         )
         return
     }
@@ -265,6 +272,35 @@ fun FilesApp(
         com.hizvoice.filemanger.ui.system.SqliteViewerScreen(
             file = dbFile,
             onBack = { openDbFile = null }
+        )
+        return
+    }
+
+    val devFile = openDevFile
+    if (devFile != null) {
+        BackHandler { openDevFile = null }
+        com.hizvoice.filemanger.ui.heavy.DevFormatScreen(
+            file = devFile, onBack = { openDevFile = null }
+        )
+        return
+    }
+
+    val dexFile = openDexFile
+    if (dexFile != null) {
+        BackHandler { openDexFile = null }
+        com.hizvoice.filemanger.ui.heavy.DexScreen(
+            file = dexFile, onBack = { openDexFile = null }
+        )
+        return
+    }
+
+    val apkEditFile = openApkEditFile
+    if (apkEditFile != null) {
+        BackHandler { openApkEditFile = null }
+        com.hizvoice.filemanger.ui.heavy.ApkEditorScreen(
+            file = apkEditFile,
+            onBack = { openApkEditFile = null },
+            onOpenDex = { openApkEditFile = null; openDexFile = it }
         )
         return
     }
@@ -292,6 +328,38 @@ fun FilesApp(
         "dual" -> {
             BackHandler { systemPage = null }
             com.hizvoice.filemanger.ui.system.DualPaneScreen(
+                onBack = { systemPage = null }
+            )
+            return
+        }
+        "terminal" -> {
+            BackHandler { systemPage = null }
+            com.hizvoice.filemanger.ui.heavy.TerminalScreen(
+                startDir = java.io.File(
+                    android.os.Environment.getExternalStorageDirectory(),
+                    "Download"
+                ),
+                onBack = { systemPage = null }
+            )
+            return
+        }
+        "vault" -> {
+            BackHandler { systemPage = null }
+            com.hizvoice.filemanger.ui.heavy.VaultScreen(
+                onBack = { systemPage = null }
+            )
+            return
+        }
+        "scripts" -> {
+            BackHandler { systemPage = null }
+            com.hizvoice.filemanger.ui.heavy.ScriptsScreen(
+                onBack = { systemPage = null }
+            )
+            return
+        }
+        "module" -> {
+            BackHandler { systemPage = null }
+            com.hizvoice.filemanger.ui.heavy.ModuleCreatorScreen(
                 onBack = { systemPage = null }
             )
             return
