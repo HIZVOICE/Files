@@ -29,3 +29,21 @@
     public static **[] values();
     public static ** valueOf(java.lang.String);
 }
+
+# commons-compress (V1.0.6 archive crash fix, phone-proven):
+# ZipFile.<init> triggers ExtraFieldUtils.<clinit>, which registers
+# every *ExtraField class reflectively and checks each is concrete.
+# R8 full-mode optimization turned AsiExtraField non-concrete
+# (deobfuscated from the V1.0.5 mapping: k4.P=ZipFile,
+# k4.g=ExtraFieldUtils, k4.a=AsiExtraField), so opening ANY zip in
+# the release build crashed with "class k4.a is not a concrete
+# class" while unobfuscated unit tests passed. Keep the archive
+# entry points and extra-field registry intact; the CI mapping
+# gate fails the build if these names are ever renamed again.
+-keep class org.apache.commons.compress.archivers.zip.*ExtraField { *; }
+-keep class org.apache.commons.compress.archivers.zip.ExtraFieldUtils { *; }
+-keep class org.apache.commons.compress.archivers.zip.ZipFile { *; }
+-keep class org.apache.commons.compress.archivers.sevenz.** { *; }
+-keep class org.apache.commons.compress.archivers.tar.** { *; }
+-keep class org.apache.commons.compress.compressors.** { *; }
+-keep class org.tukaani.xz.** { *; }

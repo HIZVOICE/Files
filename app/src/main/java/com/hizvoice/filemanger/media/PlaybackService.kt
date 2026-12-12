@@ -7,7 +7,9 @@ import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.hizvoice.filemanger.MainActivity
@@ -74,7 +76,17 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        val player = ExoPlayer.Builder(this).build()
+        // V1.0.6: FFmpeg software decoders (NextLib) as extension
+        // renderers at normal priority — platform MediaCodec stays
+        // first choice; FFmpeg covers tracks it cannot decode
+        // (e.g. AC3/DTS audio or H.264/HEVC in AVI containers).
+        val renderersFactory = NextRenderersFactory(this)
+            .setExtensionRendererMode(
+                DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+            )
+        val player = ExoPlayer.Builder(this)
+            .setRenderersFactory(renderersFactory)
+            .build()
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (!isPlaying) savePosition()

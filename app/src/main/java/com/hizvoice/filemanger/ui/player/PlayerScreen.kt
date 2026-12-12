@@ -43,6 +43,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -69,6 +70,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.session.MediaController
@@ -226,6 +228,10 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
     val backgroundVideo = remember { Settings.backgroundVideo(context) }
     var durations by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var timelineVersion by remember { mutableIntStateOf(0) }
+    // V1.0.6: honest playback errors. Before this, a decoder or
+    // extractor failure (e.g. an AVI codec the phone cannot
+    // decode) stalled silently at 0:01 with no explanation.
+    var playbackError by remember { mutableStateOf<String?>(null) }
 
     val currentFile = effectiveQueue.getOrElse(currentIndex) { startFile }
     val isVideo = remember(currentFile) { isVideoFile(currentFile) }
@@ -274,6 +280,7 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
         var resumedForIndex = targetIndex
         val listener = object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                playbackError = null
                 currentIndex = p.currentMediaItemIndex
                 if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT &&
                     currentIndex != resumedForIndex &&
@@ -293,6 +300,30 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
 
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
                 timelineVersion++
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                playbackError = when (error.errorCode) {
+                    PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                    PlaybackException.ERROR_CODE_DECODING_FAILED,
+                    PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ->
+                        "This file's codec is not supported by the " +
+                            "built-in player (${error.errorCodeName}). " +
+                            "Try Open with for another player."
+                    PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+                    PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ->
+                        "This container format is not supported by " +
+                            "the built-in player " +
+                            "(${error.errorCodeName}). " +
+                            "Try Open with for another player."
+                    else ->
+                        "Playback failed (${error.errorCodeName}). " +
+                            "Try Open with for another player."
+                }
+            }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_READY) playbackError = null
             }
         }
         p.addListener(listener)
@@ -523,6 +554,54 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
                     onRelease = { view -> view.player = null },
                     modifier = Modifier.fillMaxWidth().height(120.dp)
                 )
+            }
+
+            playbackError?.let { message ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Button(onClick = {
+                        try {
+                            val uri = androidx.core.content.FileProvider
+                                .getUriForFile(
+                                    context,
+                                    "${'$'}{context.packageName}.fileprovider",
+                                    currentFile
+                                )
+                            val mime = android.webkit.MimeTypeMap
+                                .getSingleton()
+                                .getMimeTypeFromExtension(
+                                    currentFile.extension.lowercase()
+                                ) ?: "video/*"
+                            val intent = android.content.Intent(
+                                android.content.Intent.ACTION_VIEW
+                            ).apply {
+                                setDataAndType(uri, mime)
+                                addFlags(
+                                    android.content.Intent
+                                        .FLAG_GRANT_READ_URI_PERMISSION
+                                )
+                            }
+                            context.startActivity(
+                                android.content.Intent
+                                    .createChooser(intent, "Open with")
+                            )
+                        } catch (_: Exception) {
+                            // No other player installed; the error
+                            // text above already explains the state.
+                        }
+                    }) {
+                        Text("Open with another player")
+                    }
+                }
             }
 
             // Transport row: shuffle / previous / play-pause / next /

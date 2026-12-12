@@ -47,6 +47,29 @@ jobs:
       - name: Build release APK
         run: ./gradlew assembleRelease --stacktrace
 
+      # V1.0.6 R8 gate: the V1.0.5 archive crash shipped because
+      # unit tests run unobfuscated while R8 broke commons-compress
+      # ExtraFieldUtils' reflective registry in release only. Fail
+      # CI if the keep rules ever stop preserving these names.
+      - name: Verify R8 keeps commons-compress archive classes
+        run: |
+          MAPPING=app/build/outputs/mapping/release/mapping.txt
+          fail=0
+          for cls in \
+            org.apache.commons.compress.archivers.zip.AsiExtraField \
+            org.apache.commons.compress.archivers.zip.ExtraFieldUtils \
+            org.apache.commons.compress.archivers.zip.ZipFile \
+            org.apache.commons.compress.archivers.sevenz.SevenZFile \
+            org.apache.commons.compress.archivers.tar.TarArchiveInputStream; do
+            if grep -qx "$cls -> $cls:" "$MAPPING"; then
+              echo "kept: $cls"
+            else
+              echo "NOT KEPT (renamed/removed by R8): $cls"
+              fail=1
+            fi
+          done
+          exit $fail
+
       - name: Upload release APK
         uses: actions/upload-artifact@v4
         with:
