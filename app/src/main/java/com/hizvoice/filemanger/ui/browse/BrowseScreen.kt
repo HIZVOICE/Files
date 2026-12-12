@@ -2100,7 +2100,8 @@ data class OpenHandlers(
     val onDatabase: (File) -> Unit = {},
     // V1.3.0 Heavy stage: dev formats + DEX.
     val onDev: (File) -> Unit = {},
-    val onDex: (File) -> Unit = {}
+    val onDex: (File) -> Unit = {},
+    val onOffice: (File) -> Unit = {}
 )
 
 /**
@@ -2154,8 +2155,10 @@ internal fun openFile(
             entry.file,
             mediaQueue.ifEmpty { listOf(entry.file) }
         )
-        entry.extension in setOf("doc", "docx", "ppt", "pptx", "xls", "xlsx") ->
-            onInfo("${entry.name} — Office reader is a V2 TODO. Use ⋮ → Open with meanwhile.")
+        com.hizvoice.filemanger.heavy.isOfficeFile(entry.file) ->
+            handlers.onOffice(entry.file)
+        entry.extension in setOf("doc", "ppt", "xls") ->
+            onInfo("${entry.name} — legacy binary Office format; use ⋮ → Open with.")
         entry.extension in setOf("json", "xml") ->
             handlers.onStructured(entry.file)
         entry.extension in setOf(

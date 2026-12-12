@@ -206,7 +206,7 @@ class HeavyFormatsTest {
         putU32(data, sbOff + 40, 64) // inodes per group
         data[sbOff + 56] = 0x53; data[sbOff + 57] = 0xEF.toByte() // magic
         putU32(data, sbOff + 76, 1) // rev level
-        data[sbOff + 88] = 128 // inode size
+        data[sbOff + 88] = 128.toByte() // inode size
         putU32(data, sbOff + 0x60, 0x40 or 0x2) // incompat extents+filetype
         // group desc @2048: inode table block = 3
         putU32(data, 2048 + 8, 3)
@@ -396,5 +396,106 @@ class HeavyFormatsTest {
         assertEquals(ImgKind.SCATTER, detectKind(scatter))
         val lines = scatterInfo(scatter)
         assertTrue(lines.any { it.key == "boot" && it.value.contains("boot.img") })
+    }
+}
+
+class OfficeReaderTest {
+    @get:Rule val tmp = TemporaryFolder()
+
+    private fun makeZip(name: String, entries: Map<String, String>): File {
+        val file = File(tmp.root, name)
+        java.util.zip.ZipOutputStream(file.outputStream()).use { zip ->
+            entries.forEach { (path, content) ->
+                zip.putNextEntry(java.util.zip.ZipEntry(path))
+                zip.write(content.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+        }
+        return file
+    }
+
+    @Test
+    fun docxHeadingsParasTables() {
+        val docx = makeZip(
+            "test.docx",
+            mapOf(
+                "word/document.xml" to """
+                <w:document><w:body>
+                <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>
+                <w:r><w:t>Kernel Notes</w:t></w:r></w:p>
+                <w:p><w:r><w:t>Stage 5 is phone-proven.</w:t></w:r></w:p>
+                <w:tbl><w:tr>
+                  <w:tc><w:p><w:r><w:t>Stage</w:t></w:r></w:p></w:tc>
+                  <w:tc><w:p><w:r><w:t>Verdict</w:t></w:r></w:p></w:tc>
+                </w:tr><w:tr>
+                  <w:tc><w:p><w:r><w:t>6</w:t></w:r></w:p></w:tc>
+                  <w:tc><w:p><w:r><w:t>pending</w:t></w:r></w:p></w:tc>
+                </w:tr></w:tbl>
+                </w:body></w:document>
+                """.trimIndent()
+            )
+        )
+        val doc = readOffice(docx)
+        assertEquals("DOCX", doc.format)
+        assertTrue(doc.allText.contains("Kernel Notes"))
+        assertTrue(doc.allText.contains("Stage | Verdict"))
+        val blocks = doc.sections[0].second
+        assertTrue(blocks[0] is OfficeBlock.Heading)
+        assertTrue(blocks.any { it is OfficeBlock.Table })
+    }
+
+    @Test
+    fun xlsxSharedStringsAndSheets() {
+        val xlsx = makeZip(
+            "test.xlsx",
+            mapOf(
+                "xl/workbook.xml" to
+                    "<workbook><sheets><sheet name=\"Builds\"/></sheets></workbook>",
+                "xl/sharedStrings.xml" to
+                    "<sst><si><t>Stage</t></si><si><t>Pass</t></si></sst>",
+                "xl/worksheets/sheet1.xml" to """
+                <worksheet><sheetData>
+                <row><c t="s"><v>0</v></c><c><v>5</v></c></row>
+                <row><c t="s"><v>1</v></c><c t="inlineStr"><is><t>yes</t></is></c></row>
+                </sheetData></worksheet>
+                """.trimIndent()
+            )
+        )
+        val doc = readOffice(xlsx)
+        assertEquals("Builds", doc.sections[0].first)
+        assertTrue(doc.allText.contains("Stage | 5"))
+        assertTrue(doc.allText.contains("Pass | yes"))
+    }
+
+    @Test
+    fun pptxAndOdt() {
+        val pptx = makeZip(
+            "test.pptx",
+            mapOf(
+                "ppt/slides/slide1.xml" to
+                    "<p:sld><a:p><a:r><a:t>Title</a:t></a:r></a:p>" +
+                        "<a:p><a:r><a:t>Bullet one</a:t></a:r></a:p></p:sld>",
+                "ppt/slides/slide2.xml" to
+                    "<p:sld><a:p><a:r><a:t>Second</a:t></a:r></a:p></p:sld>"
+            )
+        )
+        val slides = readOffice(pptx)
+        assertEquals(2, slides.sections.size)
+        assertTrue(slides.allText.contains("Bullet one"))
+
+        val odt = makeZip(
+            "test.odt",
+            mapOf(
+                "content.xml" to """
+                <office:document-content><office:body><office:text>
+                <text:h>Heading</text:h>
+                <text:p>Body &amp; more</text:p>
+                </office:text></office:body></office:document-content>
+                """.trimIndent()
+            )
+        )
+        val doc = readOffice(odt)
+        assertTrue(doc.allText.contains("Heading"))
+        assertTrue(doc.allText.contains("Body & more"))
     }
 }

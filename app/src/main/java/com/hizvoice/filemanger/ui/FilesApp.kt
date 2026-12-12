@@ -128,6 +128,7 @@ fun FilesApp(
     var openDevFile by remember { mutableStateOf<File?>(null) }
     var openDexFile by remember { mutableStateOf<File?>(null) }
     var openApkEditFile by remember { mutableStateOf<File?>(null) }
+    var openOfficeFile by remember { mutableStateOf<File?>(null) }
     var systemPage by remember { mutableStateOf<String?>(null) }
 
     val handlers = OpenHandlers(
@@ -144,7 +145,8 @@ fun FilesApp(
         onApk = { openApkFile = it },
         onDatabase = { openDbFile = it },
         onDev = { openDevFile = it },
-        onDex = { openDexFile = it }
+        onDex = { openDexFile = it },
+        onOffice = { openOfficeFile = it }
     )
     var barVisible by remember { mutableStateOf(true) }
     var showSettings by remember { mutableStateOf(false) }
@@ -301,6 +303,15 @@ fun FilesApp(
             file = apkEditFile,
             onBack = { openApkEditFile = null },
             onOpenDex = { openApkEditFile = null; openDexFile = it }
+        )
+        return
+    }
+
+    val officeFile = openOfficeFile
+    if (officeFile != null) {
+        BackHandler { openOfficeFile = null }
+        com.hizvoice.filemanger.ui.heavy.OfficeScreen(
+            file = officeFile, onBack = { openOfficeFile = null }
         )
         return
     }

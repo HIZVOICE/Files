@@ -1433,3 +1433,118 @@ fun ModuleCreatorScreen(onBack: () -> Unit) {
         }
     }
 }
+
+// ---------------------------------------------------------- office viewer
+
+@Composable
+fun OfficeScreen(file: File, onBack: () -> Unit) {
+    var doc by remember { mutableStateOf<com.hizvoice.filemanger.heavy.OfficeDoc?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var section by remember { mutableStateOf(0) }
+    var query by remember { mutableStateOf("") }
+
+    LaunchedEffect(file.absolutePath) {
+        withContext(Dispatchers.IO) {
+            try {
+                val parsed = com.hizvoice.filemanger.heavy.readOffice(file)
+                withContext(Dispatchers.Main) { doc = parsed }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) { error = e.message }
+            }
+        }
+    }
+
+    Scaffold(topBar = { HeavyTopBar("${file.extension.uppercase()} — ${file.name}", onBack) }) { padding ->
+        val d = doc
+        when {
+            error != null -> Box(Modifier.fillMaxSize().padding(padding), Alignment.Center) {
+                Text("Office parse failed: $error")
+            }
+            d == null -> Box(Modifier.fillMaxSize().padding(padding), Alignment.Center) {
+                CircularProgressIndicator()
+            }
+            else -> Column(
+                Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)
+            ) {
+                if (d.sections.size > 1) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        d.sections.forEachIndexed { i, (name, _) ->
+                            PillButton(name, filled = section == i) { section = i }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+                OutlinedTextField(
+                    query, { query = it },
+                    label = { Text("Search in document") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (query.isNotBlank()) {
+                    val count = Regex(Regex.escape(query), RegexOption.IGNORE_CASE)
+                        .findAll(d.allText).count()
+                    Text(
+                        "$count match(es) in whole document",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                val blocks = d.sections.getOrNull(section)?.second ?: emptyList()
+                val shown = if (query.isBlank()) blocks else blocks.filter { block ->
+                    when (block) {
+                        is com.hizvoice.filemanger.heavy.OfficeBlock.Heading ->
+                            block.text.contains(query, ignoreCase = true)
+                        is com.hizvoice.filemanger.heavy.OfficeBlock.Para ->
+                            block.text.contains(query, ignoreCase = true)
+                        is com.hizvoice.filemanger.heavy.OfficeBlock.Table ->
+                            block.rows.any { row ->
+                                row.any { it.contains(query, ignoreCase = true) }
+                            }
+                    }
+                }
+                LazyColumn(Modifier.weight(1f)) {
+                    items(shown) { block ->
+                        when (block) {
+                            is com.hizvoice.filemanger.heavy.OfficeBlock.Heading ->
+                                Text(
+                                    block.text,
+                                    style = if (block.level <= 1) {
+                                        MaterialTheme.typography.headlineSmall
+                                    } else {
+                                        MaterialTheme.typography.titleLarge
+                                    },
+                                    modifier = Modifier.padding(vertical = 8.dp)
+                                )
+                            is com.hizvoice.filemanger.heavy.OfficeBlock.Para ->
+                                Text(
+                                    block.text,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    modifier = Modifier.padding(vertical = 4.dp)
+                                )
+                            is com.hizvoice.filemanger.heavy.OfficeBlock.Table ->
+                                Card(
+                                    Modifier.fillMaxWidth()
+                                        .padding(vertical = 8.dp)
+                                ) {
+                                    Column(Modifier.padding(12.dp)) {
+                                        block.rows.forEach { row ->
+                                            Text(
+                                                row.joinToString("  |  "),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontFamily = FontFamily.Monospace,
+                                                modifier = Modifier.padding(vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                        }
+                    }
+                    item { Spacer(Modifier.height(24.dp)) }
+                }
+            }
+        }
+    }
+}
