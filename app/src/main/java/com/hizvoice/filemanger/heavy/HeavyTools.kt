@@ -572,16 +572,41 @@ object ApkEditor {
 /**
  * Encrypted vault: one file per item in app-private storage,
  * AES-256-GCM with PBKDF2-HMAC-SHA256 (120k iterations) from the
- * password; a verifier blob proves the password without storing it.
- * Biometric unlock wraps the password in AndroidKeyStore (UI side).
+ * credential; a verifier blob proves the credential without storing
+ * it. Biometric unlock wraps the credential in AndroidKeyStore
+ * (UI side, opt-in only).
+ *
+ * V1.5.0 credential types: PIN, pattern and password are all just
+ * credential strings feeding the same KDF — PIN is its digits
+ * ("1234"), pattern is its 3x3 dot indices in draw order ("01258"),
+ * password is the typed text. The on-disk FVLT1 format is unchanged,
+ * so existing encrypted items keep working. Only the credential
+ * *type* is recorded, in plaintext `.credential-type`, so the UI can
+ * preselect the right entry method; the credential itself is never
+ * stored. Vaults created before V1.5.0 have no type file and are
+ * legacy password vaults.
  */
 object Vault {
+    enum class CredentialType { PIN, PATTERN, PASSWORD }
+
     private const val ITERATIONS = 120_000
     private val MAGIC = "FVLT1".toByteArray(Charsets.US_ASCII)
 
     fun dir(context: Context) = File(context.filesDir, "vault").apply { mkdirs() }
     private fun verifier(context: Context) = File(dir(context), ".verifier")
+    private fun typeFile(context: Context) = File(dir(context), ".credential-type")
     fun exists(context: Context) = verifier(context).exists()
+
+    /** Stored credential type; legacy vaults (no type file) are PASSWORD. */
+    fun credentialType(context: Context): CredentialType = try {
+        CredentialType.valueOf(typeFile(context).readText().trim())
+    } catch (e: Exception) {
+        CredentialType.PASSWORD
+    }
+
+    private fun writeType(context: Context, type: CredentialType) {
+        typeFile(context).writeText(type.name)
+    }
 
     private fun key(password: CharArray, salt: ByteArray): SecretKeySpec {
         val spec = PBEKeySpec(password, salt, ITERATIONS, 256)
@@ -619,10 +644,15 @@ object Vault {
         return cipher.doFinal(blob, MAGIC.size + 28, blob.size - MAGIC.size - 28)
     }
 
-    fun create(context: Context, password: CharArray) {
+    fun create(
+        context: Context,
+        password: CharArray,
+        type: CredentialType = CredentialType.PASSWORD
+    ) {
         verifier(context).writeBytes(
             encrypt(password, "files-vault-ok".toByteArray(Charsets.UTF_8))
         )
+        writeType(context, type)
     }
 
     fun unlock(context: Context, password: CharArray): Boolean = try {
@@ -630,6 +660,44 @@ object Vault {
             .toString(Charsets.UTF_8) == "files-vault-ok"
     } catch (e: Exception) {
         false
+    }
+
+    /**
+     * Change the credential (and its type) after unlock: every item
+     * and the verifier are re-encrypted under [newPassword]. All
+     * items are decrypted in memory first, so a failure there writes
+     * nothing; replacements then go through same-directory temp
+     * files renamed over the originals, verifier and type last.
+     * Returns false only when [oldPassword] does not unlock the
+     * vault; other failures throw with the vault still on the old
+     * credential unless a rename already landed. Callers must drop
+     * any biometric wrap of the old credential afterwards.
+     */
+    fun changeCredential(
+        context: Context,
+        oldPassword: CharArray,
+        newPassword: CharArray,
+        newType: CredentialType
+    ): Boolean {
+        if (!unlock(context, oldPassword)) return false
+        val itemFiles = dir(context).listFiles()
+            ?.filter { it.name.endsWith(".fvlt") } ?: emptyList()
+        // Decrypt everything before writing anything.
+        val plains = itemFiles.map { decrypt(oldPassword, it.readBytes()) }
+        val staged = itemFiles.zip(plains).map { (file, plain) ->
+            val tmp = File(dir(context), file.name + ".tmp")
+            tmp.writeBytes(encrypt(newPassword, plain))
+            tmp to file
+        }
+        val verifierTmp = File(dir(context), ".verifier.tmp")
+        verifierTmp.writeBytes(
+            encrypt(newPassword, "files-vault-ok".toByteArray(Charsets.UTF_8))
+        )
+        (staged + (verifierTmp to verifier(context))).forEach { (tmp, dest) ->
+            check(tmp.renameTo(dest)) { "could not replace ${dest.name}" }
+        }
+        writeType(context, newType)
+        return true
     }
 
     data class Item(val storedName: String, val originalName: String, val size: Long)

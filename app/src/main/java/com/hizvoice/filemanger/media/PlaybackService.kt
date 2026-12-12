@@ -13,6 +13,7 @@ import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.hizvoice.filemanger.MainActivity
+import com.hizvoice.filemanger.data.Settings
 import java.io.File
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -156,8 +157,9 @@ internal object PlaybackHistory {
  * shuffle/repeat and per-file resume behavior from V1.0.1 are
  * preserved because they live on this player.
  *
- * Video keeps foreground behavior: the player screen pauses video
- * when it leaves the screen or the app goes to background.
+ * V1.5.0: background play defaults ON for video too; the player
+ * screen pauses on leave/app-background only when the user has
+ * turned background play off in the player's ⋮ menu.
  */
 class PlaybackService : MediaSessionService() {
 
@@ -169,8 +171,28 @@ class PlaybackService : MediaSessionService() {
     private val saveRunnable = object : Runnable {
         override fun run() {
             savePosition()
+            syncContinuePlay()
             handler.postDelayed(this, 1000)
         }
+    }
+
+    /**
+     * V1.5.0 continue-play: when OFF, audio pauses at the end
+     * of each track instead of auto-advancing (manual Next
+     * still works). pauseAtEndOfMediaItems is ExoPlayer-only
+     * (not on the Player/MediaController interface), so it is
+     * enforced here in the service, re-synced once a second
+     * from Settings so the player's ⋮ toggle takes effect
+     * without restarting playback. Scoped to audio items only:
+     * video queues keep auto-advancing. Note: toggling in the
+     * final second of a track may miss that track's end.
+     */
+    private fun syncContinuePlay() {
+        val player = mediaSession?.player as? ExoPlayer ?: return
+        val path = player.currentMediaItem?.mediaId ?: return
+        val isAudio = File(path).extension.lowercase() in
+            setOf("mp3", "flac", "wav", "ogg", "m4a", "aac", "opus")
+        player.pauseAtEndOfMediaItems = isAudio && !Settings.continuePlay(this)
     }
 
     override fun onCreate() {

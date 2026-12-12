@@ -282,7 +282,14 @@ private fun SectionList(title: String, items: List<String>) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AppManagerScreen(onBack: () -> Unit) {
+fun AppManagerScreen(
+    onBack: () -> Unit,
+    // V1.5.0: embedded in Browse -> Categories -> APKs
+    // (Installed apps tab), which supplies its own header/tabs,
+    // so the Scaffold + "App manager" top bar are skipped.
+    // Standalone callers keep the full screen.
+    embedded: Boolean = false
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val rootEnabled = remember { Settings.rootEnabled(context) }
@@ -510,9 +517,11 @@ fun AppManagerScreen(onBack: () -> Unit) {
         launchNextUninstall()
     }
 
-    Scaffold(topBar = { SystemTopBar("App manager", onBack) }) { padding ->
+    // Content as a lambda so embedded mode can skip the
+    // Scaffold/top bar without duplicating the whole screen.
+    val appManagerContent: @Composable () -> Unit = {
         Box(
-            Modifier.fillMaxSize().padding(padding)
+            Modifier.fillMaxSize()
                 .padding(horizontal = 16.dp)
         ) {
             Column(Modifier.fillMaxSize()) {
@@ -724,6 +733,13 @@ fun AppManagerScreen(onBack: () -> Unit) {
                     }
                 }
             }
+        }
+    }
+    if (embedded) {
+        appManagerContent()
+    } else {
+        Scaffold(topBar = { SystemTopBar("App manager", onBack) }) { padding ->
+            Box(Modifier.padding(padding)) { appManagerContent() }
         }
     }
 

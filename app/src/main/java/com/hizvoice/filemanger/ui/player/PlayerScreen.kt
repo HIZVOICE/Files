@@ -2,24 +2,33 @@ package com.hizvoice.filemanger.ui.player
 
 import android.Manifest
 import android.app.Activity
+import android.app.PictureInPictureParams
 import android.content.ComponentName
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.os.Build
+import android.util.Rational
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -27,39 +36,51 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Audiotrack
-import androidx.compose.material.icons.filled.Fullscreen
-import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Repeat
-import androidx.compose.material.icons.filled.RepeatOne
-import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Button
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -82,6 +103,7 @@ import com.hizvoice.filemanger.media.PlaybackPositions
 import com.hizvoice.filemanger.media.PlaybackService
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 private val VIDEO_EXTENSIONS = setOf("mp4", "mkv", "webm", "mov", "avi", "3gp", "m4v")
@@ -94,12 +116,17 @@ fun isAudioFile(file: File): Boolean =
 
 fun isMediaFile(file: File): Boolean = isVideoFile(file) || isAudioFile(file)
 
-private fun formatDuration(durationMs: Long): String {
-    if (durationMs <= 0) return ""
-    val totalSeconds = durationMs / 1000
-    val minutes = totalSeconds / 60
+/** m:ss, or h:mm:ss past an hour; unknown/negative reads 0:00. */
+private fun formatTime(durationMs: Long): String {
+    val totalSeconds = (durationMs.coerceAtLeast(0L)) / 1000
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
     val seconds = totalSeconds % 60
-    return "%d:%02d".format(minutes, seconds)
+    return if (hours > 0) {
+        "%d:%02d:%02d".format(hours, minutes, seconds)
+    } else {
+        "%d:%02d".format(minutes, seconds)
+    }
 }
 
 /**
@@ -133,38 +160,65 @@ private fun buildMediaItem(file: File, withArtwork: Boolean): MediaItem {
         .build()
 }
 
+/** One ⋮-menu toggle row: label + On/Off (check when on). */
+@Composable
+private fun ToggleMenuItem(
+    label: String,
+    checked: Boolean,
+    enabled: Boolean = true,
+    onToggle: () -> Unit
+) {
+    DropdownMenuItem(
+        text = { Text(label) },
+        enabled = enabled,
+        trailingIcon = {
+            if (checked) {
+                Icon(Icons.Filled.Check, contentDescription = "On")
+            } else {
+                Text("Off", style = MaterialTheme.typography.labelMedium)
+            }
+        },
+        onClick = onToggle
+    )
+}
+
 /**
- * Media player (V1.0.2) on Media3 with a real queue and background
- * audio.
+ * Media player on Media3 with a real queue and background playback.
  *
  * Playback lives in [PlaybackService] (MediaSessionService); this
  * screen connects as a MediaController. Opening a media file from
- * any list queues that list's media files in displayed order:
- * playback auto-advances at track end, Next / Previous jump between
- * tracks, the Up next list shows what follows (tap to jump), and
- * shuffle / repeat (off / all / one) are one tap away. Per-file
- * positions are saved and resumed (the service saves them too).
+ * any list queues that list's media files in displayed order.
  *
- * Audio keeps playing when the user leaves this screen or the app,
- * controlled from the media notification. Video pauses on leave by
- * default; the background-video toggle in the transport row
- * (V1.4.3: moved out of Settings, same persisted pref) keeps it
- * playing (audio + notification) like audio instead.
+ * V1.5.0 full-screen player: video fills the screen; audio artwork
+ * covers the screen as background under a readability overlay (an
+ * enlarged music icon when the file has no artwork). There is ONE
+ * transport — the Media3 PlayerView controller is disabled
+ * (useController = false) and this screen draws the only controls:
+ * title/artist, seek bar (current / -remaining / total, filled
+ * progress), previous / play-pause / next. Tap toggles the
+ * controls (they auto-hide while playing). Up next is hidden
+ * behind swipe-up or the queue button (bottom sheet). Shuffle,
+ * Repeat, PiP, Fullscreen, Background play, Continue play and
+ * Resume position live in the ⋮ menu beside the Settings gear
+ * (gear shown when [onOpenSettings] is wired by the caller).
  *
- * V1.0.5 fullscreen fix: the reported fullscreen "crash" (drop to
- * Browse home) was activity recreation — MainActivity had no
- * android:configChanges, so forcing sensor-landscape destroyed and
- * recreated it, resetting remember-state navigation to Browse and
- * disposing this screen (which also paused the video). The manifest
- * now declares configChanges for orientation/screenSize/etc. (the
- * standard Media3 fullscreen arrangement), fullscreen state is
- * rememberSaveable, back exits fullscreen first, and PlayerViews
- * detach their player on release so surfaces hand over cleanly
- * between inline/fullscreen/background.
+ * Background play defaults ON for video and audio (see Settings
+ * migration); turning it off pauses on leave/app-background.
+ * Continue play OFF pauses audio at track end (enforced in the
+ * service). Resume position OFF starts tracks from the beginning.
+ *
+ * Fullscreen (landscape + hidden system bars) relies on the
+ * manifest configChanges declaration from V1.0.5 so rotation does
+ * not recreate the activity; back exits fullscreen first.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
+fun PlayerScreen(
+    queue: List<File>,
+    startFile: File,
+    onBack: () -> Unit,
+    onOpenSettings: (() -> Unit)? = null
+) {
     val context = LocalContext.current
     val activity = context as? Activity
 
@@ -177,6 +231,16 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
         effectiveQueue.indexOfFirst { it.absolutePath == startFile.absolutePath }
             .takeIf { it >= 0 } ?: 0
     }
+
+    // Saved position to seek to, honouring the Resume toggle
+    // (read live from Settings so a mid-session toggle applies
+    // to the next track/jump immediately).
+    fun savedPosition(file: File): Long =
+        if (Settings.resumePosition(context)) {
+            PlaybackPositions.get(context, file)
+        } else {
+            0L
+        }
 
     // Notification permission is requested contextually on first
     // play (API 33+); playback continues even if it is denied.
@@ -195,7 +259,7 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
 
     // Connect to the playback service. The controller future is
     // released when this screen leaves composition; the service (and
-    // its player) keeps running for background audio.
+    // its player) keeps running for background playback.
     val controllerFuture = remember {
         MediaController.Builder(
             context,
@@ -226,36 +290,47 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
     var shuffle by remember { mutableStateOf(false) }
     var repeatMode by remember { mutableIntStateOf(Player.REPEAT_MODE_OFF) }
     var fullscreen by rememberSaveable { mutableStateOf(false) }
-    // Background video playback (transport toggle, default off,
-    // persisted; V1.4.3 removed the Settings copy).
-    var backgroundVideo by remember { mutableStateOf(Settings.backgroundVideo(context)) }
+    // V1.5.0 player toggles (⋮ menu), all persisted in Settings.
+    var backgroundPlay by remember { mutableStateOf(Settings.backgroundPlay(context)) }
+    var continuePlay by remember { mutableStateOf(Settings.continuePlay(context)) }
+    var resumePosition by remember { mutableStateOf(Settings.resumePosition(context)) }
+    var controlsVisible by remember { mutableStateOf(true) }
+    var menuExpanded by remember { mutableStateOf(false) }
+    var showQueue by remember { mutableStateOf(false) }
     var durations by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var timelineVersion by remember { mutableIntStateOf(0) }
-    // V1.0.6: honest playback errors. Before this, a decoder or
-    // extractor failure (e.g. an AVI codec the phone cannot
-    // decode) stalled silently at 0:01 with no explanation.
+    // Honest playback errors (V1.0.6): a decoder/extractor failure
+    // must not stall silently.
     var playbackError by remember { mutableStateOf<String?>(null) }
+    // Seek bar state, polled from the player.
+    var positionMs by remember { mutableLongStateOf(0L) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+    var scrubbing by remember { mutableStateOf(false) }
+    var scrubPositionMs by remember { mutableFloatStateOf(0f) }
+    // Current track display metadata (audio artwork/artist/title).
+    var artwork by remember { mutableStateOf<ImageBitmap?>(null) }
+    var trackTitle by remember { mutableStateOf<String?>(null) }
+    var trackArtist by remember { mutableStateOf<String?>(null) }
 
     val currentFile = effectiveQueue.getOrElse(currentIndex) { startFile }
     val isVideo = remember(currentFile) { isVideoFile(currentFile) }
 
+    // Latest toggle value for dispose/lifecycle callbacks, which
+    // are registered once and would otherwise capture a stale one.
+    val backgroundPlayNow by rememberUpdatedState(backgroundPlay)
+
     // Load (or adopt) the queue in the service player. If the service
-    // already holds this exact queue (audio playing in background),
-    // keep it seamless: jump only when a different track was tapped.
+    // already holds this exact queue (playing in background), keep it
+    // seamless: jump only when a different track was tapped.
     LaunchedEffect(player) {
         val p = player ?: return@LaunchedEffect
         val existingIds = (0 until p.mediaItemCount).map {
             p.getMediaItemAt(it).mediaId
         }
         if (existingIds == queuePaths) {
-            shuffle = p.shuffleModeEnabled
-            repeatMode = p.repeatMode
             currentIndex = p.currentMediaItemIndex
             if (p.currentMediaItemIndex != targetIndex) {
-                p.seekTo(
-                    targetIndex,
-                    PlaybackPositions.get(context, effectiveQueue[targetIndex])
-                )
+                p.seekTo(targetIndex, savedPosition(effectiveQueue[targetIndex]))
             }
             p.play()
         } else {
@@ -267,17 +342,21 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
             p.setMediaItems(
                 items,
                 targetIndex,
-                PlaybackPositions.get(context, effectiveQueue[targetIndex])
+                savedPosition(effectiveQueue[targetIndex])
             )
             p.prepare()
             p.play()
         }
         currentIndex = p.currentMediaItemIndex
+        shuffle = p.shuffleModeEnabled
+        repeatMode = p.repeatMode
+        isPlaying = p.isPlaying
     }
 
     // Track changes: keep UI state and per-file resume in sync. A
     // track reached by next/previous/auto-advance resumes at its
-    // saved position (finished tracks were saved as 0).
+    // saved position (finished tracks were saved as 0), unless the
+    // Resume toggle is off.
     DisposableEffect(player) {
         val p = player ?: return@DisposableEffect onDispose { }
         var resumedForIndex = targetIndex
@@ -285,14 +364,13 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 playbackError = null
                 currentIndex = p.currentMediaItemIndex
+                positionMs = 0L
                 if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT &&
                     currentIndex != resumedForIndex &&
                     currentIndex in effectiveQueue.indices
                 ) {
                     resumedForIndex = currentIndex
-                    val saved = PlaybackPositions.get(
-                        context, effectiveQueue[currentIndex]
-                    )
+                    val saved = savedPosition(effectiveQueue[currentIndex])
                     if (saved > 1500) p.seekTo(saved)
                 }
             }
@@ -332,30 +410,72 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
         p.addListener(listener)
         onDispose {
             p.removeListener(listener)
-            // Video pauses on leave unless background video playback
-            // is enabled; audio always keeps playing. With the
-            // toggle on, the service player + notification carry the
-            // video's audio and returning reattaches the surface.
-            val path = p.currentMediaItem?.mediaId
-            if (!backgroundVideo && path != null && isVideoFile(File(path))) {
-                p.pause()
+            // Background play OFF pauses on leave (audio and
+            // video); ON (the default) leaves the service player
+            // + notification carrying playback.
+            if (!backgroundPlayNow) p.pause()
+        }
+    }
+
+    // App to background (Home / recents) pauses only when
+    // background play is off.
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        if (!backgroundPlayNow) player?.pause()
+    }
+
+    // Back exits fullscreen before leaving the player.
+    BackHandler(enabled = fullscreen) { fullscreen = false }
+
+    // Poll position/duration for the seek bar.
+    LaunchedEffect(player) {
+        val p = player ?: return@LaunchedEffect
+        while (true) {
+            if (!scrubbing) {
+                positionMs = p.currentPosition.coerceAtLeast(0L)
+                durationMs = p.duration.coerceAtLeast(0L)
+            }
+            delay(500)
+        }
+    }
+
+    // Controls auto-hide while playing (never while the ⋮ menu or
+    // the Up next sheet is open, and never while paused).
+    LaunchedEffect(controlsVisible, isPlaying, menuExpanded, showQueue) {
+        if (controlsVisible && isPlaying && !menuExpanded && !showQueue) {
+            delay(4000)
+            controlsVisible = false
+        }
+    }
+
+    // Artwork/artist/title for the current audio track.
+    LaunchedEffect(currentFile, isVideo) {
+        artwork = null
+        trackTitle = null
+        trackArtist = null
+        if (isVideo) return@LaunchedEffect
+        val loaded = withContext(Dispatchers.IO) {
+            try {
+                val retriever = MediaMetadataRetriever()
+                retriever.setDataSource(currentFile.absolutePath)
+                val title = retriever.extractMetadata(
+                    MediaMetadataRetriever.METADATA_KEY_TITLE
+                )?.takeIf { it.isNotBlank() }
+                val artist = retriever.extractMetadata(
+                    MediaMetadataRetriever.METADATA_KEY_ARTIST
+                )?.takeIf { it.isNotBlank() }
+                val bitmap = retriever.embeddedPicture?.let { bytes ->
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                }
+                retriever.release()
+                Triple(title, artist, bitmap?.asImageBitmap())
+            } catch (_: Exception) {
+                Triple(null, null, null)
             }
         }
+        trackTitle = loaded.first
+        trackArtist = loaded.second
+        artwork = loaded.third
     }
-
-    // App to background (Home / recents) also pauses video,
-    // unless background video playback is enabled (V1.0.5).
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
-        val path = player?.currentMediaItem?.mediaId
-        if (!backgroundVideo && player != null && path != null &&
-            isVideoFile(File(path))
-        ) {
-            player.pause()
-        }
-    }
-
-    // Back exits fullscreen before leaving the player (V1.0.5).
-    BackHandler(enabled = fullscreen) { fullscreen = false }
 
     // Durations for the Up next list, read off the main thread.
     LaunchedEffect(queuePaths) {
@@ -419,29 +539,24 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
     }
 
     if (player == null) {
-        Scaffold(
-            topBar = {
-                TopAppBar(
-                    title = { Text(startFile.name, maxLines = 1) },
-                    navigationIcon = {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
-                        }
-                    }
-                )
-            }
-        ) { padding ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-                contentAlignment = Alignment.Center
+        Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator()
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text("Starting player…", style = MaterialTheme.typography.bodyMedium)
-                }
+                Icon(Icons.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+            }
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.align(Alignment.Center)
+            ) {
+                CircularProgressIndicator(color = Color.White)
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    "Starting player…",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White
+                )
             }
         }
         return
@@ -449,8 +564,7 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
 
     fun jumpTo(index: Int) {
         if (index !in effectiveQueue.indices) return
-        val saved = PlaybackPositions.get(context, effectiveQueue[index])
-        player.seekTo(index, saved)
+        player.seekTo(index, savedPosition(effectiveQueue[index]))
         player.play()
     }
 
@@ -462,273 +576,404 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
         }
     }
 
-    if (fullscreen) {
-        Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+    val displayPositionMs = if (scrubbing) scrubPositionMs.toLong() else positionMs
+    val remainingMs = (durationMs - displayPositionMs).coerceAtLeast(0L)
+
+    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+        // ---- Background layer: video surface, or audio artwork ----
+        if (isVideo) {
             AndroidView(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
                         this.player = player
-                        useController = true
-                        setShowNextButton(true)
-                        setShowPreviousButton(true)
+                        // ONE transport: Media3's own controller is
+                        // disabled; this screen draws the controls.
+                        useController = false
                     }
                 },
                 update = { view -> view.player = player },
-                // Detach on release so the surface hands over cleanly
-                // to the inline view / background playback.
+                // Detach on release so the surface hands over
+                // cleanly to background playback / PiP.
                 onRelease = { view -> view.player = null },
                 modifier = Modifier.fillMaxSize()
             )
-            IconButton(
-                onClick = { fullscreen = false },
-                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
-            ) {
-                Icon(Icons.Filled.FullscreenExit, contentDescription = "Exit fullscreen", tint = Color.White)
-            }
-        }
-        return
-    }
-
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Column { Text(currentFile.name, maxLines = 1); Text("Track ${currentIndex + 1} of ${effectiveQueue.size}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-            )
-        }
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-        ) {
-            if (isVideo) {
-                AndroidView(
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            this.player = player
-                            useController = true
-                            setShowNextButton(true)
-                            setShowPreviousButton(true)
-                        }
-                    },
-                    update = { view -> view.player = player },
-                    onRelease = { view -> view.player = null },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(16f / 9f)
-                        .background(Color.Black)
+        } else {
+            val art = artwork
+            if (art != null) {
+                Image(
+                    bitmap = art,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
                 )
             } else {
                 Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(220.dp),
+                    modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         Icons.Filled.Audiotrack,
                         contentDescription = null,
-                        modifier = Modifier.size(96.dp),
-                        tint = MaterialTheme.colorScheme.primary
+                        modifier = Modifier.size(240.dp),
+                        tint = Color.White.copy(alpha = 0.35f)
                     )
                 }
-                AndroidView(
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            this.player = player
-                            useController = true
-                            setShowNextButton(true)
-                            setShowPreviousButton(true)
-                        }
-                    },
-                    update = { view -> view.player = player },
-                    onRelease = { view -> view.player = null },
-                    modifier = Modifier.fillMaxWidth().height(120.dp)
-                )
             }
+            // Readability overlay over the artwork/icon.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.Black.copy(alpha = 0.45f),
+                                Color.Black.copy(alpha = 0.25f),
+                                Color.Black.copy(alpha = 0.75f)
+                            )
+                        )
+                    )
+            )
+        }
 
-            playbackError?.let { message ->
+        // ---- Gesture layer: tap toggles controls, swipe up opens
+        // Up next. Sits above the surface, below the controls. ----
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTapGestures(onTap = { controlsVisible = !controlsVisible })
+                }
+                .pointerInput(Unit) {
+                    var totalDrag = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = { totalDrag = 0f },
+                        onVerticalDrag = { change, dragAmount ->
+                            change.consume()
+                            totalDrag += dragAmount
+                        },
+                        onDragEnd = {
+                            if (totalDrag < -120f) showQueue = true
+                        }
+                    )
+                }
+        )
+
+        // ---- Controls overlay (the only transport) ----
+        AnimatedVisibility(
+            visible = controlsVisible,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Top row: back | queue, ⋮ menu, Settings gear.
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent)
+                            )
+                        )
+                        .padding(horizontal = 4.dp, vertical = 8.dp)
+                ) {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    if (fullscreen) {
+                        IconButton(onClick = { fullscreen = false }) {
+                            Icon(
+                                Icons.Filled.FullscreenExit,
+                                contentDescription = "Exit fullscreen",
+                                tint = Color.White
+                            )
+                        }
+                    }
+                    IconButton(onClick = { showQueue = true }) {
+                        Icon(
+                            Icons.Filled.QueueMusic,
+                            contentDescription = "Up next",
+                            tint = Color.White
+                        )
+                    }
+                    Box {
+                        IconButton(onClick = { menuExpanded = true }) {
+                            Icon(
+                                Icons.Filled.MoreVert,
+                                contentDescription = "Player options",
+                                tint = Color.White
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false }
+                        ) {
+                            ToggleMenuItem("Shuffle", shuffle) {
+                                shuffle = !shuffle
+                                player.shuffleModeEnabled = shuffle
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Repeat") },
+                                trailingIcon = {
+                                    Text(
+                                        when (repeatMode) {
+                                            Player.REPEAT_MODE_ALL -> "All"
+                                            Player.REPEAT_MODE_ONE -> "One"
+                                            else -> "Off"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                },
+                                onClick = {
+                                    repeatMode = when (repeatMode) {
+                                        Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                                        Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                                        else -> Player.REPEAT_MODE_OFF
+                                    }
+                                    player.repeatMode = repeatMode
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Picture-in-picture") },
+                                enabled = isVideo,
+                                onClick = {
+                                    menuExpanded = false
+                                    try {
+                                        activity?.enterPictureInPictureMode(
+                                            PictureInPictureParams.Builder()
+                                                .setAspectRatio(Rational(16, 9))
+                                                .build()
+                                        )
+                                    } catch (_: Exception) {
+                                        // PiP unsupported (the activity
+                                        // must declare
+                                        // supportsPictureInPicture in
+                                        // the manifest); stay in the
+                                        // full-screen player.
+                                    }
+                                }
+                            )
+                            ToggleMenuItem("Fullscreen", fullscreen, enabled = isVideo) {
+                                fullscreen = !fullscreen
+                                menuExpanded = false
+                            }
+                            HorizontalDivider()
+                            ToggleMenuItem("Background play", backgroundPlay) {
+                                backgroundPlay = !backgroundPlay
+                                Settings.setBackgroundPlay(context, backgroundPlay)
+                            }
+                            ToggleMenuItem("Continue play", continuePlay) {
+                                continuePlay = !continuePlay
+                                Settings.setContinuePlay(context, continuePlay)
+                            }
+                            ToggleMenuItem("Resume position", resumePosition) {
+                                resumePosition = !resumePosition
+                                Settings.setResumePosition(context, resumePosition)
+                            }
+                        }
+                    }
+                    if (onOpenSettings != null) {
+                        IconButton(onClick = onOpenSettings) {
+                            Icon(
+                                Icons.Filled.Settings,
+                                contentDescription = "Settings",
+                                tint = Color.White
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                // Bottom block: error, title/artist, seek, transport.
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                ) {
-                    Text(
-                        message,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Button(onClick = {
-                        try {
-                            val uri = androidx.core.content.FileProvider
-                                .getUriForFile(
-                                    context,
-                                    "${'$'}{context.packageName}.fileprovider",
-                                    currentFile
-                                )
-                            val mime = android.webkit.MimeTypeMap
-                                .getSingleton()
-                                .getMimeTypeFromExtension(
-                                    currentFile.extension.lowercase()
-                                ) ?: "video/*"
-                            val intent = android.content.Intent(
-                                android.content.Intent.ACTION_VIEW
-                            ).apply {
-                                setDataAndType(uri, mime)
-                                addFlags(
-                                    android.content.Intent
-                                        .FLAG_GRANT_READ_URI_PERMISSION
-                                )
-                            }
-                            context.startActivity(
-                                android.content.Intent
-                                    .createChooser(intent, "Open with")
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f))
                             )
-                        } catch (_: Exception) {
-                            // No other player installed; the error
-                            // text above already explains the state.
-                        }
-                    }) {
-                        Text("Open with another player")
-                    }
-                }
-            }
-
-            // Transport row: shuffle / previous / play-pause / next /
-            // repeat. The PlayerView controller above carries the
-            // seek bar (and its own next/previous for video).
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-            ) {
-                IconButton(onClick = {
-                    shuffle = !shuffle
-                    player.shuffleModeEnabled = shuffle
-                }) {
-                    Icon(
-                        Icons.Filled.Shuffle,
-                        contentDescription = if (shuffle) "Shuffle on" else "Shuffle off",
-                        tint = if (shuffle) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                    )
-                }
-                Spacer(modifier = Modifier.weight(1f))
-                IconButton(onClick = { previous() }) {
-                    Icon(
-                        Icons.Filled.SkipPrevious,
-                        contentDescription = "Previous",
-                        modifier = Modifier.size(36.dp)
-                    )
-                }
-                IconButton(onClick = {
-                    if (player.isPlaying) player.pause() else player.play()
-                }) {
-                    Icon(
-                        if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = if (isPlaying) "Pause" else "Play",
-                        modifier = Modifier.size(44.dp)
-                    )
-                }
-                IconButton(onClick = { player.seekToNextMediaItem() }) {
-                    Icon(
-                        Icons.Filled.SkipNext,
-                        contentDescription = "Next",
-                        modifier = Modifier.size(36.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.weight(1f))
-                IconButton(onClick = {
-                    repeatMode = when (repeatMode) {
-                        Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
-                        Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
-                        else -> Player.REPEAT_MODE_OFF
-                    }
-                    player.repeatMode = repeatMode
-                }) {
-                    Icon(
-                        if (repeatMode == Player.REPEAT_MODE_ONE) {
-                            Icons.Filled.RepeatOne
-                        } else {
-                            Icons.Filled.Repeat
-                        },
-                        contentDescription = when (repeatMode) {
-                            Player.REPEAT_MODE_ALL -> "Repeat all"
-                            Player.REPEAT_MODE_ONE -> "Repeat one"
-                            else -> "Repeat off"
-                        },
-                        tint = if (repeatMode != Player.REPEAT_MODE_OFF) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                    )
-                }
-                // V1.0.8 (Hizvoice): background-play toggle and
-                // fullscreen live in the player controls row, not
-                // the top bar.
-                if (isVideo) {
-                    IconButton(onClick = {
-                        backgroundVideo = !backgroundVideo
-                        Settings.setBackgroundVideo(context, backgroundVideo)
-                    }) {
-                        Icon(
-                            Icons.Filled.PictureInPictureAlt,
-                            contentDescription = if (backgroundVideo) {
-                                "Background video playback on"
-                            } else {
-                                "Background video playback off"
-                            },
-                            tint = if (backgroundVideo) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                ) {
+                    playbackError?.let { message ->
+                        Text(
+                            message,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(onClick = {
+                            try {
+                                val uri = androidx.core.content.FileProvider
+                                    .getUriForFile(
+                                        context,
+                                        "${context.packageName}.fileprovider",
+                                        currentFile
+                                    )
+                                val mime = android.webkit.MimeTypeMap
+                                    .getSingleton()
+                                    .getMimeTypeFromExtension(
+                                        currentFile.extension.lowercase()
+                                    ) ?: "video/*"
+                                val intent = android.content.Intent(
+                                    android.content.Intent.ACTION_VIEW
+                                ).apply {
+                                    setDataAndType(uri, mime)
+                                    addFlags(
+                                        android.content.Intent
+                                            .FLAG_GRANT_READ_URI_PERMISSION
+                                    )
+                                }
+                                context.startActivity(
+                                    android.content.Intent
+                                        .createChooser(intent, "Open with")
+                                )
+                            } catch (_: Exception) {
+                                // No other player installed; the error
+                                // text above already explains the state.
                             }
+                        }) {
+                            Text("Open with another player")
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
+
+                    Text(
+                        trackTitle ?: currentFile.name,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        listOfNotNull(
+                            trackArtist,
+                            "Track ${currentIndex + 1} of ${effectiveQueue.size}"
+                        ).joinToString(" • "),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.75f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Slider(
+                        value = displayPositionMs.toFloat()
+                            .coerceIn(0f, durationMs.coerceAtLeast(1L).toFloat()),
+                        onValueChange = { value ->
+                            scrubbing = true
+                            scrubPositionMs = value
+                        },
+                        onValueChangeFinished = {
+                            player.seekTo(scrubPositionMs.toLong())
+                            positionMs = scrubPositionMs.toLong()
+                            scrubbing = false
+                        },
+                        valueRange = 0f..durationMs.coerceAtLeast(1L).toFloat(),
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color.White,
+                            activeTrackColor = Color.White,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.35f)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            formatTime(displayPositionMs),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
+                        Text(
+                            "-${formatTime(remainingMs)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White.copy(alpha = 0.75f)
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
+                        Text(
+                            formatTime(durationMs),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White
                         )
                     }
-                    IconButton(onClick = { fullscreen = true }) {
-                        Icon(
-                            Icons.Filled.Fullscreen,
-                            contentDescription = "Fullscreen"
-                        )
+
+                    // The one transport: previous / play-pause / next.
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Spacer(modifier = Modifier.weight(1f))
+                        IconButton(onClick = { previous() }) {
+                            Icon(
+                                Icons.Filled.SkipPrevious,
+                                contentDescription = "Previous",
+                                tint = Color.White,
+                                modifier = Modifier.size(40.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                if (player.isPlaying) player.pause() else player.play()
+                            },
+                            modifier = Modifier.size(72.dp)
+                        ) {
+                            Icon(
+                                if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = if (isPlaying) "Pause" else "Play",
+                                tint = Color.White,
+                                modifier = Modifier.size(56.dp)
+                            )
+                        }
+                        IconButton(onClick = { player.seekToNextMediaItem() }) {
+                            Icon(
+                                Icons.Filled.SkipNext,
+                                contentDescription = "Next",
+                                tint = Color.White,
+                                modifier = Modifier.size(40.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
                     }
                 }
             }
+        }
+    }
 
-            Spacer(modifier = Modifier.height(12.dp))
-            HorizontalDivider()
+    // ---- Up next bottom sheet (swipe up / queue button) ----
+    if (showQueue) {
+        ModalBottomSheet(
+            onDismissRequest = { showQueue = false },
+            sheetState = rememberModalBottomSheetState()
+        ) {
             Text(
                 "Up next",
-                style = MaterialTheme.typography.titleSmall,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
             )
             if (upNextIndices.isEmpty()) {
                 Text(
                     "Nothing after this track.",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 16.dp)
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
                 )
             } else {
-                LazyColumn(modifier = Modifier.weight(1f)) {
+                LazyColumn(modifier = Modifier.heightIn(max = 480.dp)) {
                     items(upNextIndices) { index ->
                         val file = effectiveQueue[index]
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { jumpTo(index) }
-                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                                .clickable {
+                                    jumpTo(index)
+                                    showQueue = false
+                                }
+                                .padding(horizontal = 20.dp, vertical = 12.dp)
                         ) {
                             Text(
                                 "${index + 1}",
@@ -740,12 +985,13 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
                                 file.name,
                                 style = MaterialTheme.typography.bodyMedium,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
-                            val durationText = formatDuration(
-                                durations[file.absolutePath] ?: 0L
-                            )
-                            if (durationText.isNotEmpty()) {
+                            val durationText = durations[file.absolutePath]
+                                ?.takeIf { it > 0 }
+                                ?.let { formatTime(it) }
+                            if (durationText != null) {
                                 Text(
                                     durationText,
                                     style = MaterialTheme.typography.bodySmall,
@@ -754,12 +1000,13 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
                             }
                         }
                         HorizontalDivider(
-                            modifier = Modifier.padding(start = 16.dp),
+                            modifier = Modifier.padding(start = 20.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant
                         )
                     }
                 }
             }
+            Spacer(modifier = Modifier.height(24.dp))
         }
     }
 }

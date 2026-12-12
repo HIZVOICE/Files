@@ -14,13 +14,10 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
-import androidx.compose.material.icons.filled.Apps
-import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FolderShared
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Card
@@ -61,12 +58,12 @@ fun ToolsScreen(
 ) {
     val context = LocalContext.current
     val rootEnabled = Settings.rootEnabled(context)
-    val bookmarkCount = Settings.bookmarks(context).size
 
+    // V1.5.0: App manager lives in Browse -> Categories -> APKs
+    // (Installed apps tab), Bookmarks lives in Categories, and
+    // remounting is automatic with root mode — none of the three
+    // is a Tools tile any more.
     val tiles = listOf(
-        ToolTile("App manager", "Backup, disable, clear", Icons.Filled.Apps) {
-            onOpenSystem("apps")
-        },
         ToolTile("Dual pane", "Two folders, copy between", Icons.Filled.Dashboard) {
             onOpenSystem("dual")
         },
@@ -86,23 +83,11 @@ fun ToolsScreen(
             onOpenNetwork()
         },
         ToolTile(
-            "Bookmarks",
-            if (bookmarkCount == 1) "1 pinned item" else "$bookmarkCount pinned items",
-            Icons.Filled.Bookmark
-        ) { onBrowseRequest("bookmarks") },
-        ToolTile(
             "Root",
             if (rootEnabled) "Browse / as root" else "Off — enable in Settings",
             Icons.Filled.AdminPanelSettings
         ) {
             if (rootEnabled) onBrowseRequest("root") else onOpenSettings()
-        },
-        ToolTile(
-            "Remount partitions",
-            if (rootEnabled) "Remount RW (root)" else "Needs root mode",
-            Icons.Filled.Settings
-        ) {
-            if (rootEnabled) onBrowseRequest("remount") else onOpenSettings()
         }
     )
 

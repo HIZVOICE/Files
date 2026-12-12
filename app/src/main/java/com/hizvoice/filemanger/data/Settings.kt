@@ -58,6 +58,9 @@ object Settings {
     private const val KEY_CATEGORY_SIZES = "category_sizes_cache"
     private const val KEY_ROOT_ENABLED = "root_enabled"
     private const val KEY_BACKGROUND_VIDEO = "background_video"
+    private const val KEY_BACKGROUND_PLAY = "background_play"
+    private const val KEY_CONTINUE_PLAY = "continue_play"
+    private const val KEY_RESUME_POSITION = "resume_position"
     private const val KEY_VIEW_MODE = "view_mode"
     private const val KEY_VIEW_MODE_PREFIX = "view_mode_"
     private const val KEY_APPLY_VIEW_TO_ALL = "view_apply_to_all"
@@ -192,19 +195,85 @@ object Settings {
             .getBoolean(KEY_ROOT_ENABLED, false)
 
     /**
-     * V1.0.5: background video playback — OFF by default (video
-     * pauses when leaving the player/app). ON keeps the video's
-     * audio playing via the media session service + notification,
-     * like audio; returning reattaches the video surface.
+     * V1.5.0 migration: background play is ON by default for both
+     * video and audio. The old V1.0.5 key ("background_video",
+     * default OFF) is kept readable: [backgroundVideo] now
+     * defaults to TRUE when the key was never written, while an
+     * explicit saved OFF (user toggled it off pre-V1.5.0) is
+     * still respected, because getBoolean returns the stored
+     * value whenever the key exists. Users who never touched
+     * the old toggle therefore flip from pause-on-leave to
+     * keep-playing — that is the intended new default.
      */
     fun backgroundVideo(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean(KEY_BACKGROUND_VIDEO, false)
+            .getBoolean(KEY_BACKGROUND_VIDEO, true)
 
     fun setBackgroundVideo(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_BACKGROUND_VIDEO, enabled)
+            .apply()
+    }
+
+    /**
+     * V1.5.0: unified background play (video + audio), toggled
+     * from the player's ⋮ menu, ON by default. Resolution: the
+     * new key if written, else the migrated [backgroundVideo]
+     * value above (so a pre-V1.5.0 explicit OFF carries over).
+     * OFF pauses playback when leaving the player screen or
+     * backgrounding the app, for audio as well as video.
+     */
+    fun backgroundPlay(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (prefs.contains(KEY_BACKGROUND_PLAY)) {
+            return prefs.getBoolean(KEY_BACKGROUND_PLAY, true)
+        }
+        return backgroundVideo(context)
+    }
+
+    fun setBackgroundPlay(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_BACKGROUND_PLAY, enabled)
+            // Keep the legacy key in sync so any older reader
+            // (or a downgrade) sees the same choice.
+            .putBoolean(KEY_BACKGROUND_VIDEO, enabled)
+            .apply()
+    }
+
+    /**
+     * V1.5.0: audio continue-play, ON by default (auto-advance
+     * to the next track at track end, the pre-V1.5.0 behavior).
+     * OFF pauses at the end of each audio track instead of
+     * auto-advancing; manual Next still works. Enforced in
+     * PlaybackService via ExoPlayer.pauseAtEndOfMediaItems.
+     */
+    fun continuePlay(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_CONTINUE_PLAY, true)
+
+    fun setContinuePlay(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_CONTINUE_PLAY, enabled)
+            .apply()
+    }
+
+    /**
+     * V1.5.0: resume saved position, ON by default (the
+     * pre-V1.5.0 behavior). OFF starts every track from the
+     * beginning and never seeks to a saved position; positions
+     * keep being saved, so turning it back on resumes again.
+     */
+    fun resumePosition(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_RESUME_POSITION, true)
+
+    fun setResumePosition(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_RESUME_POSITION, enabled)
             .apply()
     }
 

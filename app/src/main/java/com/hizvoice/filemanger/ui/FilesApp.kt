@@ -22,12 +22,17 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -55,6 +60,7 @@ import com.hizvoice.filemanger.network.SavedConnection
 import com.hizvoice.filemanger.ui.network.NetworkScreen
 import com.hizvoice.filemanger.ui.network.RemoteBrowserScreen
 import com.hizvoice.filemanger.data.Settings
+import com.hizvoice.filemanger.root.RootShell
 import com.hizvoice.filemanger.ui.editor.CodeEditorScreen
 import com.hizvoice.filemanger.ui.editor.DiffScreen
 import com.hizvoice.filemanger.ui.editor.HexEditorScreen
@@ -114,6 +120,30 @@ fun FilesApp(
         withContext(Dispatchers.IO) { TrashRepository.purgeExpired() }
     }
 
+    // V1.5.0: root mode ON = all partitions RW, no remount
+    // dialog. This effect sits above every early-return screen
+    // so it survives navigation; it fires when the pref is seen
+    // ON at launch and again when Settings closes after root
+    // was enabled there (the pref re-reads on that recompose).
+    // RootShell claims the attempt atomically — once per root
+    // enable/session, background IO, never retried — and only
+    // a refusal summary comes back, shown once here. Success
+    // and already-RW are silent.
+    val appSnackbarHostState = remember { SnackbarHostState() }
+    val rootEnabledPref = Settings.rootEnabled(context)
+    LaunchedEffect(rootEnabledPref) {
+        if (!rootEnabledPref) return@LaunchedEffect
+        val refusal = withContext(Dispatchers.IO) {
+            RootShell.remountAllRwOnce()
+        }
+        if (refusal != null) {
+            appSnackbarHostState.showSnackbar(
+                refusal,
+                duration = SnackbarDuration.Long
+            )
+        }
+    }
+
     var tab by remember { mutableStateOf(Tab.BROWSE) }
     var openTextFile by remember { mutableStateOf<File?>(null) }
     var openPdfFile by remember { mutableStateOf<File?>(null) }
@@ -162,8 +192,16 @@ fun FilesApp(
     // connections, WiFi share, FTP, downloads) instead of the old
     // FTP-only screen. Callback name onOpenFtp kept in BrowseScreen.
     var showNetwork by remember { mutableStateOf(false) }
-    // V1.4.1: Tools tab -> Browse requests (bookmarks/remount/root).
+    // V1.4.1: Tools tab -> Browse request ("root"; V1.5.0
+    // removed the bookmarks/remount requests).
     var browseRequest by remember { mutableStateOf<String?>(null) }
+    // V1.5.0 bottom-tab re-tap: Browse nonce = one Back step
+    // (up one folder); Recent/Clean nonces key their screens so
+    // a re-tap recomposes them at their tab root (scroll,
+    // selection, search and Clean's open tool all reset).
+    var browseRetapNonce by remember { mutableIntStateOf(0) }
+    var recentResetNonce by remember { mutableIntStateOf(0) }
+    var cleanResetNonce by remember { mutableIntStateOf(0) }
     // V1.4.3: Tools tab is opt-in (default off). Unpinned, Tools is
     // a full-screen route opened from the Browse top ⋮ menu
     // (showTools); pinned, it is the fourth bottom tab. Back from
@@ -281,8 +319,30 @@ fun FilesApp(
 
     val media = openMedia
     if (media != null) {
+        if (showSettings) {
+            BackHandler {
+                showSettings = false
+                applyToolsTabPinned(Settings.toolsTabPinned(context))
+            }
+            SettingsScreen(
+                themeMode = themeMode,
+                dynamicColor = dynamicColor,
+                onThemeModeChange = onThemeModeChange,
+                onDynamicColorChange = onDynamicColorChange,
+                onBack = {
+                    showSettings = false
+                    applyToolsTabPinned(Settings.toolsTabPinned(context))
+                }
+            )
+            return
+        }
         BackHandler { openMedia = null }
-        PlayerScreen(queue = media.first, startFile = media.second, onBack = { openMedia = null })
+        PlayerScreen(
+            queue = media.first,
+            startFile = media.second,
+            onBack = { openMedia = null },
+            onOpenSettings = { showSettings = true }
+        )
         return
     }
 
@@ -390,13 +450,8 @@ fun FilesApp(
     }
 
     when (systemPage) {
-        "apps" -> {
-            BackHandler { systemPage = null }
-            com.hizvoice.filemanger.ui.system.AppManagerScreen(
-                onBack = { systemPage = null }
-            )
-            return
-        }
+        // V1.5.0: no "apps" route — App manager is the Installed
+        // apps tab inside Browse -> Categories -> APKs.
         "dual" -> {
             BackHandler { systemPage = null }
             com.hizvoice.filemanger.ui.system.DualPaneScreen(
@@ -513,7 +568,23 @@ fun FilesApp(
                 SlimTabBar(
                     selected = tab,
                     toolsTabPinned = toolsTabPinned,
-                    onSelect = { tab = it }
+                    onSelect = { selected ->
+                        if (selected == tab) {
+                            // V1.5.0 re-tap: Browse = Back up one
+                            // folder (one ladder step), Recent /
+                            // Clean = back to the tab root. Tools
+                            // re-tap is a no-op.
+                            when (selected) {
+                                Tab.BROWSE -> browseRetapNonce++
+                                Tab.RECENT -> recentResetNonce++
+                                Tab.CLEAN -> cleanResetNonce++
+                                Tab.TOOLS -> Unit
+                            }
+                            barVisible = true
+                        } else {
+                            tab = selected
+                        }
+                    }
                 )
             }
         }
@@ -531,6 +602,7 @@ fun FilesApp(
                     onJumpFileConsumed = { browseJumpFile = null },
                     openRequest = browseRequest,
                     onOpenRequestConsumed = { browseRequest = null },
+                    retapBackNonce = browseRetapNonce,
                     onOpenTools = {
                         if (toolsTabPinned) tab = Tab.TOOLS
                         else showTools = true
@@ -538,21 +610,29 @@ fun FilesApp(
                     toolsTabPinned = toolsTabPinned,
                     onToolsTabPinnedChange = { applyToolsTabPinned(it) }
                 )
-                Tab.RECENT -> RecentScreen(
-                    handlers = handlers,
-                    onBarVisibilityChange = { barVisible = it },
-                    onOpenLocation = { file ->
-                        tab = Tab.BROWSE
-                        browseJumpFile = file
-                    }
-                )
-                Tab.CLEAN -> CleanScreen(
-                    onBarVisibilityChange = { barVisible = it },
-                    onOpenLocation = { file ->
-                        tab = Tab.BROWSE
-                        browseJumpFile = file
-                    }
-                )
+                // key(nonce): a Recent/Clean re-tap bumps the
+                // nonce and the screen recomposes fresh at its
+                // root. Ordinary tab switches already dispose
+                // these screens, so the key only bites on re-tap.
+                Tab.RECENT -> key(recentResetNonce) {
+                    RecentScreen(
+                        handlers = handlers,
+                        onBarVisibilityChange = { barVisible = it },
+                        onOpenLocation = { file ->
+                            tab = Tab.BROWSE
+                            browseJumpFile = file
+                        }
+                    )
+                }
+                Tab.CLEAN -> key(cleanResetNonce) {
+                    CleanScreen(
+                        onBarVisibilityChange = { barVisible = it },
+                        onOpenLocation = { file ->
+                            tab = Tab.BROWSE
+                            browseJumpFile = file
+                        }
+                    )
+                }
                 Tab.TOOLS -> com.hizvoice.filemanger.ui.tools.ToolsScreen(
                     onOpenSystem = { systemPage = it },
                     onOpenNetwork = { showNetwork = true },
@@ -564,6 +644,17 @@ fun FilesApp(
                     onOpenSettings = { showSettings = true }
                 )
             }
+            // V1.5.0: the single auto-remount refusal summary.
+            // Offset above Browse's own snackbar/selection zone.
+            // If it fires while an early-return screen is open,
+            // showSnackbar queues and displays on return here.
+            SnackbarHost(
+                hostState = appSnackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 80.dp)
+            )
         }
     }
 }

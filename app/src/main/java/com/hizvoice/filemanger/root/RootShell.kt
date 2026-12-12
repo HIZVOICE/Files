@@ -1,6 +1,7 @@
 package com.hizvoice.filemanger.root
 
 import com.hizvoice.filemanger.data.FileEntry
+import com.hizvoice.filemanger.tools.DevTools
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.File
@@ -56,6 +57,15 @@ object RootShell {
     @Volatile
     private var verified: Boolean = false
 
+    // V1.5.0 auto-remount guard: one all-partitions RW attempt
+    // per root enable / process session. Claimed before any work
+    // starts so concurrent triggers cannot double-fire, and only
+    // cleared by reset() (root toggled off) when no attempt is in
+    // flight — a failed attempt is never retried in a loop.
+    private val autoRemountLock = Any()
+    private var autoRemountAttempted: Boolean = false
+    private var autoRemountInFlight: Boolean = false
+
     // The su invocation that actually produced uid=0 on this phone
     // (candidate path + mode), remembered for the persistent shell.
     @Volatile
@@ -84,10 +94,19 @@ object RootShell {
         reader = null
     }
 
-    /** Drops the shell and the verified flag (root toggled off). */
+    /**
+     * Drops the shell and the verified flag (root toggled off).
+     * Also re-arms the V1.5.0 auto-remount so the next root
+     * enable attempts it once again — unless an attempt is still
+     * in flight, in which case that attempt stands as the one
+     * attempt and its completion keeps the guard claimed.
+     */
     fun reset() {
         synchronized(lock) { destroyLocked() }
         verified = false
+        synchronized(autoRemountLock) {
+            if (!autoRemountInFlight) autoRemountAttempted = false
+        }
     }
 
     private fun startShellLocked(command: List<String>): Boolean {
@@ -381,6 +400,76 @@ object RootShell {
             "mount -o remount,$mode ${quote(mountPoint)} 2>&1",
             timeoutMs = 30_000
         )
+    }
+
+    /**
+     * V1.5.0: root mode ON means all partitions RW — no remount
+     * dialog. Attempts one RW remount of every mounted, still-RO
+     * partition in [DevTools.REMOUNT_PARTITIONS], at most once
+     * per root enable / process session (see the guard above;
+     * [reset] on root-off re-arms it). Never retries: a refusal
+     * is reported, not looped on. Never call on the main thread.
+     *
+     * Returns a single summary message when anything refused
+     * (EROFS / shared-block partitions, or the root shell itself
+     * being unavailable), and null when there is nothing to tell
+     * the user — everything remounted or was already RW, or this
+     * enable/session already had its one attempt.
+     */
+    fun remountAllRwOnce(): String? {
+        synchronized(autoRemountLock) {
+            if (autoRemountAttempted || autoRemountInFlight) return null
+            autoRemountAttempted = true
+            autoRemountInFlight = true
+        }
+        try {
+            val mounts = DevTools.parseMounts(mountsContent())
+            if (mounts.isEmpty()) {
+                return "Couldn't remount partitions RW: root shell " +
+                    "unavailable or /proc/mounts unreadable."
+            }
+            val attempted = mutableListOf<String>()
+            val refused = mutableListOf<String>()
+            for (partition in DevTools.REMOUNT_PARTITIONS) {
+                // Not mounted on this device: nothing to remount,
+                // and not a refusal worth reporting.
+                val info = mounts[partition] ?: continue
+                if (!info.readOnly) continue
+                attempted += partition
+                val result = remount(partition, readWrite = true)
+                if (!result.ok) {
+                    refused += "$partition (${info.fsType})"
+                }
+            }
+            if (attempted.isNotEmpty()) {
+                // Verify against the live mount table: a mount
+                // command can report success while the partition
+                // stays RO, and that still counts as a refusal.
+                val after = DevTools.parseMounts(mountsContent())
+                for (partition in attempted) {
+                    val label = "$partition " +
+                        "(${mounts[partition]?.fsType ?: "unknown"})"
+                    if (after[partition]?.readOnly == true &&
+                        label !in refused
+                    ) {
+                        refused += label
+                    }
+                }
+            }
+            if (refused.isEmpty()) return null
+            return "Couldn't remount RW: " +
+                refused.joinToString(", ") +
+                ". EROFS/shared-block partitions refuse and " +
+                "stay read-only."
+        } finally {
+            synchronized(autoRemountLock) {
+                autoRemountInFlight = false
+                // The attempt stands even if reset() ran while it
+                // was in flight (root off/on mid-attempt must not
+                // earn a second attempt).
+                autoRemountAttempted = true
+            }
+        }
     }
 
     fun mkdirs(path: String): Boolean = exec("mkdir -p -- ${quote(path)}").ok

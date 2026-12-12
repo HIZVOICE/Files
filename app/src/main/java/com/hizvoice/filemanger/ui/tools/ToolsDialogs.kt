@@ -22,11 +22,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -55,7 +53,9 @@ import java.io.File
 
 /**
  * V1.0.8 developer-tools dialogs: checksum, archive create, batch
- * rename, split/merge, bookmarks, remount RW, permission editor.
+ * rename, split/merge, bookmarks, permission editor.
+ * (V1.5.0: no remount dialog — root mode remounts RW
+ * automatically, once per enable; see RootShell.)
  * Engines live in tools/DevTools.kt (unit-tested); these are thin
  * Compose shells with progress + cancel where work can be long.
  *
@@ -716,113 +716,6 @@ fun SplitMergeDialog(
             TextButton(onClick = onDismiss) {
                 Text(if (running) "Hide" else "Cancel")
             }
-        }
-    )
-}
-
-@Composable
-fun RemountDialog(onDismiss: () -> Unit, onMessage: (String) -> Unit) {
-    val scope = rememberCoroutineScope()
-    var mounts by remember {
-        mutableStateOf<Map<String, DevTools.MountInfo>?>(null)
-    }
-    var busy by remember { mutableStateOf<String?>(null) }
-
-    fun reload() {
-        scope.launch {
-            mounts = withContext(Dispatchers.IO) {
-                DevTools.parseMounts(RootShell.mountsContent())
-            }
-        }
-    }
-    LaunchedEffect(Unit) { reload() }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Remount partitions") },
-        text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                Text(
-                    "Read-only ROM partitions can be remounted RW with " +
-                        "root. EROFS and shared-block partitions refuse — " +
-                        "the real error is shown. Changes last until " +
-                        "reboot; edits to RW partitions persist.",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                val current = mounts
-                if (current == null) {
-                    Text("Reading /proc/mounts…")
-                } else {
-                    DevTools.REMOUNT_PARTITIONS.forEach { partition ->
-                        val info = current[partition]
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 6.dp)
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    partition,
-                                    style = MaterialTheme.typography.bodyLarge
-                                )
-                                Text(
-                                    when {
-                                        info == null -> "not mounted"
-                                        info.readOnly -> "${info.fsType} • RO"
-                                        else -> "${info.fsType} • RW"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme
-                                        .onSurfaceVariant
-                                )
-                            }
-                            if (info != null) {
-                                Switch(
-                                    checked = !info.readOnly,
-                                    enabled = busy == null,
-                                    onCheckedChange = { wantRw ->
-                                        busy = partition
-                                        scope.launch {
-                                            val result = withContext(
-                                                Dispatchers.IO
-                                            ) {
-                                                RootShell.remount(
-                                                    partition, wantRw
-                                                )
-                                            }
-                                            busy = null
-                                            if (result.ok) {
-                                                onMessage(
-                                                    "$partition remounted " +
-                                                        if (wantRw) "RW" else "RO"
-                                                )
-                                            } else {
-                                                onMessage(
-                                                    "$partition refused: " +
-                                                        result.output.trim()
-                                                            .lines()
-                                                            .lastOrNull()
-                                                            .orEmpty()
-                                                            .ifBlank {
-                                                                "exit ${result.exitCode}"
-                                                            }
-                                                )
-                                            }
-                                            reload()
-                                        }
-                                    }
-                                )
-                            }
-                        }
-                        HorizontalDivider()
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
         }
     )
 }

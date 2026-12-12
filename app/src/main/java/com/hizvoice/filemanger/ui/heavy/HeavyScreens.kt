@@ -935,7 +935,11 @@ private object BiometricWrap {
                 .setEncryptionPaddings(
                     android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE
                 )
+                // Per-use authentication: every wrap/unwrap needs a
+                // fresh strong biometric, and enrolling a new
+                // fingerprint invalidates the key.
                 .setUserAuthenticationRequired(true)
+                .setInvalidatedByBiometricEnrollment(true)
                 .build()
         )
         return generator.generateKey()
@@ -950,35 +954,384 @@ private object BiometricWrap {
         Cipher.getInstance("AES/GCM/NoPadding").apply {
             init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))
         }
+
+    fun deleteKey() {
+        try {
+            KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                .deleteEntry(ALIAS)
+        } catch (e: Exception) {
+            // Best effort: a stale key only fails future prompts,
+            // which clear the stored wrap anyway.
+        }
+    }
+}
+
+private fun Vault.CredentialType.vaultLabel(): String = when (this) {
+    Vault.CredentialType.PIN -> "PIN"
+    Vault.CredentialType.PATTERN -> "Pattern"
+    Vault.CredentialType.PASSWORD -> "Password"
+}
+
+private fun vaultEntryValid(type: Vault.CredentialType, entry: String): Boolean =
+    when (type) {
+        Vault.CredentialType.PIN ->
+            entry.length in 4..8 && entry.all { it.isDigit() }
+        Vault.CredentialType.PATTERN -> entry.length >= 4
+        Vault.CredentialType.PASSWORD -> entry.length >= 4
+    }
+
+/**
+ * Credential-type dropdown. PIN is the default for new vaults and is
+ * always shown bold; the selected type is bold with a tick too.
+ */
+@Composable
+private fun VaultCredTypeDropdown(
+    selected: Vault.CredentialType,
+    enabled: Boolean = true,
+    onSelected: (Vault.CredentialType) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier.clickable(enabled = enabled) { expanded = true }
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                selected.vaultLabel(),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+            )
+            Text("  ▾", style = MaterialTheme.typography.titleMedium)
+        }
+        androidx.compose.material3.DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            Vault.CredentialType.values().forEach { type ->
+                androidx.compose.material3.DropdownMenuItem(
+                    text = {
+                        Text(
+                            (if (type == selected) "✓ " else "") +
+                                type.vaultLabel(),
+                            fontWeight = if (
+                                type == Vault.CredentialType.PIN ||
+                                type == selected
+                            ) {
+                                androidx.compose.ui.text.font.FontWeight.Bold
+                            } else {
+                                androidx.compose.ui.text.font.FontWeight.Normal
+                            }
+                        )
+                    },
+                    onClick = {
+                        expanded = false
+                        if (type != selected) onSelected(type)
+                    }
+                )
+            }
+        }
+    }
+}
+
+/** Bold PIN pad: 4–8 digits, entry is the digit string itself. */
+@Composable
+private fun VaultPinPad(entry: String, onEntryChange: (String) -> Unit) {
+    val dots = (0 until maxOf(entry.length, 4)).joinToString(" ") { i ->
+        if (i < entry.length) "●" else "○"
+    }
+    Text(
+        dots,
+        style = MaterialTheme.typography.headlineMedium,
+        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+        color = MaterialTheme.colorScheme.primary,
+        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+    )
+    listOf(
+        listOf("1", "2", "3"),
+        listOf("4", "5", "6"),
+        listOf("7", "8", "9"),
+        listOf("C", "0", "⌫")
+    ).forEach { row ->
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            row.forEach { key ->
+                Box(
+                    Modifier.weight(1f).height(64.dp)
+                        .clickable {
+                            when (key) {
+                                "C" -> onEntryChange("")
+                                "⌫" -> onEntryChange(entry.dropLast(1))
+                                else -> if (entry.length < 8) {
+                                    onEntryChange(entry + key)
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        key,
+                        style = if (key.length == 1 && key[0].isDigit()) {
+                            MaterialTheme.typography.headlineMedium
+                        } else {
+                            MaterialTheme.typography.titleLarge
+                        },
+                        fontWeight =
+                            androidx.compose.ui.text.font.FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+    Text(
+        "4–8 digits.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+}
+
+/**
+ * 3x3 pattern grid. Entry is the dot indices in draw order
+ * ("01258"). A new touch starts a new pattern; dots skipped over
+ * in a straight line are inserted, as in Android's pattern lock.
+ */
+@Composable
+private fun VaultPatternGrid(
+    entry: String,
+    onEntryChange: (String) -> Unit,
+    onTooShort: () -> Unit
+) {
+    val currentOnEntryChange by
+        androidx.compose.runtime.rememberUpdatedState(onEntryChange)
+    val currentOnTooShort by
+        androidx.compose.runtime.rememberUpdatedState(onTooShort)
+    var dragPos by remember {
+        mutableStateOf<androidx.compose.ui.geometry.Offset?>(null)
+    }
+    val primary = MaterialTheme.colorScheme.primary
+    val idle = MaterialTheme.colorScheme.onSurfaceVariant
+    val selected = entry.mapNotNull { ch ->
+        (ch - '0').takeIf { it in 0..8 }
+    }
+    androidx.compose.foundation.Canvas(
+        androidx.compose.ui.input.pointer.pointerInput(
+            Modifier.fillMaxWidth().height(320.dp), Unit
+        ) {
+            // seq is the gesture-local source of truth; the entry
+            // state only catches up on recomposition.
+            var seq = ""
+            var wasPressed = false
+            fun centre(index: Int) = androidx.compose.ui.geometry.Offset(
+                (index % 3 + 0.5f) * size.width / 3f,
+                (index / 3 + 0.5f) * size.height / 3f
+            )
+            fun hit(pos: androidx.compose.ui.geometry.Offset): Int? {
+                val col = (pos.x / (size.width / 3f)).toInt().coerceIn(0, 2)
+                val row = (pos.y / (size.height / 3f)).toInt().coerceIn(0, 2)
+                val index = row * 3 + col
+                val c = centre(index)
+                val dx = pos.x - c.x
+                val dy = pos.y - c.y
+                val radius = minOf(size.width, size.height) / 6f * 0.85f
+                return if (dx * dx + dy * dy <= radius * radius) index
+                else null
+            }
+            fun append(index: Int) {
+                if (seq.contains('0' + index)) return
+                val last = seq.lastOrNull()?.let { it - '0' }
+                if (last != null) {
+                    val lr = last / 3
+                    val lc = last % 3
+                    val nr = index / 3
+                    val nc = index % 3
+                    if ((lr + nr) % 2 == 0 && (lc + nc) % 2 == 0) {
+                        val mid = (lr + nr) / 2 * 3 + (lc + nc) / 2
+                        if (mid != last && mid != index &&
+                            !seq.contains('0' + mid)
+                        ) {
+                            seq += '0' + mid
+                        }
+                    }
+                }
+                seq += '0' + index
+                currentOnEntryChange(seq)
+            }
+            awaitPointerEventScope {
+                while (true) {
+                    // Initial pass + consume so the scrolling parent
+                    // column cannot steal the draw.
+                    val event = awaitPointerEvent(
+                        androidx.compose.ui.input.pointer.PointerEventPass.Initial
+                    )
+                    val change = event.changes.firstOrNull() ?: continue
+                    if (change.pressed) {
+                        change.consume()
+                        if (!wasPressed) {
+                            seq = ""
+                            currentOnEntryChange("")
+                        }
+                        dragPos = change.position
+                        hit(change.position)?.let { append(it) }
+                    } else if (wasPressed) {
+                        change.consume()
+                        dragPos = null
+                        if (seq.length in 1..3) {
+                            seq = ""
+                            currentOnEntryChange("")
+                            currentOnTooShort()
+                        }
+                    }
+                    wasPressed = change.pressed
+                }
+            }
+        }
+    ) {
+        fun centre(index: Int) = androidx.compose.ui.geometry.Offset(
+            (index % 3 + 0.5f) * size.width / 3f,
+            (index / 3 + 0.5f) * size.height / 3f
+        )
+        selected.zipWithNext().forEach { (a, b) ->
+            drawLine(
+                color = primary, start = centre(a), end = centre(b),
+                strokeWidth = 4.dp.toPx(),
+                cap = androidx.compose.ui.graphics.StrokeCap.Round
+            )
+        }
+        val drag = dragPos
+        if (drag != null && selected.isNotEmpty()) {
+            drawLine(
+                color = primary, start = centre(selected.last()), end = drag,
+                strokeWidth = 4.dp.toPx(),
+                cap = androidx.compose.ui.graphics.StrokeCap.Round
+            )
+        }
+        for (index in 0..8) {
+            if (index in selected) {
+                drawCircle(
+                    color = primary, radius = 12.dp.toPx(),
+                    center = centre(index)
+                )
+            } else {
+                drawCircle(
+                    color = idle, radius = 10.dp.toPx(),
+                    center = centre(index),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(
+                        width = 2.dp.toPx()
+                    )
+                )
+            }
+        }
+    }
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            "Draw at least 4 dots.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (entry.isNotEmpty()) {
+            PillButton("Clear") { onEntryChange("") }
+        }
+    }
+}
+
+@Composable
+private fun VaultCredentialEntry(
+    type: Vault.CredentialType,
+    entry: String,
+    onEntryChange: (String) -> Unit,
+    onPatternTooShort: () -> Unit = {}
+) {
+    when (type) {
+        Vault.CredentialType.PIN -> VaultPinPad(entry, onEntryChange)
+        Vault.CredentialType.PATTERN ->
+            VaultPatternGrid(entry, onEntryChange, onPatternTooShort)
+        Vault.CredentialType.PASSWORD -> OutlinedTextField(
+            entry, onEntryChange,
+            label = { Text("Password") }, singleLine = true,
+            visualTransformation =
+                androidx.compose.ui.text.input.PasswordVisualTransformation(),
+            keyboardOptions =
+                androidx.compose.foundation.text.KeyboardOptions(
+                    keyboardType =
+                        androidx.compose.ui.text.input.KeyboardType.Password
+                ),
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
 }
 
 @Composable
 fun VaultScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var password by remember { mutableStateOf("") }
-    var unlocked by remember { mutableStateOf<CharArray?>(null) }
-    var items by remember { mutableStateOf<List<Vault.Item>>(emptyList()) }
-    var message by remember { mutableStateOf<String?>(null) }
-    val exists = remember { Vault.exists(context) }
     val prefs = remember {
         context.getSharedPreferences("vault_bio", android.content.Context.MODE_PRIVATE)
     }
+    // State, not a one-off remember: after creating a vault and
+    // locking again this must still say the vault exists, or the
+    // setup screen would offer to overwrite the verifier.
+    var exists by remember { mutableStateOf(Vault.exists(context)) }
+    var storedType by remember { mutableStateOf(Vault.credentialType(context)) }
+    // New vaults default to PIN (bold in the dropdown); existing
+    // vaults preselect their stored type — legacy vaults have no
+    // type file, so they preselect Password and unlock as before.
+    var credType by remember {
+        mutableStateOf(
+            if (exists) storedType else Vault.CredentialType.PIN
+        )
+    }
+    var entry by remember { mutableStateOf("") }
+    // Non-null during setup/change confirm phase: the first entry,
+    // waiting to be repeated.
+    var pendingEntry by remember { mutableStateOf<String?>(null) }
+    var unlocked by remember { mutableStateOf<CharArray?>(null) }
+    var items by remember { mutableStateOf<List<Vault.Item>>(emptyList()) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var wrongAttempts by remember { mutableStateOf(0) }
+    var busy by remember { mutableStateOf(false) }
+    // Fingerprint is opt-in, default OFF. Legacy vaults that already
+    // wrapped a credential count as opted in.
+    var bioEnabled by remember {
+        mutableStateOf(
+            prefs.contains("wrapped") &&
+                prefs.getBoolean("enabled", true)
+        )
+    }
+    var bioOptInSetup by remember { mutableStateOf(false) }
+    var changing by remember { mutableStateOf(false) }
+    var changeType by remember { mutableStateOf(credType) }
+    var changeEntry by remember { mutableStateOf("") }
+    var changePending by remember { mutableStateOf<String?>(null) }
     val biometricAvailable = remember {
         BiometricManager.from(context).canAuthenticate(
-            BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            BiometricManager.Authenticators.BIOMETRIC_STRONG
         ) == BiometricManager.BIOMETRIC_SUCCESS
+    }
+
+    fun lock() {
+        unlocked?.fill('\u0000')
+        unlocked = null
+        entry = ""
+        pendingEntry = null
+        changing = false
+        changeEntry = ""
+        changePending = null
+        items = emptyList()
     }
 
     // Auto-lock when the app leaves the foreground.
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                unlocked = null
-                password = ""
-            }
+            if (event == Lifecycle.Event.ON_STOP) lock()
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -987,6 +1340,300 @@ fun VaultScreen(onBack: () -> Unit) {
     fun refresh(pw: CharArray) {
         scope.launch {
             items = withContext(Dispatchers.IO) { Vault.items(context, pw) }
+        }
+    }
+
+    fun clearBio() {
+        prefs.edit().remove("wrapped").remove("iv")
+            .putBoolean("enabled", false).apply()
+        bioEnabled = false
+    }
+
+    // Wrap the credential for fingerprint unlock. Only ever called
+    // with the credential in hand (just created, unlocked, or just
+    // changed) — fingerprint never replaces the base credential.
+    fun enableBio(credential: CharArray) {
+        val activity = context as? FragmentActivity
+        if (activity == null) {
+            message = "Fingerprint unlock unavailable here"
+            return
+        }
+        try {
+            val cipher = BiometricWrap.encryptCipher()
+            val prompt = BiometricPrompt(
+                activity,
+                ContextCompat.getMainExecutor(context),
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(
+                        result: BiometricPrompt.AuthenticationResult
+                    ) {
+                        try {
+                            val c = result.cryptoObject?.cipher
+                            val wrapped = c?.doFinal(
+                                String(credential).toByteArray(Charsets.UTF_8)
+                            )
+                            if (c != null && wrapped != null) {
+                                prefs.edit()
+                                    .putString(
+                                        "wrapped",
+                                        Base64.encodeToString(
+                                            wrapped, Base64.DEFAULT
+                                        )
+                                    )
+                                    .putString(
+                                        "iv",
+                                        Base64.encodeToString(
+                                            c.iv, Base64.DEFAULT
+                                        )
+                                    )
+                                    .putBoolean("enabled", true)
+                                    .apply()
+                                bioEnabled = true
+                                message = "Fingerprint unlock enabled"
+                            }
+                        } catch (e: android.security.keystore.KeyPermanentlyInvalidatedException
+                        ) {
+                            BiometricWrap.deleteKey()
+                            clearBio()
+                            message = "Fingerprint enrolment changed — " +
+                                "turn fingerprint unlock on again"
+                        } catch (e: Exception) {
+                            message = "Enable failed: ${e.message}"
+                        }
+                    }
+
+                    override fun onAuthenticationFailed() {
+                        error = "Fingerprint not recognised — try again"
+                    }
+
+                    override fun onAuthenticationError(
+                        code: Int, msg: CharSequence
+                    ) {
+                        message = msg.toString()
+                    }
+                }
+            )
+            prompt.authenticate(
+                BiometricPrompt.PromptInfo.Builder()
+                    .setTitle("Enable fingerprint unlock")
+                    .setNegativeButtonText("Cancel")
+                    .setAllowedAuthenticators(
+                        BiometricManager.Authenticators.BIOMETRIC_STRONG
+                    )
+                    .build(),
+                BiometricPrompt.CryptoObject(cipher)
+            )
+        } catch (e: android.security.keystore.KeyPermanentlyInvalidatedException
+        ) {
+            BiometricWrap.deleteKey()
+            clearBio()
+            message = "Fingerprint enrolment changed — " +
+                "turn fingerprint unlock on again"
+        } catch (e: Exception) {
+            message = "Enable failed: ${e.message}"
+        }
+    }
+
+    fun bioUnlock() {
+        val activity = context as? FragmentActivity
+        if (activity == null) {
+            message = "Fingerprint unlock unavailable here"
+            return
+        }
+        try {
+            val iv = Base64.decode(prefs.getString("iv", ""), Base64.DEFAULT)
+            val cipher = BiometricWrap.decryptCipher(iv)
+            val prompt = BiometricPrompt(
+                activity,
+                ContextCompat.getMainExecutor(context),
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(
+                        result: BiometricPrompt.AuthenticationResult
+                    ) {
+                        try {
+                            val wrapped = Base64.decode(
+                                prefs.getString("wrapped", ""),
+                                Base64.DEFAULT
+                            )
+                            val plain = result.cryptoObject?.cipher
+                                ?.doFinal(wrapped)
+                            if (plain != null) {
+                                val candidate =
+                                    String(plain, Charsets.UTF_8)
+                                        .toCharArray()
+                                scope.launch {
+                                    if (withContext(Dispatchers.IO) {
+                                            Vault.unlock(context, candidate)
+                                        }
+                                    ) {
+                                        unlocked = candidate
+                                        wrongAttempts = 0
+                                        error = null
+                                        refresh(candidate)
+                                    } else {
+                                        // Credential changed since the
+                                        // wrap: drop it, never retry it.
+                                        clearBio()
+                                        message = "Stored fingerprint unlock " +
+                                            "was stale and has been removed; " +
+                                            "use your " +
+                                            storedType.vaultLabel().lowercase()
+                                    }
+                                }
+                            }
+                        } catch (e: android.security.keystore.KeyPermanentlyInvalidatedException
+                        ) {
+                            BiometricWrap.deleteKey()
+                            clearBio()
+                            message = "Fingerprint enrolment changed; " +
+                                "use your " +
+                                storedType.vaultLabel().lowercase() +
+                                " and turn fingerprint unlock on again"
+                        } catch (e: Exception) {
+                            message = "Fingerprint unlock failed: ${e.message}"
+                        }
+                    }
+
+                    override fun onAuthenticationFailed() {
+                        error = "Fingerprint not recognised — try again"
+                    }
+
+                    override fun onAuthenticationError(
+                        code: Int, msg: CharSequence
+                    ) {
+                        message = msg.toString()
+                    }
+                }
+            )
+            prompt.authenticate(
+                BiometricPrompt.PromptInfo.Builder()
+                    .setTitle("Unlock vault")
+                    .setNegativeButtonText(
+                        "Use " + storedType.vaultLabel().lowercase()
+                    )
+                    .setAllowedAuthenticators(
+                        BiometricManager.Authenticators.BIOMETRIC_STRONG
+                    )
+                    .build(),
+                BiometricPrompt.CryptoObject(cipher)
+            )
+        } catch (e: android.security.keystore.KeyPermanentlyInvalidatedException
+        ) {
+            BiometricWrap.deleteKey()
+            clearBio()
+            message = "Fingerprint enrolment changed; use your " +
+                storedType.vaultLabel().lowercase() +
+                " and turn fingerprint unlock on again"
+        } catch (e: Exception) {
+            message = "Fingerprint unlock failed: ${e.message}"
+        }
+    }
+
+    fun submit() {
+        if (busy || !vaultEntryValid(credType, entry)) return
+        if (!exists && pendingEntry == null) {
+            pendingEntry = entry
+            entry = ""
+            error = null
+            return
+        }
+        if (!exists && pendingEntry != entry) {
+            pendingEntry = null
+            entry = ""
+            error = "Entries don't match — start again"
+            return
+        }
+        val wasExisting = exists
+        val type = credType
+        val optInBio = bioOptInSetup
+        busy = true
+        scope.launch {
+            val candidate = entry.toCharArray()
+            val ok = withContext(Dispatchers.IO) {
+                if (wasExisting) {
+                    Vault.unlock(context, candidate)
+                } else {
+                    Vault.create(context, candidate, type); true
+                }
+            }
+            busy = false
+            if (ok) {
+                unlocked = candidate
+                exists = true
+                storedType = type
+                entry = ""
+                pendingEntry = null
+                wrongAttempts = 0
+                error = null
+                message = if (wasExisting) null else "Vault created"
+                refresh(candidate)
+                if (!wasExisting && optInBio && biometricAvailable) {
+                    enableBio(candidate)
+                }
+            } else {
+                candidate.fill('\u0000')
+                wrongAttempts++
+                entry = ""
+                error = "Wrong " + type.vaultLabel().lowercase() +
+                    " — attempt $wrongAttempts. Try again."
+            }
+        }
+    }
+
+    fun submitChange(pw: CharArray) {
+        if (busy || !vaultEntryValid(changeType, changeEntry)) return
+        if (changePending == null) {
+            changePending = changeEntry
+            changeEntry = ""
+            error = null
+            return
+        }
+        if (changePending != changeEntry) {
+            changePending = null
+            changeEntry = ""
+            error = "Entries don't match — start again"
+            return
+        }
+        val type = changeType
+        val wasBioEnabled = bioEnabled
+        busy = true
+        scope.launch {
+            val candidate = changeEntry.toCharArray()
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    Vault.changeCredential(context, pw, candidate, type)
+                        .let { if (it) null else "Current credential rejected" }
+                } catch (e: Exception) {
+                    "Change failed: ${e.message}"
+                }
+            }
+            busy = false
+            if (result == null) {
+                // The old wrap holds the old credential: drop it
+                // before anything can use it, then re-wrap the new
+                // credential if fingerprint was on.
+                clearBio()
+                pw.fill('\u0000')
+                unlocked = candidate
+                credType = type
+                storedType = type
+                changing = false
+                changeEntry = ""
+                changePending = null
+                error = null
+                message = "Credential changed to " +
+                    type.vaultLabel().lowercase() +
+                    "; every item was re-encrypted"
+                refresh(candidate)
+                if (wasBioEnabled && biometricAvailable) {
+                    enableBio(candidate)
+                }
+            } else {
+                candidate.fill('\u0000')
+                changePending = null
+                changeEntry = ""
+                error = result
+            }
         }
     }
 
@@ -1017,187 +1664,237 @@ fun VaultScreen(onBack: () -> Unit) {
             val pw = unlocked
             if (pw == null) {
                 Text(
-                    if (exists) {
-                        "Vault is locked. AES-256-GCM, password never stored."
-                    } else {
-                        "Create a vault password (min 4 characters). " +
-                            "Forgotten password = data lost, by design."
+                    when {
+                        exists -> "Vault is locked. AES-256-GCM, " +
+                            "credential never stored."
+                        pendingEntry != null ->
+                            "Enter it again to confirm."
+                        else -> "Create your vault. PIN is the default, " +
+                            "or choose pattern or password. Forgotten " +
+                            "credential = data lost, by design."
                     },
                     style = MaterialTheme.typography.bodyMedium
                 )
-                Spacer(Modifier.height(16.dp))
-                OutlinedTextField(
-                    password, { password = it },
-                    label = { Text("Password / PIN") }, singleLine = true,
-                    visualTransformation =
-                        androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(12.dp))
-                PillButton(
-                    if (exists) "Unlock" else "Create vault",
-                    filled = true, enabled = password.length >= 4,
-                    onClick = {
-                        scope.launch {
-                            val candidate = password.toCharArray()
-                            val ok = withContext(Dispatchers.IO) {
-                                if (exists) {
-                                    Vault.unlock(context, candidate)
-                                } else {
-                                    Vault.create(context, candidate); true
-                                }
-                            }
-                            if (ok) {
-                                unlocked = candidate
-                                password = ""
-                                message = null
-                                refresh(candidate)
-                            } else {
-                                message = "Wrong password"
-                            }
-                        }
+                Spacer(Modifier.height(8.dp))
+                VaultCredTypeDropdown(
+                    selected = credType,
+                    enabled = !busy
+                ) { type ->
+                    credType = type
+                    entry = ""
+                    pendingEntry = null
+                    error = null
+                }
+                if (exists && credType != storedType) {
+                    Text(
+                        "This vault was set up with a " +
+                            storedType.vaultLabel().lowercase() + ".",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                VaultCredentialEntry(
+                    type = credType,
+                    entry = entry,
+                    onEntryChange = {
+                        entry = it
+                        error = null
+                    },
+                    onPatternTooShort = {
+                        error = "Pattern needs at least 4 dots"
                     }
                 )
-                if (exists && biometricAvailable &&
-                    prefs.contains("wrapped")
-                ) {
+                if (!exists && pendingEntry == null) {
                     Spacer(Modifier.height(12.dp))
-                    PillButton("Unlock with biometrics", onClick = {
-                        val activity = context as? FragmentActivity
-                        if (activity == null) {
-                            message = "Biometric unlock unavailable here"
-                            return@PillButton
-                        }
-                        try {
-                            val iv = Base64.decode(prefs.getString("iv", ""), Base64.DEFAULT)
-                            val cipher = BiometricWrap.decryptCipher(iv)
-                            val prompt = BiometricPrompt(
-                                activity,
-                                ContextCompat.getMainExecutor(context),
-                                object : BiometricPrompt.AuthenticationCallback() {
-                                    override fun onAuthenticationSucceeded(
-                                        result: BiometricPrompt.AuthenticationResult
-                                    ) {
-                                        try {
-                                            val wrapped = Base64.decode(
-                                                prefs.getString("wrapped", ""),
-                                                Base64.DEFAULT
-                                            )
-                                            val plain = result.cryptoObject?.cipher
-                                                ?.doFinal(wrapped)
-                                            if (plain != null) {
-                                                val candidate =
-                                                    String(plain, Charsets.UTF_8)
-                                                        .toCharArray()
-                                                scope.launch {
-                                                    if (withContext(Dispatchers.IO) {
-                                                            Vault.unlock(context, candidate)
-                                                        }
-                                                    ) {
-                                                        unlocked = candidate
-                                                        refresh(candidate)
-                                                    } else {
-                                                        message = "Stored unlock stale; use password"
-                                                    }
-                                                }
-                                            }
-                                        } catch (e: Exception) {
-                                            message = "Biometric unlock failed: ${e.message}"
-                                        }
-                                    }
-
-                                    override fun onAuthenticationError(
-                                        code: Int, msg: CharSequence
-                                    ) {
-                                        message = msg.toString()
-                                    }
-                                }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Fingerprint unlock",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
                             )
-                            prompt.authenticate(
-                                BiometricPrompt.PromptInfo.Builder()
-                                    .setTitle("Unlock vault")
-                                    .setAllowedAuthenticators(
-                                        BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                                            BiometricManager.Authenticators.DEVICE_CREDENTIAL
-                                    )
-                                    .build(),
-                                BiometricPrompt.CryptoObject(cipher)
+                            Text(
+                                if (biometricAvailable) {
+                                    "Off by default. If on, you'll confirm " +
+                                        "with your fingerprint after creating " +
+                                        "the vault; your " +
+                                        credType.vaultLabel().lowercase() +
+                                        " is still always required to " +
+                                        "enable or change it."
+                                } else {
+                                    "No strong fingerprint is enrolled " +
+                                        "on this device."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                        } catch (e: Exception) {
-                            message = "Biometric unlock failed: ${e.message}"
                         }
+                        androidx.compose.material3.Switch(
+                            checked = bioOptInSetup,
+                            enabled = biometricAvailable,
+                            onCheckedChange = { bioOptInSetup = it }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PillButton(
+                        when {
+                            exists -> "Unlock"
+                            pendingEntry == null -> "Continue"
+                            else -> "Create vault"
+                        },
+                        filled = true,
+                        enabled = !busy &&
+                            vaultEntryValid(credType, entry),
+                        onClick = { submit() }
+                    )
+                    if (!exists && pendingEntry != null) {
+                        PillButton("Start over", enabled = !busy) {
+                            pendingEntry = null
+                            entry = ""
+                            error = null
+                        }
+                    }
+                }
+                if (exists && bioEnabled && biometricAvailable) {
+                    Spacer(Modifier.height(12.dp))
+                    PillButton("Unlock with fingerprint", onClick = {
+                        bioUnlock()
                     })
+                } else if (exists && bioEnabled && !biometricAvailable) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "Fingerprint unlock is on, but no strong " +
+                            "fingerprint is enrolled on this device.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PillButton("Add file", filled = true) {
                         addPicker.launch(arrayOf("*/*"))
                     }
-                    PillButton("Lock") { unlocked = null }
-                    if (biometricAvailable) {
-                        PillButton("Enable biometric", onClick = {
-                            val activity = context as? FragmentActivity
-                            if (activity == null) {
-                                message = "Biometric unavailable here"
-                                return@PillButton
+                    PillButton("Lock") { lock() }
+                }
+                Spacer(Modifier.height(16.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Fingerprint unlock",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                        )
+                        Text(
+                            when {
+                                !biometricAvailable ->
+                                    "No strong fingerprint is enrolled " +
+                                        "on this device."
+                                bioEnabled ->
+                                    "On. Your " +
+                                        storedType.vaultLabel().lowercase() +
+                                        " still works and is required to " +
+                                        "change this."
+                                else ->
+                                    "Off by default. Turning it on " +
+                                        "requires your " +
+                                        storedType.vaultLabel().lowercase() +
+                                        " (you're unlocked now) plus a " +
+                                        "fingerprint confirmation."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    androidx.compose.material3.Switch(
+                        checked = bioEnabled,
+                        enabled = biometricAvailable && !busy,
+                        onCheckedChange = { on ->
+                            if (on) {
+                                enableBio(pw)
+                            } else {
+                                clearBio()
+                                message = "Fingerprint unlock disabled"
                             }
-                            try {
-                                val cipher = BiometricWrap.encryptCipher()
-                                val prompt = BiometricPrompt(
-                                    activity,
-                                    ContextCompat.getMainExecutor(context),
-                                    object : BiometricPrompt.AuthenticationCallback() {
-                                        override fun onAuthenticationSucceeded(
-                                            result: BiometricPrompt.AuthenticationResult
-                                        ) {
-                                            try {
-                                                val c = result.cryptoObject?.cipher
-                                                val wrapped = c?.doFinal(
-                                                    String(pw).toByteArray(Charsets.UTF_8)
-                                                )
-                                                if (c != null && wrapped != null) {
-                                                    prefs.edit()
-                                                        .putString(
-                                                            "wrapped",
-                                                            Base64.encodeToString(
-                                                                wrapped, Base64.DEFAULT
-                                                            )
-                                                        )
-                                                        .putString(
-                                                            "iv",
-                                                            Base64.encodeToString(
-                                                                c.iv, Base64.DEFAULT
-                                                            )
-                                                        )
-                                                        .apply()
-                                                    message = "Biometric unlock enabled"
-                                                }
-                                            } catch (e: Exception) {
-                                                message = "Enable failed: ${e.message}"
-                                            }
-                                        }
-
-                                        override fun onAuthenticationError(
-                                            code: Int, msg: CharSequence
-                                        ) {
-                                            message = msg.toString()
-                                        }
-                                    }
-                                )
-                                prompt.authenticate(
-                                    BiometricPrompt.PromptInfo.Builder()
-                                        .setTitle("Enable biometric unlock")
-                                        .setAllowedAuthenticators(
-                                            BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                                                BiometricManager.Authenticators.DEVICE_CREDENTIAL
-                                        )
-                                        .build(),
-                                    BiometricPrompt.CryptoObject(cipher)
-                                )
-                            } catch (e: Exception) {
-                                message = "Enable failed: ${e.message}"
+                        }
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                if (!changing) {
+                    PillButton("Change credential") {
+                        changeType = storedType
+                        changeEntry = ""
+                        changePending = null
+                        error = null
+                        changing = true
+                    }
+                } else {
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp)) {
+                            Text(
+                                if (changePending == null) {
+                                    "New credential — every vault item " +
+                                        "is re-encrypted under it."
+                                } else {
+                                    "Enter it again to confirm."
+                                },
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            VaultCredTypeDropdown(
+                                selected = changeType,
+                                enabled = !busy
+                            ) { type ->
+                                changeType = type
+                                changeEntry = ""
+                                changePending = null
+                                error = null
                             }
-                        })
+                            Spacer(Modifier.height(8.dp))
+                            VaultCredentialEntry(
+                                type = changeType,
+                                entry = changeEntry,
+                                onEntryChange = {
+                                    changeEntry = it
+                                    error = null
+                                },
+                                onPatternTooShort = {
+                                    error = "Pattern needs at least 4 dots"
+                                }
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            Row(
+                                horizontalArrangement =
+                                    Arrangement.spacedBy(8.dp)
+                            ) {
+                                PillButton(
+                                    if (changePending == null) {
+                                        "Continue"
+                                    } else {
+                                        "Change credential"
+                                    },
+                                    filled = true,
+                                    enabled = !busy && vaultEntryValid(
+                                        changeType, changeEntry
+                                    ),
+                                    onClick = { submitChange(pw) }
+                                )
+                                PillButton("Cancel", enabled = !busy) {
+                                    changing = false
+                                    changeEntry = ""
+                                    changePending = null
+                                    error = null
+                                }
+                            }
+                        }
                     }
                 }
                 Spacer(Modifier.height(16.dp))
@@ -1241,6 +1938,15 @@ fun VaultScreen(onBack: () -> Unit) {
                         }
                     }
                 }
+            }
+            error?.let {
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.error
+                )
             }
             message?.let {
                 Spacer(Modifier.height(16.dp))

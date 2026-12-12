@@ -145,7 +145,6 @@ import com.hizvoice.filemanger.tasks.TaskProgressDialog
 import com.hizvoice.filemanger.tasks.TaskStatus
 import com.hizvoice.filemanger.tasks.rememberNotificationGate
 import com.hizvoice.filemanger.ui.tools.PermissionEditorDialog
-import com.hizvoice.filemanger.ui.tools.RemountDialog
 import com.hizvoice.filemanger.ui.tools.SplitMergeDialog
 import java.io.File
 import java.io.FileInputStream
@@ -184,9 +183,15 @@ fun BrowseScreen(
     // V1.4.2 Open file location: jump to parent + highlight file.
     jumpFile: File? = null,
     onJumpFileConsumed: () -> Unit = {},
-    // V1.4.1 Tools tab requests: "bookmarks" / "remount" / "root".
+    // V1.4.1 Tools tab request: "root" (V1.5.0: bookmarks and
+    // remount requests are gone — Bookmarks lives in Categories,
+    // remounting is automatic with root mode).
     openRequest: String? = null,
     onOpenRequestConsumed: () -> Unit = {},
+    // V1.5.0: Browse bottom-tab re-tap. FilesApp bumps this
+    // nonce; each bump is one Back step (up one folder, or the
+    // equivalent ladder step in category/search/selection).
+    retapBackNonce: Int = 0,
     // V1.4.3: Tools is opt-in as a bottom tab (default off); the
     // top ⋮ sheet opens it and carries the pin toggle.
     onOpenTools: () -> Unit = {},
@@ -206,6 +211,11 @@ fun BrowseScreen(
     var query by remember { mutableStateOf("") }
     var searchExpanded by remember { mutableStateOf(false) }
     var categoryFilter by remember { mutableStateOf<FileCategory?>(null) }
+    // V1.5.0: APKs category tabs — APK files (the category list)
+    // / Installed apps (the old App manager, embedded). Only
+    // meaningful while categoryFilter == APKS; reset below when
+    // the category changes so re-entering APKs starts on files.
+    var apkInstalledTab by remember { mutableStateOf(false) }
     // V1.0.8: extract "Open" jumps Browse to the extracted folder.
     LaunchedEffect(jumpDir?.absolutePath) {
         if (jumpDir != null) {
@@ -331,11 +341,8 @@ fun BrowseScreen(
         }
     }
     var symlinkTarget by remember { mutableStateOf<FileEntry?>(null) }
-    var showRemount by remember { mutableStateOf(false) }
     LaunchedEffect(openRequest) {
         when (openRequest) {
-            "bookmarks" -> { showBookmarks = true; onOpenRequestConsumed() }
-            "remount" -> { showRemount = true; onOpenRequestConsumed() }
             "root" -> {
                 categoryFilter = null; query = ""
                 currentDir = File("/")
@@ -380,7 +387,12 @@ fun BrowseScreen(
         mutableStateOf(Settings.cachedCategorySizes(context) ?: emptyMap())
     }
 
-    LaunchedEffect(categoryFilter) { subcategory = null }
+    LaunchedEffect(categoryFilter) {
+        subcategory = null
+        if (categoryFilter != FileCategory.APKS) {
+            apkInstalledTab = false
+        }
+    }
     // State, not a plain val: granting All Files Access in system
     // Settings must drop the banner and refresh counts on return
     // (the ON_RESUME observer below re-checks). entriesKey carries
@@ -573,11 +585,15 @@ fun BrowseScreen(
     }
 
     // ---- Back-gesture ladder -------------------------------------------
-    val canGoBack = pillEntry != null || searchExpanded || selected.isNotEmpty() ||
-        categoryFilter != null || query.isNotBlank() || !atHome
-    BackHandler(enabled = canGoBack) {
+    // One Back step, shared by the Back gesture and the V1.5.0
+    // Browse-tab re-tap: pill -> Installed apps tab -> search ->
+    // selection -> category -> query -> up one folder. At home
+    // every branch is false, so re-tap there is a no-op and can
+    // never exit the app.
+    fun goBackOne() {
         when {
             pillEntry != null -> pillEntry = null
+            apkInstalledTab -> apkInstalledTab = false
             searchExpanded -> searchExpanded = false
             selected.isNotEmpty() -> selected.clear()
             categoryFilter != null -> categoryFilter = null
@@ -594,6 +610,24 @@ fun BrowseScreen(
                     else -> parent
                 }
             }
+        }
+    }
+    val canGoBack = pillEntry != null || apkInstalledTab ||
+        searchExpanded || selected.isNotEmpty() ||
+        categoryFilter != null || query.isNotBlank() || !atHome
+    BackHandler(enabled = canGoBack) { goBackOne() }
+    // V1.5.0: Browse tab re-tap = one Back step (up one folder
+    // in folder browsing). The nonce lives in FilesApp and
+    // survives Browse leaving composition (tab switch, Settings,
+    // player), so only a change seen by THIS composition counts
+    // — returning to Browse must not fire a stale re-tap.
+    var lastRetapNonce by remember {
+        mutableIntStateOf(retapBackNonce)
+    }
+    LaunchedEffect(retapBackNonce) {
+        if (retapBackNonce != lastRetapNonce) {
+            lastRetapNonce = retapBackNonce
+            goBackOne()
         }
     }
 
@@ -853,6 +887,96 @@ fun BrowseScreen(
     }
     val dragSelectIsSelected: (Int) -> Boolean = { index ->
         shownEntries.getOrNull(index)?.file?.let { it in selected } == true
+    }
+
+    // V1.5.0 APKs category tabs, shown identically on both tabs:
+    // APK files (category list below) / Installed apps (the old
+    // App manager embedded). Switching clears the APK-file
+    // selection/pill so they cannot leak across tabs.
+    @Composable
+    fun ApkCategoryTabs() {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PillButton(
+                label = "APK files",
+                onClick = { apkInstalledTab = false },
+                filled = !apkInstalledTab
+            )
+            PillButton(
+                label = "Installed apps",
+                onClick = {
+                    selected.clear()
+                    pillEntry = null
+                    apkInstalledTab = true
+                },
+                filled = apkInstalledTab
+            )
+        }
+    }
+
+    // V1.5.0: Installed apps tab — full-height embedded App
+    // manager (its own list/search/selection), not a LazyColumn
+    // item, so there is no nested same-direction scroll. Back
+    // and Browse re-tap return to APK files via goBackOne();
+    // AppManager's own selection BackHandler still wins while
+    // selecting. Browse dialogs/snackbar queue behind this
+    // branch and show on return to APK files (the snackbar host
+    // below keeps messages visible here too).
+    if (categoryFilter == FileCategory.APKS && apkInstalledTab) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+                    .padding(start = 4.dp, end = 16.dp, top = 8.dp)
+            ) {
+                IconButton(onClick = { apkInstalledTab = false }) {
+                    Icon(
+                        Icons.Filled.ArrowBack,
+                        contentDescription = "Back to APK files"
+                    )
+                }
+                Text(
+                    "APKs",
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.weight(1f)
+                )
+                if (rootEnabled) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.errorContainer
+                    ) {
+                        Text(
+                            "ROOT",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme
+                                .onErrorContainer,
+                            modifier = Modifier.padding(
+                                horizontal = 8.dp, vertical = 4.dp
+                            )
+                        )
+                    }
+                }
+            }
+            Box(
+                modifier = Modifier.padding(
+                    start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp
+                )
+            ) {
+                ApkCategoryTabs()
+            }
+            Box(modifier = Modifier.weight(1f)) {
+                com.hizvoice.filemanger.ui.system.AppManagerScreen(
+                    onBack = { apkInstalledTab = false },
+                    embedded = true
+                )
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(16.dp)
+                )
+            }
+        }
+        return
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -1219,6 +1343,11 @@ fun BrowseScreen(
                             Icon(Icons.Filled.Close, contentDescription = "Clear category")
                         }
                     }
+                }
+                // V1.5.0: APKs gains APK files / Installed apps
+                // tabs (App manager moved here from Tools).
+                if (category == FileCategory.APKS) {
+                    item { ApkCategoryTabs() }
                 }
                 // V1.1.0 subcategory source tabs (All/Camera/
                 // Screenshots/WhatsApp/…), horizontal scroll,
@@ -1880,12 +2009,6 @@ fun BrowseScreen(
             rootEnabled = rootEnabled,
             onDismiss = { symlinkTarget = null },
             onMessage = { showMessage(it); refresh() }
-        )
-    }
-    if (showRemount) {
-        RemountDialog(
-            onDismiss = { showRemount = false },
-            onMessage = { showMessage(it) }
         )
     }
     permissionTarget?.let { file ->
