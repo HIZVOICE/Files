@@ -74,7 +74,6 @@ private val cleanTools = listOf(
 fun CleanScreen(onBarVisibilityChange: (Boolean) -> Unit = {}) {
     val context = LocalContext.current
     var openTool by remember { mutableStateOf<CleanToolKind?>(null) }
-    var showGroupSheet by remember { mutableStateOf(false) }
     val storage = remember {
         FileRepository.storageVolumes(context).firstOrNull()
     }
@@ -106,6 +105,11 @@ fun CleanScreen(onBarVisibilityChange: (Boolean) -> Unit = {}) {
         CleanToolKind.TRASH -> {
             BackHandler { openTool = null }
             TrashScreen(onBack = { openTool = null })
+            return
+        }
+        CleanToolKind.GROUP -> {
+            BackHandler { openTool = null }
+            GroupFilesScreen(onBack = { openTool = null })
             return
         }
         else -> { }
@@ -177,8 +181,7 @@ fun CleanScreen(onBarVisibilityChange: (Boolean) -> Unit = {}) {
                         } else tool.subtitle,
                         modifier = Modifier.weight(1f)
                     ) {
-                        if (tool.kind == CleanToolKind.GROUP) showGroupSheet = true
-                        else openTool = tool.kind
+                        openTool = tool.kind
                     }
                 }
                 if (rowTools.size == 1) Spacer(Modifier.weight(1f))
@@ -187,44 +190,6 @@ fun CleanScreen(onBarVisibilityChange: (Boolean) -> Unit = {}) {
         }
     }
 
-    if (showGroupSheet) {
-        val sheetState = rememberModalBottomSheetState()
-        ModalBottomSheet(
-            onDismissRequest = { showGroupSheet = false },
-            sheetState = sheetState
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    ToolIcon(Icons.Filled.Folder)
-                    Column(modifier = Modifier.padding(start = 12.dp)) {
-                        Text("Group files", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "Tidy scattered files",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    "Moves music into Music, videos into Video, and documents into their " +
-                        "folders — always with a preview first. Auto-grouping is coming in a " +
-                        "later update; nothing is moved yet.",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-                Button(
-                    onClick = { showGroupSheet = false },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("OK") }
-                Spacer(modifier = Modifier.height(20.dp))
-            }
-        }
-    }
 }
 
 @Composable

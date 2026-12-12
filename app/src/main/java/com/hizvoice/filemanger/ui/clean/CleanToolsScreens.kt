@@ -431,3 +431,216 @@ fun DuplicatesScreen(onBack: () -> Unit) {
         }
     }
 }
+
+// ---- Group files (V1.0.8, real implementation) ------------------------
+
+@Composable
+fun GroupFilesScreen(onBack: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val root = remember { FileRepository.internalStorageRoot() }
+    var candidates by remember {
+        mutableStateOf<List<com.hizvoice.filemanger.tools.DevTools.GroupCandidate>?>(null)
+    }
+    val checkedGroups = remember {
+        mutableStateListOf<com.hizvoice.filemanger.tools.DevTools.FileGroup>()
+    }
+    var moving by remember { mutableStateOf(false) }
+    var progressText by remember { mutableStateOf("") }
+    var resultText by remember { mutableStateOf<String?>(null) }
+    var movedPairs by remember {
+        mutableStateOf<List<Pair<File, File>>>(emptyList())
+    }
+    var cancelFlag by remember { mutableStateOf(false) }
+
+    fun rescan() {
+        scope.launch {
+            val found = withContext(Dispatchers.IO) {
+                com.hizvoice.filemanger.tools.DevTools
+                    .scanGroupCandidates(root)
+            }
+            candidates = found
+            checkedGroups.clear()
+            checkedGroups.addAll(found.map { it.group }.distinct())
+        }
+    }
+    LaunchedEffect(Unit) { rescan() }
+
+    ToolScaffold(title = "Group files", onBack = onBack) {
+        val current = candidates
+        Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+            Text(
+                "Loose files in storage root and Download, grouped " +
+                    "by type. Preview first — nothing moves until " +
+                    "you tap Group.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            when {
+                current == null -> CircularProgressIndicator()
+                current.isEmpty() -> Text(
+                    "Nothing scattered — everything is already grouped."
+                )
+                else -> {
+                    LazyColumn(modifier = Modifier.weight(1f)) {
+                        com.hizvoice.filemanger.tools.DevTools.FileGroup
+                            .entries.forEach { group ->
+                                val items = current.filter {
+                                    it.group == group
+                                }
+                                if (items.isEmpty()) return@forEach
+                                item(key = "head-${group.name}") {
+                                    Row(
+                                        verticalAlignment =
+                                            Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                if (group in checkedGroups) {
+                                                    checkedGroups.remove(group)
+                                                } else {
+                                                    checkedGroups.add(group)
+                                                }
+                                            }
+                                            .padding(vertical = 8.dp)
+                                    ) {
+                                        RoundCheckbox(
+                                            checked = group in checkedGroups,
+                                            onCheckedChange = {
+                                                if (group in checkedGroups) {
+                                                    checkedGroups.remove(group)
+                                                } else {
+                                                    checkedGroups.add(group)
+                                                }
+                                            }
+                                        )
+                                        Text(
+                                            "${group.folderName} · " +
+                                                "${items.size} file(s) · " +
+                                                FileEntry.formatSize(
+                                                    items.sumOf {
+                                                        it.file.length()
+                                                    }
+                                                ),
+                                            style = MaterialTheme.typography
+                                                .titleSmall,
+                                            modifier = Modifier.padding(
+                                                start = 12.dp
+                                            )
+                                        )
+                                    }
+                                }
+                                items(items, key = {
+                                    it.file.absolutePath
+                                }) { candidate ->
+                                    Text(
+                                        "    ${candidate.file.name}  →  " +
+                                            "${group.folderName}/",
+                                        style = MaterialTheme.typography
+                                            .bodySmall,
+                                        color = MaterialTheme.colorScheme
+                                            .onSurfaceVariant,
+                                        modifier = Modifier.padding(
+                                            vertical = 2.dp
+                                        )
+                                    )
+                                }
+                            }
+                    }
+                    if (moving) {
+                        Text(progressText)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(onClick = { cancelFlag = true }) {
+                            Text("Cancel")
+                        }
+                    } else {
+                        Button(
+                            enabled = checkedGroups.isNotEmpty(),
+                            onClick = {
+                                val selected = current.filter {
+                                    it.group in checkedGroups
+                                }
+                                moving = true
+                                cancelFlag = false
+                                scope.launch {
+                                    val result = withContext(
+                                        Dispatchers.IO
+                                    ) {
+                                        com.hizvoice.filemanger.tools
+                                            .DevTools.groupMove(
+                                                root, selected,
+                                                isCancelled = { cancelFlag },
+                                                onProgress = { name, done, total ->
+                                                    scope.launch {
+                                                        progressText =
+                                                            "$name ($done/$total)"
+                                                    }
+                                                }
+                                            )
+                                    }
+                                    moving = false
+                                    movedPairs = result.moved
+                                    resultText = buildString {
+                                        append(
+                                            if (result.cancelled) {
+                                                "Grouping cancelled. "
+                                            } else "Grouped. "
+                                        )
+                                        append(
+                                            "${result.moved.size} file(s) moved:\n"
+                                        )
+                                        result.moved.forEach { (from, to) ->
+                                            append(
+                                                "${from.name} → " +
+                                                    "${to.parentFile?.name}/\n"
+                                            )
+                                        }
+                                    }
+                                    rescan()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Group selected") }
+                    }
+                }
+            }
+        }
+    }
+
+    resultText?.let { text ->
+        AlertDialog(
+            onDismissRequest = { resultText = null },
+            title = { Text("Group files") },
+            text = {
+                Text(
+                    text,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier
+                        .height(300.dp)
+                )
+            },
+            confirmButton = {
+                Row {
+                    if (movedPairs.isNotEmpty()) {
+                        TextButton(onClick = {
+                            val pairs = movedPairs
+                            resultText = null
+                            scope.launch {
+                                val restored = withContext(Dispatchers.IO) {
+                                    com.hizvoice.filemanger.tools.DevTools
+                                        .groupUndo(pairs)
+                                }
+                                movedPairs = emptyList()
+                                resultText =
+                                    "Undone — $restored file(s) put back."
+                                rescan()
+                            }
+                        }) { Text("Undo") }
+                    }
+                    TextButton(onClick = { resultText = null }) {
+                        Text("OK")
+                    }
+                }
+            }
+        )
+    }
+}

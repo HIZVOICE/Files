@@ -437,4 +437,131 @@ object DevTools {
         }
         return result
     }
+
+    // ---- Group files (V1.0.8, real implementation) -----------------
+
+    enum class FileGroup(val folderName: String) {
+        MUSIC("Music"), VIDEOS("Videos"), PICTURES("Pictures"),
+        DOCUMENTS("Documents"), DOWNLOADS("Downloads")
+    }
+
+    data class GroupCandidate(val file: File, val group: FileGroup)
+
+    private val GROUP_EXTENSIONS: Map<FileGroup, Set<String>> = mapOf(
+        FileGroup.MUSIC to setOf(
+            "mp3", "m4a", "aac", "flac", "ogg", "opus", "wav", "wma"
+        ),
+        FileGroup.VIDEOS to setOf(
+            "mp4", "mkv", "avi", "mov", "webm", "3gp", "ts", "m4v"
+        ),
+        FileGroup.PICTURES to setOf(
+            "jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "avif"
+        ),
+        FileGroup.DOCUMENTS to setOf(
+            "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+            "txt", "md", "odt", "csv", "rtf", "epub"
+        ),
+        FileGroup.DOWNLOADS to setOf(
+            "zip", "tar", "gz", "xz", "bz2", "7z", "rar", "apk",
+            "xapk", "apks", "bin", "img", "iso"
+        )
+    )
+
+    fun groupFor(file: File): FileGroup? {
+        val ext = file.extension.lowercase()
+        return GROUP_EXTENSIONS.entries
+            .firstOrNull { ext in it.value }?.key
+    }
+
+    /**
+     * Scattered files = loose files in the storage root and in
+     * Download/ that belong in a type folder and are not already
+     * there. Hidden files and folders are never touched.
+     */
+    fun scanGroupCandidates(root: File): List<GroupCandidate> {
+        val targets = FileGroup.entries.map {
+            File(root, it.folderName).absolutePath
+        }.toSet()
+        val scanDirs = listOf(root, File(root, "Download"))
+        val result = mutableListOf<GroupCandidate>()
+        for (dir in scanDirs) {
+            val children = dir.listFiles() ?: continue
+            for (child in children) {
+                if (!child.isFile || child.name.startsWith(".")) continue
+                val group = groupFor(child) ?: continue
+                val destDir = File(root, group.folderName)
+                if (child.parentFile?.absolutePath ==
+                    destDir.absolutePath
+                ) continue
+                if (child.parentFile?.absolutePath in targets &&
+                    dir == root
+                ) continue
+                result.add(GroupCandidate(child, group))
+            }
+        }
+        return result.sortedWith(
+            compareBy({ it.group.ordinal }, { it.file.name.lowercase() })
+        )
+    }
+
+    data class GroupMoveResult(
+        val moved: List<Pair<File, File>>,
+        val cancelled: Boolean
+    )
+
+    /** Move candidates into root/<Group>/ with collision rename. */
+    fun groupMove(
+        root: File,
+        candidates: List<GroupCandidate>,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (String, Int, Int) -> Unit = { _, _, _ -> }
+    ): GroupMoveResult {
+        val moved = mutableListOf<Pair<File, File>>()
+        candidates.forEachIndexed { index, candidate ->
+            if (isCancelled()) return GroupMoveResult(moved, true)
+            val destDir = File(root, candidate.group.folderName)
+            destDir.mkdirs()
+            var dest = File(destDir, candidate.file.name)
+            if (dest.exists()) {
+                val dot = candidate.file.name.lastIndexOf('.')
+                val base = if (dot > 0) {
+                    candidate.file.name.substring(0, dot)
+                } else candidate.file.name
+                val ext = if (dot > 0) {
+                    candidate.file.name.substring(dot)
+                } else ""
+                var i = 1
+                while (dest.exists()) {
+                    dest = File(destDir, "$base ($i)$ext")
+                    i++
+                }
+            }
+            val ok = candidate.file.renameTo(dest) || run {
+                // Cross-filesystem fallback: copy + delete.
+                try {
+                    candidate.file.inputStream().use { input ->
+                        dest.outputStream().use { input.copyTo(it) }
+                    }
+                    candidate.file.delete()
+                } catch (_: Exception) {
+                    dest.delete()
+                    false
+                }
+            }
+            if (ok) moved.add(candidate.file to dest)
+            onProgress(candidate.file.name, index + 1, candidates.size)
+        }
+        return GroupMoveResult(moved, false)
+    }
+
+    /** Undo a group move: put every file back where it came from. */
+    fun groupUndo(moved: List<Pair<File, File>>): Int {
+        var restored = 0
+        for ((original, current) in moved.asReversed()) {
+            if (!current.exists() || original.exists()) continue
+            original.parentFile?.mkdirs()
+            if (current.renameTo(original)) restored++
+        }
+        return restored
+    }
 }

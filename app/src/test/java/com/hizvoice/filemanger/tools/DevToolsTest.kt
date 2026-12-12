@@ -122,4 +122,33 @@ class DevToolsTest {
         assertTrue(!mounts["/vendor"]!!.readOnly)
         assertEquals("overlay", mounts["/product"]!!.fsType)
     }
+
+    @Test
+    fun groupScanMoveUndo() {
+        val root = tempDir()
+        File(root, "song.mp3").writeText("music")
+        File(root, "movie.mkv").writeText("video")
+        File(root, "photo.jpg").writeText("pic")
+        File(root, "notes.pdf").writeText("doc")
+        File(root, "rom.zip").writeText("zip")
+        File(root, ".hidden.mp3").writeText("hidden")
+        File(root, "Music").mkdirs()
+        File(root, "Music/already.mp3").writeText("placed")
+        File(root, "Download").mkdirs()
+        File(root, "Download/track.flac").writeText("dl")
+
+        val candidates = DevTools.scanGroupCandidates(root)
+        assertEquals(6, candidates.size)
+        val result = DevTools.groupMove(root, candidates)
+        assertEquals(6, result.moved.size)
+        assertTrue(File(root, "Music/song.mp3").isFile)
+        assertTrue(File(root, "Music/track.flac").isFile)
+        assertTrue(File(root, "Videos/movie.mkv").isFile)
+        assertTrue(File(root, "Pictures/photo.jpg").isFile)
+        assertTrue(File(root, "Documents/notes.pdf").isFile)
+        assertTrue(File(root, "Downloads/rom.zip").isFile)
+        assertEquals(6, DevTools.groupUndo(result.moved))
+        assertTrue(File(root, "song.mp3").isFile)
+        assertTrue(File(root, "Download/track.flac").isFile)
+    }
 }
