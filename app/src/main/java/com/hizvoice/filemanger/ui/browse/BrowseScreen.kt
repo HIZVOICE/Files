@@ -12,6 +12,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -1597,7 +1598,7 @@ internal fun FileRow(
 
 /**
  * V1.0.5: floating pill menu overlay (Hizvoice's reference: Share,
- * Copy, Move, Delete, More — icon + label in a pill above the tab
+ * Copy, Cut, Delete, More — words only in a pill above the tab
  * bar). Shown on ⋮ tap; long-press still starts multi-select.
  * Share is files-only (existing rule), so folders show four items.
  * More opens the full chip sheet. Dismiss: outside tap (transparent
@@ -1653,20 +1654,20 @@ internal fun PillMenuOverlay(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
                 ) {
                     if (!entry.isDirectory) {
-                        PillItem(Icons.Filled.Share, "Share") {
+                        PillItem("Share") {
                             onDismiss(); actions.onShare()
                         }
                     }
-                    PillItem(Icons.Filled.ContentCopy, "Copy") {
+                    PillItem("Copy") {
                         onDismiss(); actions.onCopy()
                     }
-                    PillItem(Icons.Filled.DriveFileMove, "Move") {
+                    PillItem("Cut") {
                         onDismiss(); actions.onMove()
                     }
-                    PillItem(Icons.Filled.Delete, "Delete", destructive = true) {
+                    PillItem("Delete", destructive = true) {
                         onDismiss(); actions.onDelete()
                     }
-                    PillItem(Icons.Filled.MoreVert, "More") {
+                    PillItem("More") {
                         onMore(entry)
                     }
                 }
@@ -1677,27 +1678,27 @@ internal fun PillMenuOverlay(
 
 @Composable
 private fun PillItem(
-    icon: ImageVector,
     label: String,
     destructive: Boolean = false,
     onClick: () -> Unit
 ) {
+    // V1.0.6 (Hizvoice correction): words only, no icons —
+    // "Remove icon only words like copy cut ...."
     val tint = if (destructive) {
         MaterialTheme.colorScheme.error
     } else {
         MaterialTheme.colorScheme.onSurface
     }
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
+    Text(
+        label,
+        style = MaterialTheme.typography.labelLarge,
+        color = tint,
+        maxLines = 1,
         modifier = Modifier
             .clip(androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
             .clickable { onClick() }
-            .padding(horizontal = 14.dp, vertical = 6.dp)
-    ) {
-        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(24.dp))
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(label, style = MaterialTheme.typography.labelMedium, color = tint)
-    }
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+    )
 }
 
 /**
@@ -1769,6 +1770,9 @@ internal fun FloatingSelectionBar(
     onClear: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // V1.0.6 (Hizvoice correction): words only, no icons, matching
+    // the pill menu. Horizontally scrollable so count + Select all
+    // + Copy/Cut/Share/Delete/Close fit small widths.
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(28.dp),
@@ -1778,40 +1782,24 @@ internal fun FloatingSelectionBar(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+            modifier = Modifier
+                .horizontalScroll(
+                    androidx.compose.foundation.rememberScrollState()
+                )
+                .padding(horizontal = 8.dp, vertical = 4.dp)
         ) {
             Text(
                 "$count selected",
                 style = MaterialTheme.typography.titleSmall,
                 maxLines = 1,
-                modifier = Modifier.padding(start = 8.dp)
+                modifier = Modifier.padding(start = 8.dp, end = 4.dp)
             )
-            Spacer(modifier = Modifier.weight(1f))
-            TextButton(
-                onClick = onSelectAll,
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                    horizontal = 6.dp, vertical = 0.dp
-                )
-            ) { Text("Select all", maxLines = 1) }
-            IconButton(onClick = onCopy, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Filled.ContentCopy, contentDescription = "Copy selected")
-            }
-            IconButton(onClick = onMove, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Filled.DriveFileMove, contentDescription = "Move selected")
-            }
-            IconButton(onClick = onShare, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Filled.Share, contentDescription = "Share selected")
-            }
-            IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
-                Icon(
-                    Icons.Filled.Delete,
-                    contentDescription = "Delete selected",
-                    tint = MaterialTheme.colorScheme.error
-                )
-            }
-            IconButton(onClick = onClear, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Filled.Close, contentDescription = "Clear selection")
-            }
+            PillItem("Select all") { onSelectAll() }
+            PillItem("Copy") { onCopy() }
+            PillItem("Cut") { onMove() }
+            PillItem("Share") { onShare() }
+            PillItem("Delete", destructive = true) { onDelete() }
+            PillItem("Close") { onClear() }
         }
     }
 }
