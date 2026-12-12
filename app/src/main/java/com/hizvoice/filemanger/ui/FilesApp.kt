@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -283,334 +284,6 @@ fun FilesApp(
         onOpenPathConsumed()
     }
 
-    val axmlFile = openAxmlFile
-    if (axmlFile != null) {
-        BackHandler { openAxmlFile = null }
-        com.hizvoice.filemanger.ui.archive.AxmlViewerScreen(
-            file = axmlFile, onBack = { openAxmlFile = null }
-        )
-        return
-    }
-
-    val textFile = openTextFile
-    if (textFile != null) {
-        BackHandler { openTextFile = null }
-        CodeEditorScreen(
-            file = textFile,
-            rootEnabled = Settings.rootEnabled(context),
-            onBack = { openTextFile = null }
-        )
-        return
-    }
-
-    val structuredFile = openStructuredFile
-    if (structuredFile != null) {
-        BackHandler { openStructuredFile = null }
-        StructuredViewerScreen(
-            file = structuredFile,
-            rootEnabled = Settings.rootEnabled(context),
-            onBack = { openStructuredFile = null },
-            onEdit = { openStructuredFile = null; openTextFile = it }
-        )
-        return
-    }
-
-    val hexFile = openHexFile
-    if (hexFile != null) {
-        BackHandler { openHexFile = null }
-        HexEditorScreen(
-            file = hexFile,
-            rootEnabled = Settings.rootEnabled(context),
-            onBack = { openHexFile = null }
-        )
-        return
-    }
-
-    val diff = openDiff
-    if (diff != null) {
-        BackHandler { openDiff = null }
-        DiffScreen(
-            first = diff.first, second = diff.second,
-            rootEnabled = Settings.rootEnabled(context),
-            onBack = { openDiff = null }
-        )
-        return
-    }
-
-    val pdfFile = openPdfFile
-    if (pdfFile != null) {
-        BackHandler { openPdfFile = null }
-        PdfReaderScreen(file = pdfFile, onBack = { openPdfFile = null })
-        return
-    }
-
-    val media = openMedia
-    if (media != null) {
-        if (showSettings) {
-            BackHandler {
-                showSettings = false
-                applyToolsTabPinned(Settings.toolsTabPinned(context))
-            }
-            SettingsScreen(
-                themeMode = themeMode,
-                dynamicColor = dynamicColor,
-                onThemeModeChange = onThemeModeChange,
-                onDynamicColorChange = onDynamicColorChange,
-                onBack = {
-                    showSettings = false
-                    applyToolsTabPinned(Settings.toolsTabPinned(context))
-                }
-            )
-            return
-        }
-        BackHandler { openMedia = null }
-        PlayerScreen(
-            queue = media.first,
-            startFile = media.second,
-            onBack = { openMedia = null },
-            onOpenSettings = { showSettings = true }
-        )
-        return
-    }
-
-    val payloadFile = openPayloadFile
-    if (payloadFile != null) {
-        BackHandler { openPayloadFile = null }
-        PayloadScreen(file = payloadFile, onBack = { openPayloadFile = null })
-        return
-    }
-
-    val splitFile = installSplitFile
-    if (splitFile != null) {
-        BackHandler { installSplitFile = null }
-        SplitInstallScreen(file = splitFile, onBack = { installSplitFile = null })
-        return
-    }
-
-    val image = openImage
-    if (image != null) {
-        BackHandler { openImage = null }
-        com.hizvoice.filemanger.ui.reader.ImageViewerScreen(
-            queue = image.first,
-            startFile = image.second,
-            onBack = { openImage = null }
-        )
-        return
-    }
-
-    val archiveFile = openArchiveFile
-    if (archiveFile != null) {
-        // V1.5.2: this early return disposes Browse, so a plain
-        // close landed on fresh Home/categories (phone video).
-        // Close = jump Browse/Root to the archive's containing
-        // folder with the zip highlighted; APK-contents parent
-        // reopens the APK viewer. Nested archive folders step
-        // back inside ArchiveScreen before this fires.
-        fun closeArchive() {
-            val parentApk = archiveParentApk
-            openArchiveFile = null
-            archiveParentApk = null
-            if (parentApk != null) {
-                openApkFile = parentApk
-            } else {
-                if (tab != Tab.ROOT) tab = Tab.BROWSE
-                barVisible = true
-                browseJumpFile = archiveFile
-            }
-        }
-        BackHandler { closeArchive() }
-        ArchiveScreen(
-            archiveFile = archiveFile,
-            onBack = { closeArchive() },
-            onOpenFolder = { dir ->
-                openArchiveFile = null
-                archiveParentApk = null
-                tab = Tab.BROWSE
-                browseJumpDir = dir
-            }
-        )
-        return
-    }
-
-    val apkFile = openApkFile
-    if (apkFile != null) {
-        BackHandler { openApkFile = null }
-        com.hizvoice.filemanger.ui.system.ApkViewerScreen(
-            file = apkFile,
-            onBack = { openApkFile = null },
-            onInstallBundle = { openApkFile = null; installSplitFile = it },
-            onEditApk = { openApkFile = null; openApkEditFile = it },
-            onOpenDex = { openApkFile = null; openDexFile = it },
-            // TASK-C: browse APK as archive (.xml -> AXML decode).
-            onBrowseContents = {
-                archiveParentApk = apkFile
-                openApkFile = null; openArchiveFile = it
-            }
-        )
-        return
-    }
-
-    val dbFile = openDbFile
-    if (dbFile != null) {
-        BackHandler { openDbFile = null }
-        com.hizvoice.filemanger.ui.system.SqliteViewerScreen(
-            file = dbFile,
-            onBack = { openDbFile = null }
-        )
-        return
-    }
-
-    val devFile = openDevFile
-    if (devFile != null) {
-        // V1.5.2: same back-stack fix as archive — recovery/
-        // module zip info sheet returns to its containing
-        // folder, not Home/categories.
-        fun closeDev() {
-            openDevFile = null
-            if (tab != Tab.ROOT) tab = Tab.BROWSE
-            barVisible = true
-            browseJumpFile = devFile
-        }
-        BackHandler { closeDev() }
-        com.hizvoice.filemanger.ui.heavy.DevFormatScreen(
-            file = devFile, onBack = { closeDev() }
-        )
-        return
-    }
-
-    val dexFile = openDexFile
-    if (dexFile != null) {
-        BackHandler { openDexFile = null }
-        com.hizvoice.filemanger.ui.heavy.DexScreen(
-            file = dexFile, onBack = { openDexFile = null }
-        )
-        return
-    }
-
-    val apkEditFile = openApkEditFile
-    if (apkEditFile != null) {
-        BackHandler { openApkEditFile = null }
-        com.hizvoice.filemanger.ui.heavy.ApkEditorScreen(
-            file = apkEditFile,
-            onBack = { openApkEditFile = null },
-            onOpenDex = { openApkEditFile = null; openDexFile = it }
-        )
-        return
-    }
-
-    val officeFile = openOfficeFile
-    if (officeFile != null) {
-        BackHandler { openOfficeFile = null }
-        com.hizvoice.filemanger.ui.heavy.OfficeScreen(
-            file = officeFile, onBack = { openOfficeFile = null }
-        )
-        return
-    }
-
-    when (systemPage) {
-        // V1.5.0: no "apps" route — App manager is the Installed
-        // apps tab inside Browse -> Categories -> APKs.
-        "dual" -> {
-            BackHandler { systemPage = null }
-            com.hizvoice.filemanger.ui.system.DualPaneScreen(
-                onBack = { systemPage = null }
-            )
-            return
-        }
-        "terminal" -> {
-            BackHandler { systemPage = null }
-            com.hizvoice.filemanger.ui.heavy.TerminalScreen(
-                startDir = java.io.File(
-                    android.os.Environment.getExternalStorageDirectory(),
-                    "Download"
-                ),
-                onBack = { systemPage = null }
-            )
-            return
-        }
-        "vault" -> {
-            BackHandler { systemPage = null }
-            com.hizvoice.filemanger.ui.heavy.VaultScreen(
-                onBack = { systemPage = null }
-            )
-            return
-        }
-        "scripts" -> {
-            BackHandler { systemPage = null }
-            com.hizvoice.filemanger.ui.heavy.ScriptsScreen(
-                onBack = { systemPage = null }
-            )
-            return
-        }
-        "module" -> {
-            BackHandler { systemPage = null }
-            com.hizvoice.filemanger.ui.heavy.ModuleCreatorScreen(
-                onBack = { systemPage = null }
-            )
-            return
-        }
-    }
-
-    if (showSettings) {
-        // Settings writes the pin pref itself; re-sync on close so
-        // the bottom bar / Tools route match the saved choice.
-        BackHandler {
-            showSettings = false
-            applyToolsTabPinned(Settings.toolsTabPinned(context))
-        }
-        SettingsScreen(
-            themeMode = themeMode,
-            dynamicColor = dynamicColor,
-            onThemeModeChange = onThemeModeChange,
-            onDynamicColorChange = onDynamicColorChange,
-            onBack = {
-                showSettings = false
-                applyToolsTabPinned(Settings.toolsTabPinned(context))
-            }
-        )
-        return
-    }
-
-    // Remote browser sits on top of the Network hub: leaving it
-    // returns to the hub. It owns its BackHandler (back walks up
-    // folders first, then calls onBack), so no competing handler
-    // is registered here.
-    val connection = openConnection
-    if (connection != null) {
-        RemoteBrowserScreen(
-            conn = connection,
-            onBack = { openConnection = null }
-        )
-        return
-    }
-
-    if (showNetwork) {
-        BackHandler { showNetwork = false }
-        NetworkScreen(
-            onBack = { showNetwork = false },
-            onConnect = { openConnection = it }
-        )
-        return
-    }
-
-    // Unpinned Dev route: sits below system/Network/Settings
-    // above, so leaving those returns here; Back returns to
-    // Browse (the tab it was opened from).
-    if (showTools) {
-        BackHandler { showTools = false }
-        com.hizvoice.filemanger.ui.tools.ToolsScreen(
-            onOpenSystem = { systemPage = it },
-            onOpenNetwork = { showNetwork = true },
-            onBrowseRequest = { request ->
-                showTools = false
-                tab = Tab.BROWSE
-                browseRequest = request
-            },
-            onOpenSettings = { showSettings = true }
-        )
-        return
-    }
-
     BackHandler(enabled = effectiveTab != Tab.BROWSE) {
         tab = Tab.BROWSE
         barVisible = true
@@ -737,6 +410,321 @@ fun FilesApp(
                     .padding(bottom = 80.dp)
             )
         }
+    }
+    // V1.5.2 shared viewer back stack: every viewer/tool screen
+    // is an opaque overlay ON TOP of the tab Scaffold instead of
+    // an early return. Browse/Recent stay composed underneath,
+    // so Back from audio/video/photo/text/pdf/archive/apk/dev
+    // (and Settings/Network/Dev/system pages) returns to the
+    // exact containing folder, category, search and history —
+    // never fresh Home. Priority order matches the old
+    // early-return order; overlay BackHandlers register after
+    // Browse's, so they win while an overlay is open.
+    val overlayOpen = openAxmlFile != null || openTextFile != null ||
+        openStructuredFile != null || openHexFile != null ||
+        openDiff != null || openPdfFile != null || openMedia != null ||
+        openPayloadFile != null || installSplitFile != null ||
+        openImage != null || openArchiveFile != null ||
+        openApkFile != null || openDbFile != null ||
+        openDevFile != null || openDexFile != null ||
+        openApkEditFile != null || openOfficeFile != null ||
+        systemPage != null || showSettings || openConnection != null ||
+        showNetwork || showTools
+    if (overlayOpen) Box(
+        Modifier.fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+    if (openAxmlFile != null) {
+        val axmlFile = openAxmlFile!!
+        BackHandler { openAxmlFile = null }
+        com.hizvoice.filemanger.ui.archive.AxmlViewerScreen(
+            file = axmlFile, onBack = { openAxmlFile = null }
+        )
+    }
+
+    else if (openTextFile != null) {
+        val textFile = openTextFile!!
+        BackHandler { openTextFile = null }
+        CodeEditorScreen(
+            file = textFile,
+            rootEnabled = Settings.rootEnabled(context),
+            onBack = { openTextFile = null }
+        )
+    }
+
+    else if (openStructuredFile != null) {
+        val structuredFile = openStructuredFile!!
+        BackHandler { openStructuredFile = null }
+        StructuredViewerScreen(
+            file = structuredFile,
+            rootEnabled = Settings.rootEnabled(context),
+            onBack = { openStructuredFile = null },
+            onEdit = { openStructuredFile = null; openTextFile = it }
+        )
+    }
+
+    else if (openHexFile != null) {
+        val hexFile = openHexFile!!
+        BackHandler { openHexFile = null }
+        HexEditorScreen(
+            file = hexFile,
+            rootEnabled = Settings.rootEnabled(context),
+            onBack = { openHexFile = null }
+        )
+    }
+
+    else if (openDiff != null) {
+        val diff = openDiff!!
+        BackHandler { openDiff = null }
+        DiffScreen(
+            first = diff.first, second = diff.second,
+            rootEnabled = Settings.rootEnabled(context),
+            onBack = { openDiff = null }
+        )
+    }
+
+    else if (openPdfFile != null) {
+        val pdfFile = openPdfFile!!
+        BackHandler { openPdfFile = null }
+        PdfReaderScreen(file = pdfFile, onBack = { openPdfFile = null })
+    }
+
+    else if (openMedia != null) {
+        val media = openMedia!!
+        if (showSettings) {
+            BackHandler {
+                showSettings = false
+                applyToolsTabPinned(Settings.toolsTabPinned(context))
+            }
+            SettingsScreen(
+                themeMode = themeMode,
+                dynamicColor = dynamicColor,
+                onThemeModeChange = onThemeModeChange,
+                onDynamicColorChange = onDynamicColorChange,
+                onBack = {
+                    showSettings = false
+                    applyToolsTabPinned(Settings.toolsTabPinned(context))
+                }
+            )
+        } else {
+        BackHandler { openMedia = null }
+        PlayerScreen(
+            queue = media.first,
+            startFile = media.second,
+            onBack = { openMedia = null },
+            onOpenSettings = { showSettings = true }
+        )
+        }
+    }
+
+    else if (openPayloadFile != null) {
+        val payloadFile = openPayloadFile!!
+        BackHandler { openPayloadFile = null }
+        PayloadScreen(file = payloadFile, onBack = { openPayloadFile = null })
+    }
+
+    else if (installSplitFile != null) {
+        val splitFile = installSplitFile!!
+        BackHandler { installSplitFile = null }
+        SplitInstallScreen(file = splitFile, onBack = { installSplitFile = null })
+    }
+
+    else if (openImage != null) {
+        val image = openImage!!
+        BackHandler { openImage = null }
+        com.hizvoice.filemanger.ui.reader.ImageViewerScreen(
+            queue = image.first,
+            startFile = image.second,
+            onBack = { openImage = null }
+        )
+    }
+
+    else if (openArchiveFile != null) {
+        val archiveFile = openArchiveFile!!
+        // V1.5.2 overlay: Browse stays composed underneath, so
+        // plain close returns to the exact folder/category/
+        // search it was opened from. APK-contents parent
+        // reopens the APK viewer. Nested archive folders step
+        // back inside ArchiveScreen before this fires.
+        fun closeArchive() {
+            val parentApk = archiveParentApk
+            openArchiveFile = null
+            archiveParentApk = null
+            if (parentApk != null) openApkFile = parentApk
+        }
+        BackHandler { closeArchive() }
+        ArchiveScreen(
+            archiveFile = archiveFile,
+            onBack = { closeArchive() },
+            onOpenFolder = { dir ->
+                openArchiveFile = null
+                archiveParentApk = null
+                tab = Tab.BROWSE
+                browseJumpDir = dir
+            }
+        )
+    }
+
+    else if (openApkFile != null) {
+        val apkFile = openApkFile!!
+        BackHandler { openApkFile = null }
+        com.hizvoice.filemanger.ui.system.ApkViewerScreen(
+            file = apkFile,
+            onBack = { openApkFile = null },
+            onInstallBundle = { openApkFile = null; installSplitFile = it },
+            onEditApk = { openApkFile = null; openApkEditFile = it },
+            onOpenDex = { openApkFile = null; openDexFile = it },
+            // TASK-C: browse APK as archive (.xml -> AXML decode).
+            onBrowseContents = {
+                archiveParentApk = apkFile
+                openApkFile = null; openArchiveFile = it
+            }
+        )
+    }
+
+    else if (openDbFile != null) {
+        val dbFile = openDbFile!!
+        BackHandler { openDbFile = null }
+        com.hizvoice.filemanger.ui.system.SqliteViewerScreen(
+            file = dbFile,
+            onBack = { openDbFile = null }
+        )
+    }
+
+    else if (openDevFile != null) {
+        val devFile = openDevFile!!
+        // V1.5.2 overlay: recovery/module zip info sheet
+        // returns to the exact Browse state underneath.
+        fun closeDev() { openDevFile = null }
+        BackHandler { closeDev() }
+        com.hizvoice.filemanger.ui.heavy.DevFormatScreen(
+            file = devFile, onBack = { closeDev() }
+        )
+    }
+
+    else if (openDexFile != null) {
+        val dexFile = openDexFile!!
+        BackHandler { openDexFile = null }
+        com.hizvoice.filemanger.ui.heavy.DexScreen(
+            file = dexFile, onBack = { openDexFile = null }
+        )
+    }
+
+    else if (openApkEditFile != null) {
+        val apkEditFile = openApkEditFile!!
+        BackHandler { openApkEditFile = null }
+        com.hizvoice.filemanger.ui.heavy.ApkEditorScreen(
+            file = apkEditFile,
+            onBack = { openApkEditFile = null },
+            onOpenDex = { openApkEditFile = null; openDexFile = it }
+        )
+    }
+
+    else if (openOfficeFile != null) {
+        val officeFile = openOfficeFile!!
+        BackHandler { openOfficeFile = null }
+        com.hizvoice.filemanger.ui.heavy.OfficeScreen(
+            file = officeFile, onBack = { openOfficeFile = null }
+        )
+    }
+
+    else if (systemPage != null) {
+    when (systemPage) {
+        // V1.5.0: no "apps" route — App manager is the Installed
+        // apps tab inside Browse -> Categories -> APKs.
+        "dual" -> {
+            BackHandler { systemPage = null }
+            com.hizvoice.filemanger.ui.system.DualPaneScreen(
+                onBack = { systemPage = null }
+            )
+        }
+        "terminal" -> {
+            BackHandler { systemPage = null }
+            com.hizvoice.filemanger.ui.heavy.TerminalScreen(
+                startDir = java.io.File(
+                    android.os.Environment.getExternalStorageDirectory(),
+                    "Download"
+                ),
+                onBack = { systemPage = null }
+            )
+        }
+        "vault" -> {
+            BackHandler { systemPage = null }
+            com.hizvoice.filemanger.ui.heavy.VaultScreen(
+                onBack = { systemPage = null }
+            )
+        }
+        "scripts" -> {
+            BackHandler { systemPage = null }
+            com.hizvoice.filemanger.ui.heavy.ScriptsScreen(
+                onBack = { systemPage = null }
+            )
+        }
+        "module" -> {
+            BackHandler { systemPage = null }
+            com.hizvoice.filemanger.ui.heavy.ModuleCreatorScreen(
+                onBack = { systemPage = null }
+            )
+        }
+    }
+    }
+
+    else if (showSettings) {
+        // Settings writes the pin pref itself; re-sync on close so
+        // the bottom bar / Tools route match the saved choice.
+        BackHandler {
+            showSettings = false
+            applyToolsTabPinned(Settings.toolsTabPinned(context))
+        }
+        SettingsScreen(
+            themeMode = themeMode,
+            dynamicColor = dynamicColor,
+            onThemeModeChange = onThemeModeChange,
+            onDynamicColorChange = onDynamicColorChange,
+            onBack = {
+                showSettings = false
+                applyToolsTabPinned(Settings.toolsTabPinned(context))
+            }
+        )
+    }
+
+    // Remote browser sits on top of the Network hub: leaving it
+    // returns to the hub. It owns its BackHandler (back walks up
+    // folders first, then calls onBack), so no competing handler
+    // is registered here.
+    else if (openConnection != null) {
+        val connection = openConnection!!
+        RemoteBrowserScreen(
+            conn = connection,
+            onBack = { openConnection = null }
+        )
+    }
+
+    else if (showNetwork) {
+        BackHandler { showNetwork = false }
+        NetworkScreen(
+            onBack = { showNetwork = false },
+            onConnect = { openConnection = it }
+        )
+    }
+
+    // Unpinned Dev route: sits below system/Network/Settings
+    // above, so leaving those returns here; Back returns to
+    // Browse (the tab it was opened from).
+    else if (showTools) {
+        BackHandler { showTools = false }
+        com.hizvoice.filemanger.ui.tools.ToolsScreen(
+            onOpenSystem = { systemPage = it },
+            onOpenNetwork = { showNetwork = true },
+            onBrowseRequest = { request ->
+                showTools = false
+                tab = Tab.BROWSE
+                browseRequest = request
+            },
+            onOpenSettings = { showSettings = true }
+        )
+    }
+
     }
 }
 
