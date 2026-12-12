@@ -115,6 +115,13 @@ object DevTools {
                             }
                             val name = if (file.isDirectory) "$rel/" else rel
                             val entry = ZipArchiveEntry(name)
+                            entry.method = if (
+                                format == CreateFormat.ZIP_STORE
+                            ) {
+                                ZipArchiveEntry.STORED
+                            } else {
+                                ZipArchiveEntry.DEFLATED
+                            }
                             entry.time = file.lastModified()
                             if (!file.isDirectory) {
                                 if (format == CreateFormat.ZIP_STORE) {
