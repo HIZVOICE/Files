@@ -43,6 +43,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -1117,9 +1118,7 @@ private fun VaultPatternGrid(
         (ch - '0').takeIf { it in 0..8 }
     }
     androidx.compose.foundation.Canvas(
-        androidx.compose.ui.input.pointer.pointerInput(
-            Modifier.fillMaxWidth().height(320.dp), Unit
-        ) {
+        Modifier.fillMaxWidth().height(320.dp).pointerInput(Unit) {
             // seq is the gesture-local source of truth; the entry
             // state only catches up on recomposition.
             var seq = ""
