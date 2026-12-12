@@ -4,7 +4,9 @@ import com.hizvoice.filemanger.ui.components.PillButton
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -39,6 +42,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.hizvoice.filemanger.data.FileEntry
 import com.hizvoice.filemanger.data.Settings
+import com.hizvoice.filemanger.ui.components.FileLeadingVisual
 import com.hizvoice.filemanger.root.RootShell
 import com.hizvoice.filemanger.tasks.BackgroundTasks
 import com.hizvoice.filemanger.tasks.TaskStatus
@@ -698,6 +702,17 @@ fun SplitMergeDialog(
     )
 }
 
+/**
+ * Bookmarks (V1.0.8 folders; V1.2.0 files too): pinned paths
+ * from Settings. Tap opens — folders navigate, files go through
+ * Browse's openEntry/openFile routing (viewer / player / editor)
+ * via [onOpen]. Long-press (or Remove) unpins. A bookmark whose
+ * file/folder was deleted or moved says so and offers removal
+ * instead of opening nothing. Each row shows the shared
+ * FileLeadingVisual, so a pinned song shows its artwork/music
+ * icon and a pinned APK its app icon.
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun BookmarksDialog(
     currentDir: File,
@@ -707,6 +722,14 @@ fun BookmarksDialog(
 ) {
     val context = LocalContext.current
     var bookmarks by remember { mutableStateOf(Settings.bookmarks(context)) }
+    // Path tapped while missing: honest message + remove option.
+    var missingPath by remember { mutableStateOf<String?>(null) }
+
+    fun remove(path: String) {
+        bookmarks = bookmarks - path
+        Settings.setBookmarks(context, bookmarks)
+        onMessage("Bookmark removed")
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -714,33 +737,53 @@ fun BookmarksDialog(
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 if (bookmarks.isEmpty()) {
-                    Text("No pinned folders yet.")
+                    Text(
+                        "No bookmarks yet. Use \u22ee \u2192 Bookmark on " +
+                            "a file or folder to pin it here."
+                    )
                 }
                 bookmarks.forEach { path ->
+                    val target = File(path)
+                    val exists = target.exists()
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .combinedClickable(
+                                onClick = {
+                                    if (exists) onOpen(target)
+                                    else missingPath = path
+                                },
+                                onLongClick = { remove(path) }
+                            )
+                            .padding(vertical = 8.dp)
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable { onOpen(File(path)) }
-                                .padding(vertical = 10.dp)
-                        ) {
+                        FileLeadingVisual(FileEntry(target))
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                File(path).name.ifBlank { path },
-                                style = MaterialTheme.typography.bodyLarge
+                                target.name.ifBlank { path },
+                                style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 1
                             )
                             Text(
-                                path,
+                                if (exists) {
+                                    path
+                                } else {
+                                    "Missing \u2014 deleted or moved\n$path"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (exists) {
+                                    MaterialTheme.colorScheme
+                                        .onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                }
                             )
                         }
-                        TextButton(onClick = {
-                            bookmarks = bookmarks - path
-                            Settings.setBookmarks(context, bookmarks)
-                        }) { Text("Remove") }
+                        TextButton(onClick = { remove(path) }) {
+                            Text("Remove")
+                        }
                     }
                     HorizontalDivider()
                 }
@@ -761,6 +804,30 @@ fun BookmarksDialog(
             TextButton(onClick = onDismiss) { Text("Close") }
         }
     )
+
+    missingPath?.let { path ->
+        AlertDialog(
+            onDismissRequest = { missingPath = null },
+            title = { Text("Bookmark no longer exists") },
+            text = {
+                Text(
+                    "\"${File(path).name}\" was deleted or moved, " +
+                        "so this bookmark cannot open it.\n\n$path"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    missingPath = null
+                    remove(path)
+                }) { Text("Remove bookmark") }
+            },
+            dismissButton = {
+                TextButton(onClick = { missingPath = null }) {
+                    Text("Keep")
+                }
+            }
+        )
+    }
 }
 
 @Composable

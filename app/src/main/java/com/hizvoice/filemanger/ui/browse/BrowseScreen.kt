@@ -662,18 +662,36 @@ fun BrowseScreen(
         onCompress = { compressSources = listOf(entry.file) },
         onSplitMerge = { splitMergeTarget = entry.file },
         onSymlink = { symlinkTarget = entry },
+        // Files and folders alike (V1.2.0): the chip sheet used
+        // to gate Bookmark to folders only.
         onBookmark = {
-            val path = entry.file.absolutePath
-            val current = Settings.bookmarks(context)
-            if (path in current) {
-                Settings.setBookmarks(context, current - path)
-                showMessage("Bookmark removed")
-            } else {
-                Settings.setBookmarks(context, current + path)
+            if (Settings.toggleBookmark(context, entry.file.absolutePath)) {
                 showMessage("Bookmarked ${entry.name}")
+            } else {
+                showMessage("Bookmark removed")
             }
         }
     )
+
+    // Selection-bar Bookmark (V1.2.0): pins every selected file /
+    // folder not already pinned; if all are pinned, unpins them.
+    fun bookmarkSelected() {
+        val paths = selected.map { it.absolutePath }
+        if (paths.isEmpty()) return
+        val (added, removed) = Settings.toggleBookmarks(context, paths)
+        showMessage(
+            when {
+                removed > 0 ->
+                    "Bookmark removed from $removed item(s)"
+                added == paths.size ->
+                    "Bookmarked $added item(s)"
+                else ->
+                    "Bookmarked $added item(s), " +
+                        "${paths.size - added} already pinned"
+            }
+        )
+        selected.clear()
+    }
 
     // Drag-select range application, shared by the main list and the
     // search-results list (both show shownEntries).
@@ -992,6 +1010,7 @@ fun BrowseScreen(
                                     onDelete = { deleteTargets = selected.toList() },
                                     onClear = { selected.clear() },
                                     onTools = { showSelectionTools = true },
+                                    onBookmark = { bookmarkSelected() },
                                     modifier = Modifier
                                         .align(Alignment.BottomCenter)
                                         .offset(y = selectionBarOffset)
@@ -1268,6 +1287,7 @@ fun BrowseScreen(
                 onShare = { shareSmart(selected.toList()) },
                 onDelete = { deleteTargets = selected.toList() },
                 onClear = { selected.clear() },
+                onBookmark = { bookmarkSelected() },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .offset(y = selectionBarOffset)
@@ -1665,12 +1685,28 @@ fun BrowseScreen(
         BookmarksDialog(
             currentDir = currentDir,
             onDismiss = { showBookmarks = false },
-            onOpen = { dir ->
+            onOpen = { target ->
                 showBookmarks = false
-                if (dir.isDirectory) {
-                    currentDir = dir
-                } else {
-                    showMessage("Folder no longer exists")
+                when {
+                    target.isDirectory -> {
+                        // Clear category/search too, or the folder
+                        // would open behind the filtered list.
+                        categoryFilter = null
+                        query = ""
+                        searchExpanded = false
+                        currentDir = target
+                    }
+                    target.isFile -> {
+                        // Same routing as tapping the file in
+                        // Browse (viewer / player / editor / APK /
+                        // archive, root copy when needed).
+                        searchExpanded = false
+                        openEntry(FileEntry(target))
+                    }
+                    else -> showMessage(
+                        "\"${target.name}\" no longer exists — " +
+                            "it was deleted or moved"
+                    )
                 }
             },
             onMessage = { showMessage(it) }
@@ -1992,8 +2028,8 @@ private fun CategoryGrid(
                         Spacer(modifier = Modifier.height(6.dp))
                         Text("Bookmarks", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            if (bookmarkCount == 1) "1 pinned folder"
-                            else "$bookmarkCount pinned folders",
+                            if (bookmarkCount == 1) "1 pinned item"
+                            else "$bookmarkCount pinned items",
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
@@ -2263,10 +2299,8 @@ internal fun FileRow(
                     ActionChip("Compress") {
                         showActions = false; actions.onCompress()
                     }
-                    if (entry.isDirectory) {
-                        ActionChip("Bookmark") {
-                            showActions = false; actions.onBookmark()
-                        }
+                    ActionChip("Bookmark") {
+                        showActions = false; actions.onBookmark()
                     }
                     ActionChip("Symlink") {
                         showActions = false; actions.onSymlink()
@@ -2422,9 +2456,7 @@ internal fun ActionChipSheet(
                     ActionChip("Split/Merge") { onDismiss(); actions.onSplitMerge() }
                 }
                 ActionChip("Compress") { onDismiss(); actions.onCompress() }
-                if (entry.isDirectory) {
-                    ActionChip("Bookmark") { onDismiss(); actions.onBookmark() }
-                }
+                ActionChip("Bookmark") { onDismiss(); actions.onBookmark() }
                 ActionChip("Symlink") { onDismiss(); actions.onSymlink() }
             }
             Spacer(modifier = Modifier.height(24.dp))
@@ -2435,8 +2467,9 @@ internal fun ActionChipSheet(
 /**
  * Floating selection bar (V1.0.2): pinned at the bottom above the
  * tab bar, always visible while scrolling/selecting. Carries the
- * count, Select all, Copy, Move, Share, Delete (to Trash)
- * and Clear. Shared by Browse (incl. search results) and Recent.
+ * count, Select all, Copy, Move, Share, Bookmark (files and
+ * folders), Delete (to Trash), Tools and Clear. Shared by
+ * Browse (incl. search results) and Recent.
  */
 @Composable
 internal fun FloatingSelectionBar(
@@ -2448,6 +2481,7 @@ internal fun FloatingSelectionBar(
     onDelete: () -> Unit,
     onClear: () -> Unit,
     onTools: () -> Unit = {},
+    onBookmark: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     // V1.0.6 (Hizvoice correction): words only, no icons, matching
@@ -2478,6 +2512,7 @@ internal fun FloatingSelectionBar(
             PillItem("Copy") { onCopy() }
             PillItem("Cut") { onMove() }
             PillItem("Share") { onShare() }
+            PillItem("Bookmark") { onBookmark() }
             PillItem("Delete", destructive = true) { onDelete() }
             PillItem("Tools") { onTools() }
             PillItem("Close") { onClear() }
@@ -3016,7 +3051,11 @@ internal fun FileGridCell(
                     .fillMaxWidth()
                     .padding(start = 8.dp, end = 8.dp, top = 16.dp, bottom = 12.dp)
             ) {
-                FileLeadingVisual(entry)
+                // Larger than the 44dp row visual: in a grid card
+                // the thumbnail/artwork/icon IS the card's visual
+                // (audio art + music badge, video frame, APK icon),
+                // matching the Clean-tools grid previews.
+                FileLeadingVisual(entry, size = 72.dp)
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     entry.name,

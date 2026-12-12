@@ -335,8 +335,36 @@ fun RecentScreen(
         onExtract = { extractTarget = entry },
         onEdit = { handlers.onText(entry.file) },
         onHex = { handlers.onHex(entry.file) },
-        onCompare = { compareFirst = entry.file }
+        onCompare = { compareFirst = entry.file },
+        // Files and folders alike (V1.2.0); Recent previously
+        // left onBookmark at its no-op default.
+        onBookmark = {
+            if (Settings.toggleBookmark(context, entry.file.absolutePath)) {
+                showMessage("Bookmarked ${entry.name}")
+            } else {
+                showMessage("Bookmark removed")
+            }
+        }
     )
+
+    // Selection-bar Bookmark (see BrowseScreen.bookmarkSelected).
+    fun bookmarkSelected() {
+        val paths = selected.map { it.absolutePath }
+        if (paths.isEmpty()) return
+        val (added, removed) = Settings.toggleBookmarks(context, paths)
+        showMessage(
+            when {
+                removed > 0 ->
+                    "Bookmark removed from $removed item(s)"
+                added == paths.size ->
+                    "Bookmarked $added item(s)"
+                else ->
+                    "Bookmarked $added item(s), " +
+                        "${paths.size - added} already pinned"
+            }
+        )
+        selected.clear()
+    }
 
     // Drag-select range application (see BrowseScreen).
     val onDragSelectRange: (IntRange, Boolean) -> Unit = { range, select ->
@@ -532,6 +560,7 @@ fun RecentScreen(
                     onShare = { shareFiles = selected.toList() },
                     onDelete = { deleteTargets = selected.toList() },
                     onClear = { selected.clear() },
+                    onBookmark = { bookmarkSelected() },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .offset(y = selectionBarOffset)

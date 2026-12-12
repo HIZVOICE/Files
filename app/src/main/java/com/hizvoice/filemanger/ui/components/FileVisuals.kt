@@ -94,13 +94,38 @@ fun RoundCheckbox(
     }
 }
 
-private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "bmp")
-private val VIDEO_EXTENSIONS = setOf("mp4", "mkv", "webm", "mov", "avi", "3gp", "m4v")
-private val AUDIO_EXTENSIONS = setOf("mp3", "flac", "wav", "ogg", "m4a", "aac", "opus")
-private val ARCHIVE_EXTENSIONS = setOf("zip", "7z", "rar", "tar", "gz", "xz", "bz2")
+// Extension sets are deliberately wider than the category/player
+// sets: MediaStore's Audio/Video collections surface every audio /
+// video MIME type (amr/wma/midi voice notes, ts/mpeg captures, ...),
+// and a type the visual does not recognise must still get its type
+// icon, never a blank card. Thumbnail/artwork extraction failing
+// for an exotic container degrades to that same icon (layered
+// behind every bitmap branch below).
+private val IMAGE_EXTENSIONS = setOf(
+    "jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "bmp",
+    "avif", "svg", "ico", "tif", "tiff", "dng"
+)
+private val VIDEO_EXTENSIONS = setOf(
+    "mp4", "mkv", "webm", "mov", "avi", "3gp", "3gpp", "m4v",
+    "mpg", "mpeg", "wmv", "flv", "ts", "m2ts"
+)
+private val AUDIO_EXTENSIONS = setOf(
+    "mp3", "flac", "wav", "ogg", "m4a", "aac", "opus",
+    "wma", "amr", "aiff", "aif", "mid", "midi", "mka", "weba", "caf"
+)
+private val ARCHIVE_EXTENSIONS = setOf(
+    "zip", "7z", "rar", "tar", "gz", "xz", "bz2", "tgz", "iso", "jar"
+)
 private val APK_EXTENSIONS = setOf("apk", "xapk", "apks", "apkm")
-private val TEXT_EXTENSIONS = setOf("txt", "md", "log")
-private val OFFICE_EXTENSIONS = setOf("doc", "docx", "ppt", "pptx", "xls", "xlsx", "odt", "ods", "odp")
+private val TEXT_EXTENSIONS = setOf(
+    "txt", "md", "log", "json", "xml", "csv", "ini", "cfg", "conf",
+    "sh", "prop", "yml", "yaml", "toml", "kt", "java", "c", "h",
+    "cpp", "py", "js", "html", "css", "rc", "fstab"
+)
+private val OFFICE_EXTENSIONS = setOf(
+    "doc", "docx", "ppt", "pptx", "xls", "xlsx", "odt", "ods", "odp",
+    "rtf", "epub"
+)
 
 private fun typeIcon(entry: FileEntry): ImageVector = when {
     entry.isDirectory -> Icons.Filled.Folder
@@ -176,14 +201,45 @@ private object ArtworkCache {
     }
 }
 
-private fun loadArtwork(file: File): Bitmap? = try {
+private fun loadArtwork(file: File): Bitmap? {
     val retriever = MediaMetadataRetriever()
-    retriever.setDataSource(file.absolutePath)
-    val bytes = retriever.embeddedPicture
-    retriever.release()
-    bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
-} catch (_: Exception) {
-    null
+    val bytes = try {
+        retriever.setDataSource(file.absolutePath)
+        retriever.embeddedPicture
+    } catch (_: Exception) {
+        null
+    } finally {
+        try {
+            retriever.release()
+        } catch (_: Exception) {
+            // Release is best-effort; a stuck retriever must not
+            // turn a readable file into a blank card.
+        }
+    }
+    if (bytes == null || bytes.isEmpty()) return null
+    return try {
+        // Downsample to thumbnail size: embedded covers are often
+        // 1000px+ (several MB decoded per card), and a full-size
+        // bitmap per grid cell is exactly what a 4 GB phone cannot
+        // afford. Bounds first, then a power-of-two sample.
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            null
+        } else {
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= 192 &&
+                bounds.outHeight / (sample * 2) >= 192
+            ) {
+                sample *= 2
+            }
+            val options = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+                ?.takeIf { it.width > 0 && it.height > 0 && !it.isRecycled }
+        }
+    } catch (_: Exception) {
+        null
+    }
 }
 
 /**
@@ -280,8 +336,11 @@ private fun IconBox(
  * Duplicates / Group files / Trash, and Smart Cleaner next)
  * pass a larger [size] so nothing is deleted sight-unseen.
  * Thumbnails load async (Coil / IO dispatcher, all cached);
- * the type icon shows behind while loading and on error, so a
- * missing/unreadable file degrades to its type icon.
+ * the type icon is layered behind every bitmap branch (image /
+ * video / audio artwork / APK icon) while loading, on error and
+ * under transparent/blank artwork, so every file type renders
+ * something — never a blank card. Audio and video also carry a
+ * corner badge (music note / play) over their artwork/frame.
  */
 @Composable
 fun FileLeadingVisual(
@@ -324,7 +383,9 @@ fun FileLeadingVisual(
             Box(modifier = modifier.size(size)) {
                 IconBox(Icons.Filled.VideoFile, size = size)
                 val bitmap = thumbnail
-                if (bitmap != null) {
+                if (bitmap != null && !bitmap.isRecycled &&
+                    bitmap.width > 0 && bitmap.height > 0
+                ) {
                     Image(
                         bitmap = bitmap.asImageBitmap(),
                         contentDescription = null,
@@ -364,18 +425,44 @@ fun FileLeadingVisual(
                     value = loaded
                 }
             }
-            val bitmap = artwork
-            if (bitmap != null) {
-                Image(
-                    bitmap = bitmap.asImageBitmap(),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = modifier
-                        .size(size)
-                        .clip(shape)
-                )
-            } else {
-                IconBox(Icons.Filled.Audiotrack, modifier, size)
+            // Layered like image/video/APK — NOT if/else. The old
+            // if/else was the blank-audio-card bug: a non-null
+            // artwork bitmap replaced the music icon entirely, so
+            // transparent / white / placeholder embedded art (and
+            // art that decodes but renders empty) left a blank
+            // card with no fallback. Now the music IconBox always
+            // sits behind the art, and the badge below marks the
+            // card as audio even under opaque white artwork.
+            Box(modifier = modifier.size(size)) {
+                IconBox(Icons.Filled.Audiotrack, size = size)
+                val bitmap = artwork
+                if (bitmap != null && !bitmap.isRecycled &&
+                    bitmap.width > 0 && bitmap.height > 0
+                ) {
+                    Image(
+                        bitmap = bitmap.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(size)
+                            .clip(shape)
+                    )
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(size * 0.36f)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary)
+                ) {
+                    Icon(
+                        Icons.Filled.Audiotrack,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(size * 0.25f)
+                    )
+                }
             }
         }
 
@@ -396,7 +483,9 @@ fun FileLeadingVisual(
             Box(modifier = modifier.size(size)) {
                 IconBox(Icons.Filled.Android, size = size)
                 val bitmap = icon
-                if (bitmap != null) {
+                if (bitmap != null && !bitmap.isRecycled &&
+                    bitmap.width > 0 && bitmap.height > 0
+                ) {
                     Image(
                         bitmap = bitmap.asImageBitmap(),
                         contentDescription = null,

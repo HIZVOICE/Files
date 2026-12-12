@@ -179,7 +179,13 @@ object Settings {
             .apply()
     }
 
-    /** V1.0.8 bookmarks: pinned folder paths, newline-joined. */
+    /**
+     * V1.0.8 bookmarks, extended V1.2.0 to individual files as
+     * well as folders: pinned paths, newline-joined. The store
+     * was always path-based, so file bookmarks need no migration;
+     * whether a path opens as a folder or a file is decided at
+     * open time from the live filesystem.
+     */
     fun bookmarks(context: Context): List<String> =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_BOOKMARKS, "")
@@ -190,5 +196,40 @@ object Settings {
             .edit()
             .putString(KEY_BOOKMARKS, paths.distinct().joinToString("\n"))
             .apply()
+    }
+
+    /** Toggle one file/folder bookmark; true if now bookmarked. */
+    fun toggleBookmark(context: Context, path: String): Boolean {
+        val current = bookmarks(context)
+        return if (path in current) {
+            setBookmarks(context, current - path)
+            false
+        } else {
+            setBookmarks(context, current + path)
+            true
+        }
+    }
+
+    /**
+     * Toggle a selection (selection-bar Bookmark): adds every
+     * path not already pinned, or — when every selected path is
+     * already pinned — removes them all. Returns added to removed
+     * so the caller can say exactly what happened.
+     */
+    fun toggleBookmarks(
+        context: Context,
+        paths: List<String>
+    ): Pair<Int, Int> {
+        val distinct = paths.distinct()
+        if (distinct.isEmpty()) return 0 to 0
+        val current = bookmarks(context)
+        val missing = distinct.filter { it !in current }
+        return if (missing.isEmpty()) {
+            setBookmarks(context, current - distinct.toSet())
+            0 to distinct.size
+        } else {
+            setBookmarks(context, current + missing)
+            missing.size to 0
+        }
     }
 }
