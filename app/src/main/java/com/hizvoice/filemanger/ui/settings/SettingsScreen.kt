@@ -132,9 +132,21 @@ fun SettingsScreen(
                 )
                 ThemeModeRow(
                     label = "Liquid Glass",
-                    supporting = "Frosted translucent surfaces over a gradient, follows light/dark",
+                    supporting = "Frosted glass, follows the phone's light/dark",
                     selected = themeMode == ThemeMode.LIQUID_GLASS,
                     onClick = { onThemeModeChange(ThemeMode.LIQUID_GLASS) }
+                )
+                ThemeModeRow(
+                    label = "Liquid Glass Light",
+                    supporting = "Frosted light glass, always light",
+                    selected = themeMode == ThemeMode.LIQUID_GLASS_LIGHT,
+                    onClick = { onThemeModeChange(ThemeMode.LIQUID_GLASS_LIGHT) }
+                )
+                ThemeModeRow(
+                    label = "Liquid Glass Dark",
+                    supporting = "Frosted dark glass, always dark",
+                    selected = themeMode == ThemeMode.LIQUID_GLASS_DARK,
+                    onClick = { onThemeModeChange(ThemeMode.LIQUID_GLASS_DARK) }
                 )
             }
         }

@@ -130,7 +130,8 @@ import com.hizvoice.filemanger.ui.components.FileLeadingVisual
 import com.hizvoice.filemanger.ui.components.RoundCheckbox
 import com.hizvoice.filemanger.ui.player.isMediaFile
 import com.hizvoice.filemanger.share.FtpServer
-import com.hizvoice.filemanger.ui.share.ShareSheet
+import com.hizvoice.filemanger.ui.share.copyPathToClipboard
+import com.hizvoice.filemanger.ui.share.shareFilesDirect
 import com.hizvoice.filemanger.ui.tools.BatchRenameDialog
 import com.hizvoice.filemanger.ui.tools.BookmarksDialog
 import com.hizvoice.filemanger.ui.tools.ChecksumDialog
@@ -176,7 +177,10 @@ fun BrowseScreen(
     onOpenFtp: () -> Unit = {},
     onOpenSystem: (String) -> Unit = {},
     jumpDir: File? = null,
-    onJumpConsumed: () -> Unit = {}
+    onJumpConsumed: () -> Unit = {},
+    // V1.4.1 Tools tab requests: "bookmarks" / "remount" / "root".
+    openRequest: String? = null,
+    onOpenRequestConsumed: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -268,6 +272,17 @@ fun BrowseScreen(
     var showBookmarks by remember { mutableStateOf(false) }
     var symlinkTarget by remember { mutableStateOf<FileEntry?>(null) }
     var showRemount by remember { mutableStateOf(false) }
+    LaunchedEffect(openRequest) {
+        when (openRequest) {
+            "bookmarks" -> { showBookmarks = true; onOpenRequestConsumed() }
+            "remount" -> { showRemount = true; onOpenRequestConsumed() }
+            "root" -> {
+                categoryFilter = null; query = ""
+                currentDir = File("/")
+                onOpenRequestConsumed()
+            }
+        }
+    }
     var permissionTarget by remember { mutableStateOf<File?>(null) }
     var showSelectionTools by remember { mutableStateOf(false) }
     // A paste reattached on tab return stays hidden (the user
@@ -719,7 +734,8 @@ fun BrowseScreen(
             } else {
                 showMessage("Bookmark removed")
             }
-        }
+        },
+        onCopyPath = { copyPathToClipboard(context, entry.file.absolutePath) }
     )
 
     // Selection-bar Bookmark (V1.2.0): pins every selected file /
@@ -841,63 +857,6 @@ fun BrowseScreen(
                             Icon(Icons.Filled.Folder, contentDescription = null)
                             Text(
                                 "New folder",
-                                style = MaterialTheme.typography.bodyLarge,
-                                modifier = Modifier.padding(start = 16.dp)
-                            )
-                        }
-                        HorizontalDivider()
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { showTopSheet = false; showBookmarks = true }
-                            .padding(vertical = 16.dp)
-                    ) {
-                        Icon(Icons.Filled.Folder, contentDescription = null)
-                        Text(
-                            "Bookmarks",
-                            style = MaterialTheme.typography.bodyLarge,
-                            modifier = Modifier.padding(start = 16.dp)
-                        )
-                    }
-                    HorizontalDivider()
-                    if (rootEnabled) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showTopSheet = false; showRemount = true }
-                                .padding(vertical = 16.dp)
-                        ) {
-                            Icon(Icons.Filled.Settings, contentDescription = null)
-                            Text(
-                                "Remount partitions (root)",
-                                style = MaterialTheme.typography.bodyLarge,
-                                modifier = Modifier.padding(start = 16.dp)
-                            )
-                        }
-                        HorizontalDivider()
-                    }
-                    listOf(
-                        "apps" to "App manager",
-                        "storage" to "Storage analyzer",
-                        "dual" to "Dual pane",
-                        "terminal" to "Terminal",
-                        "vault" to "Vault",
-                        "scripts" to "Scripts",
-                        "module" to "Module creator"
-                    ).forEach { (key, label) ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showTopSheet = false; onOpenSystem(key) }
-                                .padding(vertical = 16.dp)
-                        ) {
-                            Icon(Icons.Filled.Settings, contentDescription = null)
-                            Text(
-                                label,
                                 style = MaterialTheme.typography.bodyLarge,
                                 modifier = Modifier.padding(start = 16.dp)
                             )
@@ -1853,12 +1812,12 @@ fun BrowseScreen(
         )
     }
 
+    // V1.4.1: Share goes straight to the system chooser.
     shareFiles?.let { files ->
-        ShareSheet(
-            files = files,
-            onDismiss = { shareFiles = null },
-            onInfo = { infoMessage = it }
-        )
+        androidx.compose.runtime.LaunchedEffect(files) {
+            shareFilesDirect(context, files) { infoMessage = it }
+            shareFiles = null
+        }
     }
 
     infoMessage?.let { message ->
@@ -2001,7 +1960,9 @@ internal data class RowActions(
     val onHex: () -> Unit = {},
     val onCompare: () -> Unit = {},
     // V1.1.0 system stage.
-    val onSymlink: () -> Unit = {}
+    val onSymlink: () -> Unit = {},
+    // V1.4.1: Copy path also in chip sheet (chooser action is 14+).
+    val onCopyPath: () -> Unit = {}
 )
 
 @Composable
@@ -2560,6 +2521,7 @@ internal fun ActionChipSheet(
                 }
                 ActionChip("Compress") { onDismiss(); actions.onCompress() }
                 ActionChip("Bookmark") { onDismiss(); actions.onBookmark() }
+                ActionChip("Copy path") { onDismiss(); actions.onCopyPath() }
                 ActionChip("Symlink") { onDismiss(); actions.onSymlink() }
             }
             Spacer(modifier = Modifier.height(24.dp))

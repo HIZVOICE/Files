@@ -69,39 +69,45 @@ private fun ColorScheme.toPureBlack(): ColorScheme = copy(
  * over an aurora gradient backdrop, specular edge highlights via bright
  * outline colours. Performance-safe by design: NO live backdrop blur
  * (Compose has no stable backdrop-blur API; a blur library would cost
- * frame time in lists on 4 GB phones) — translucency + gradient +
+ * frame time in lists on 4 GB phones) — frosted near-opaque surfaces + gradient +
  * edge light gives the glass read with zero list jank. Follows system
  * light/dark. Accents keep dynamic colour when enabled.
  */
 private fun ColorScheme.toLiquidGlass(dark: Boolean): ColorScheme = if (dark) copy(
+    // V1.4.1 readability (phone evidence): sheets/menus/dialogs are
+    // surfaceContainerHigh — frosted ~92% opaque, no text bleed-through.
+    // Cards (surface/container) stay glassier but >=85% so labels hold
+    // contrast over the aurora in both modes.
     background = Color.Transparent,
-    surface = Color(0xFF1E2433).copy(alpha = 0.55f),
+    onBackground = Color(0xFFF2F4FF),
+    surface = Color(0xFF1E2433).copy(alpha = 0.88f),
     onSurface = Color(0xFFF2F4FF),
-    surfaceVariant = Color(0xFF2A3247).copy(alpha = 0.50f),
-    onSurfaceVariant = Color(0xFFCBD3EA),
-    surfaceContainerLowest = Color(0xFF141926).copy(alpha = 0.45f),
-    surfaceContainerLow = Color(0xFF1A2130).copy(alpha = 0.50f),
-    surfaceContainer = Color(0xFF202839).copy(alpha = 0.55f),
-    surfaceContainerHigh = Color(0xFF273146).copy(alpha = 0.60f),
-    surfaceContainerHighest = Color(0xFF2F3A54).copy(alpha = 0.65f),
-    surfaceDim = Color(0xFF121722).copy(alpha = 0.50f),
-    surfaceBright = Color(0xFF35415E).copy(alpha = 0.65f),
+    surfaceVariant = Color(0xFF2A3247).copy(alpha = 0.85f),
+    onSurfaceVariant = Color(0xFFD6DDF2),
+    surfaceContainerLowest = Color(0xFF141926).copy(alpha = 0.85f),
+    surfaceContainerLow = Color(0xFF1A2130).copy(alpha = 0.88f),
+    surfaceContainer = Color(0xFF202839).copy(alpha = 0.90f),
+    surfaceContainerHigh = Color(0xFF273146).copy(alpha = 0.94f),
+    surfaceContainerHighest = Color(0xFF2F3A54).copy(alpha = 0.95f),
+    surfaceDim = Color(0xFF121722).copy(alpha = 0.88f),
+    surfaceBright = Color(0xFF35415E).copy(alpha = 0.92f),
     // Specular edge: bright hairline catching the light.
     outline = Color.White.copy(alpha = 0.45f),
     outlineVariant = Color.White.copy(alpha = 0.22f)
 ) else copy(
     background = Color.Transparent,
-    surface = Color.White.copy(alpha = 0.55f),
+    onBackground = Color(0xFF141824),
+    surface = Color.White.copy(alpha = 0.88f),
     onSurface = Color(0xFF141824),
-    surfaceVariant = Color(0xFFE8ECF7).copy(alpha = 0.50f),
-    onSurfaceVariant = Color(0xFF444B63),
-    surfaceContainerLowest = Color.White.copy(alpha = 0.40f),
-    surfaceContainerLow = Color.White.copy(alpha = 0.48f),
-    surfaceContainer = Color.White.copy(alpha = 0.55f),
-    surfaceContainerHigh = Color.White.copy(alpha = 0.62f),
-    surfaceContainerHighest = Color.White.copy(alpha = 0.70f),
-    surfaceDim = Color(0xFFDDE3F2).copy(alpha = 0.55f),
-    surfaceBright = Color.White.copy(alpha = 0.75f),
+    surfaceVariant = Color(0xFFE8ECF7).copy(alpha = 0.85f),
+    onSurfaceVariant = Color(0xFF39415C),
+    surfaceContainerLowest = Color.White.copy(alpha = 0.85f),
+    surfaceContainerLow = Color.White.copy(alpha = 0.88f),
+    surfaceContainer = Color.White.copy(alpha = 0.90f),
+    surfaceContainerHigh = Color.White.copy(alpha = 0.94f),
+    surfaceContainerHighest = Color.White.copy(alpha = 0.95f),
+    surfaceDim = Color(0xFFDDE3F2).copy(alpha = 0.88f),
+    surfaceBright = Color.White.copy(alpha = 0.94f),
     outline = Color.White.copy(alpha = 0.85f),
     outlineVariant = Color(0xFF9AA6C8).copy(alpha = 0.40f)
 )
@@ -128,15 +134,20 @@ fun FilesTheme(
     // backgrounds for AMOLED screens.
     val pureBlack =
         themeMode == com.hizvoice.filemanger.data.ThemeMode.PURE_BLACK
-    val liquidGlass =
-        themeMode == com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS
+    val liquidGlass = themeMode in setOf(
+        com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS,
+        com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS_LIGHT,
+        com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS_DARK
+    )
     val darkTheme = when (themeMode) {
         com.hizvoice.filemanger.data.ThemeMode.SYSTEM -> isSystemInDarkTheme()
         com.hizvoice.filemanger.data.ThemeMode.LIGHT -> false
         com.hizvoice.filemanger.data.ThemeMode.DARK -> true
         com.hizvoice.filemanger.data.ThemeMode.PURE_BLACK -> true
-        // Liquid Glass follows the phone's light/dark.
+        // Liquid Glass: plain follows the phone; Light/Dark pin it.
         com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS -> isSystemInDarkTheme()
+        com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS_LIGHT -> false
+        com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS_DARK -> true
     }
     val baseScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {

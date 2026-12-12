@@ -77,7 +77,8 @@ import com.hizvoice.filemanger.tasks.BackgroundTasks
 import com.hizvoice.filemanger.tasks.TaskProgressDialog
 import com.hizvoice.filemanger.tasks.TaskStatus
 import com.hizvoice.filemanger.tasks.rememberNotificationGate
-import com.hizvoice.filemanger.ui.share.ShareSheet
+import com.hizvoice.filemanger.ui.share.copyPathToClipboard
+import com.hizvoice.filemanger.ui.share.shareFilesDirect
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -344,7 +345,8 @@ fun RecentScreen(
             } else {
                 showMessage("Bookmark removed")
             }
-        }
+        },
+        onCopyPath = { copyPathToClipboard(context, entry.file.absolutePath) }
     )
 
     // Selection-bar Bookmark (see BrowseScreen.bookmarkSelected).
@@ -763,12 +765,12 @@ fun RecentScreen(
         )
     }
 
+    // V1.4.1: Share goes straight to the system chooser.
     shareFiles?.let { files ->
-        ShareSheet(
-            files = files,
-            onDismiss = { shareFiles = null },
-            onInfo = { infoMessage = it }
-        )
+        androidx.compose.runtime.LaunchedEffect(files) {
+            shareFilesDirect(context, files) { infoMessage = it }
+            shareFiles = null
+        }
     }
 
     infoMessage?.let { message ->

@@ -1,112 +1,30 @@
 package com.hizvoice.filemanger.ui.share
 
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.drawable.Icon
 import android.net.Uri
+import android.os.Build
+import android.service.chooser.ChooserAction
 import android.webkit.MimeTypeMap
 import android.widget.Toast
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import java.io.File
 import java.util.Locale
 
 /**
- * Per-file Share (V0.1.1; trimmed in V0.1.4).
- *
- * Files only — folders no longer offer Share (folder ⋮ menu dropped it).
- * - "Share via apps": system ACTION_SEND chooser. Quick Share appears
- *   automatically in the system sheet when the phone supports it —
- *   nothing Quick-Share-specific is hardcoded here.
- * - "Copy path": clipboard.
- *
- * FTP moved out of this sheet in V0.1.4: it now lives on its own screen
- * behind the FTP chip in Categories (see ui/ftp/FtpScreen.kt).
+ * Direct share (V1.4.1, phone feedback): Share opens the SYSTEM
+ * chooser immediately — no intermediate in-app sheet. "Copy path"
+ * rides inside the chooser as a custom action on Android 14+
+ * (EXTRA_CHOOSER_CUSTOM_ACTIONS); on older versions Copy path stays
+ * in the ⋮ chip sheet. Quick Share appears automatically in the
+ * system sheet when the phone supports it.
  */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun ShareSheet(
-    files: List<File>,
-    onDismiss: () -> Unit,
-    onInfo: (String) -> Unit
-) {
-    val context = LocalContext.current
-    val sheetState = rememberModalBottomSheetState()
-
-    val onlyFolders = files.isNotEmpty() && files.all { it.isDirectory }
-    val title = when {
-        files.size == 1 -> files.first().name
-        files.size > 1 -> "${files.size} items"
-        else -> "Share"
-    }
-
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
-        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            Text(
-                if (files.size == 1) files.first().absolutePath else "Share ${files.size} selected items",
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(bottom = 8.dp)
-            )
-
-            ListItem(
-                headlineContent = { Text("Share via apps") },
-                supportingContent = {
-                    Text(
-                        if (onlyFolders) "Folders can't go through apps — select files to share"
-                        else "Messages, email, Drive, Quick Share if available…"
-                    )
-                },
-                leadingContent = { Icon(Icons.Filled.Share, contentDescription = null) },
-                modifier = Modifier.fillMaxWidth()
-            )
-            if (!onlyFolders) {
-                TextButton(onClick = {
-                    shareViaApps(context, files) { onInfo(it) }
-                    onDismiss()
-                }) { Text("Open share sheet") }
-            }
-
-            ListItem(
-                headlineContent = { Text("Copy path") },
-                supportingContent = { Text("Copy the full path to the clipboard") },
-                leadingContent = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
-                modifier = Modifier.fillMaxWidth()
-            )
-            TextButton(onClick = {
-                val clipboard = context.getSystemService(ClipboardManager::class.java)
-                val text = files.joinToString("\n") { it.absolutePath }
-                clipboard?.setPrimaryClip(ClipData.newPlainText("path", text))
-                Toast.makeText(context, "Path copied", Toast.LENGTH_SHORT).show()
-                onDismiss()
-            }) { Text("Copy") }
-
-            Spacer(modifier = Modifier.height(16.dp))
-        }
-    }
-}
-
-private fun shareViaApps(context: Context, files: List<File>, onInfo: (String) -> Unit) {
+fun shareFilesDirect(context: Context, files: List<File>, onInfo: (String) -> Unit) {
     val shareable = files.filter { it.isFile }
     if (shareable.isEmpty()) {
         onInfo("Nothing shareable selected — select files to share.")
@@ -134,7 +52,42 @@ private fun shareViaApps(context: Context, files: List<File>, onInfo: (String) -
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }
-    context.startActivity(Intent.createChooser(intent, "Share via"))
+    val chooser = Intent.createChooser(intent, "Share via")
+    if (Build.VERSION.SDK_INT >= 34) {
+        val paths = shareable.joinToString("\n") { it.absolutePath }
+        val pending = PendingIntent.getBroadcast(
+            context,
+            paths.hashCode(),
+            Intent(context, CopyPathReceiver::class.java)
+                .putExtra(CopyPathReceiver.EXTRA_PATHS, paths),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val action = ChooserAction.Builder(
+            Icon.createWithResource(context, android.R.drawable.ic_menu_copy),
+            "Copy path",
+            pending
+        ).build()
+        chooser.putExtra(Intent.EXTRA_CHOOSER_CUSTOM_ACTIONS, arrayOf(action))
+    }
+    context.startActivity(chooser)
+}
+
+/** Copies the shared file path(s) from the chooser custom action. */
+class CopyPathReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val paths = intent.getStringExtra(EXTRA_PATHS) ?: return
+        copyPathToClipboard(context, paths)
+    }
+
+    companion object {
+        const val EXTRA_PATHS = "com.hizvoice.filemanger.extra.PATHS"
+    }
+}
+
+fun copyPathToClipboard(context: Context, paths: String) {
+    val clipboard = context.getSystemService(ClipboardManager::class.java)
+    clipboard?.setPrimaryClip(ClipData.newPlainText("path", paths))
+    Toast.makeText(context, "Path copied", Toast.LENGTH_SHORT).show()
 }
 
 private fun mimeTypeOf(file: File): String {

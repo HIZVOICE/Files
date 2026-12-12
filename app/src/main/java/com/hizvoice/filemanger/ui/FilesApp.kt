@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -64,7 +65,8 @@ import java.io.File
 private enum class Tab(val label: String, val icon: ImageVector) {
     BROWSE("Browse", Icons.Filled.Folder),
     RECENT("Recent", Icons.Filled.Schedule),
-    CLEAN("Clean", Icons.Filled.CleaningServices)
+    CLEAN("Clean", Icons.Filled.CleaningServices),
+    TOOLS("Tools", Icons.Filled.Build)
 }
 
 /**
@@ -154,6 +156,8 @@ fun FilesApp(
     // connections, WiFi share, FTP, downloads) instead of the old
     // FTP-only screen. Callback name onOpenFtp kept in BrowseScreen.
     var showNetwork by remember { mutableStateOf(false) }
+    // V1.4.1: Tools tab -> Browse requests (bookmarks/remount/root).
+    var browseRequest by remember { mutableStateOf<String?>(null) }
     var openConnection by remember { mutableStateOf<SavedConnection?>(null) }
 
     val textFile = openTextFile
@@ -436,7 +440,9 @@ fun FilesApp(
                     onOpenFtp = { showNetwork = true },
                     onOpenSystem = { systemPage = it },
                     jumpDir = browseJumpDir,
-                    onJumpConsumed = { browseJumpDir = null }
+                    onJumpConsumed = { browseJumpDir = null },
+                    openRequest = browseRequest,
+                    onOpenRequestConsumed = { browseRequest = null }
                 )
                 Tab.RECENT -> RecentScreen(
                     handlers = handlers,
@@ -444,6 +450,15 @@ fun FilesApp(
                 )
                 Tab.CLEAN -> CleanScreen(
                     onBarVisibilityChange = { barVisible = it }
+                )
+                Tab.TOOLS -> com.hizvoice.filemanger.ui.tools.ToolsScreen(
+                    onOpenSystem = { systemPage = it },
+                    onOpenNetwork = { showNetwork = true },
+                    onBrowseRequest = { request ->
+                        tab = Tab.BROWSE
+                        browseRequest = request
+                    },
+                    onOpenSettings = { showSettings = true }
                 )
             }
         }

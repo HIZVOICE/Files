@@ -57,6 +57,11 @@
             </intent-filter>
         </activity>
 
+        <!-- V1.4.1: Copy path custom action inside system share chooser. -->
+        <receiver
+            android:name=".ui.share.CopyPathReceiver"
+            android:exported="false" />
+
         <!-- Per-file Share: content:// URIs for ACTION_SEND (system sheet,
              incl. Quick Share when available). -->
         <provider
