@@ -16,12 +16,29 @@ data class RootResult(val exitCode: Int, val output: String) {
 /** Mode/owner facts for Properties on root paths. */
 data class RootStatInfo(val mode: String, val owner: String, val group: String)
 
+/** Outcome of the root grant check, with human-readable detail. */
+data class RootCheck(val granted: Boolean, val detail: String)
+
 /**
- * Root shell (V1.0.3) — a small persistent `su` process, no extra
- * dependency. Root is OFF by default (Settings toggle) and nothing
- * here runs unless the user enabled root mode and the `su` grant
- * check passed (FinaSU/Magisk prompt). Commands are single-quoted
- * via [quote] so paths with spaces or quotes cannot break out.
+ * Root shell (V1.0.3, manager-agnostic since V1.0.5) — a small
+ * persistent `su` process, no extra dependency. Root is OFF by
+ * default (Settings toggle) and nothing here runs unless the user
+ * enabled root mode and the grant check passed.
+ *
+ * Manager-agnostic by design (Hizvoice: "work on all root just by
+ * checking root permission not manager"): no manager detection, no
+ * manager-specific paths or wording — root is present iff a `su`
+ * invocation actually executes and reports uid=0. That covers
+ * Magisk, KernelSU, SukiSU Nova, FinaSU and APatch alike.
+ *
+ * Why candidates: KernelSU-family root (incl. SukiSU Nova) serves
+ * /system/bin/su through a kernel execve hook rather than a real
+ * file, so a bare PATH lookup for "su" can fail ("inaccessible or
+ * not found") even for granted apps, while execve of the absolute
+ * path works. FinaSU/Magisk install a real su binary. We therefore
+ * try absolute paths first, then PATH, and remember what worked.
+ * Commands are single-quoted via [quote] so paths with spaces or
+ * quotes cannot break out.
  *
  * Protocol: each exec writes the script, then an
  * `echo __FILES_DONE__$?` line; output is read until that marker
@@ -38,6 +55,19 @@ object RootShell {
 
     @Volatile
     private var verified: Boolean = false
+
+    // The su invocation that actually produced uid=0 on this phone
+    // (candidate path + mode), remembered for the persistent shell.
+    @Volatile
+    private var workingSu: List<String>? = null
+
+    /** su candidates, absolute paths first (see class doc). */
+    val SU_CANDIDATES: List<String> =
+        listOf("/system/bin/su", "/system/xbin/su", "su")
+
+    /** True when `id` output reports uid 0 (any root manager). */
+    fun parseUidZero(output: String): Boolean =
+        Regex("uid=0(\(|\s|$)").containsMatchIn(output)
 
     /** True once a `su` check returned uid=0 in this process. */
     fun isVerified(): Boolean = verified
@@ -60,12 +90,10 @@ object RootShell {
         verified = false
     }
 
-    private fun ensureProcessLocked(): Boolean {
-        val current = process
-        if (current != null && current.isAlive && writer != null && reader != null) return true
+    private fun startShellLocked(command: List<String>): Boolean {
         destroyLocked()
         return try {
-            val started = ProcessBuilder("su")
+            val started = ProcessBuilder(command)
                 .redirectErrorStream(true)
                 .start()
             process = started
@@ -73,10 +101,35 @@ object RootShell {
             reader = BufferedReader(InputStreamReader(started.inputStream))
             true
         } catch (_: Exception) {
-            // No su binary (unrooted phone) or exec refused.
             destroyLocked()
             false
         }
+    }
+
+    private fun ensureProcessLocked(): Boolean {
+        val current = process
+        if (current != null && current.isAlive && writer != null && reader != null) return true
+        // Prefer the invocation proven by the grant check; otherwise
+        // probe candidates (interactive su, then su -c sh — some
+        // managers' su only behaves with an explicit command).
+        val attempts = mutableListOf<List<String>>()
+        workingSu?.let { attempts.add(it) }
+        for (candidate in SU_CANDIDATES) {
+            attempts.add(listOf(candidate))
+            attempts.add(listOf(candidate, "-c", "sh"))
+        }
+        for (command in attempts.distinct()) {
+            if (!startShellLocked(command)) continue
+            // Probe: the shell must answer the marker protocol.
+            val probe = execLocked("id", timeoutMs = 10_000)
+            if (probe.ok && parseUidZero(probe.output)) {
+                workingSu = command
+                verified = true
+                return true
+            }
+            destroyLocked()
+        }
+        return false
     }
 
     /**
@@ -85,7 +138,14 @@ object RootShell {
      * on the root manager's grant prompt).
      */
     fun exec(script: String, timeoutMs: Long = 15_000): RootResult = synchronized(lock) {
-        if (!ensureProcessLocked()) return RootResult(-2, "su unavailable")
+        if (!ensureProcessLocked()) {
+            return RootResult(-2, "su unavailable (no candidate produced uid=0)")
+        }
+        execLocked(script, timeoutMs)
+    }
+
+    /** Marker-protocol exec on the already-started shell. Caller holds [lock]. */
+    private fun execLocked(script: String, timeoutMs: Long): RootResult {
         val w = writer!!
         val r = reader!!
         try {
@@ -123,15 +183,82 @@ object RootShell {
         RootResult(-1, "su timed out")
     }
 
+    fun checkRoot(): Boolean = checkRootDetailed().granted
+
     /**
-     * Root grant check: runs `id` and requires uid=0. The first
-     * call triggers the root manager's prompt (FinaSU), hence the
-     * generous timeout.
+     * Manager-agnostic grant check: root exists iff some `su`
+     * invocation executes `id` and reports uid=0. Tries one-shot
+     * `su -c id` per candidate (absolute paths first), then the
+     * persistent-shell probe. The first attempt may sit on the
+     * root manager's grant prompt, hence the generous timeout.
+     * Detail carries the real failure (candidate, exit, output
+     * snippet) so Settings can show it instead of guessing.
      */
-    fun checkRoot(): Boolean {
-        val result = exec("id", timeoutMs = 30_000)
-        verified = result.ok && result.output.contains("uid=0")
-        return verified
+    fun checkRootDetailed(): RootCheck {
+        val failures = mutableListOf<String>()
+        for ((index, candidate) in SU_CANDIDATES.withIndex()) {
+            val timeout = if (index == 0) 30_000L else 10_000L
+            val result = runOneShot(listOf(candidate, "-c", "id"), timeout)
+            if (result.ok && parseUidZero(result.output)) {
+                // Prove the persistent shell form too, so root mode
+                // does not enable only to fail on first use.
+                synchronized(lock) {
+                    workingSu = listOf(candidate)
+                    destroyLocked()
+                }
+                val shellOk = synchronized(lock) { ensureProcessLocked() }
+                verified = shellOk
+                return if (shellOk) {
+                    RootCheck(true, "uid=0 via $candidate")
+                } else {
+                    RootCheck(
+                        false,
+                        "su -c id gave uid=0 via $candidate but the " +
+                            "interactive root shell did not answer"
+                    )
+                }
+            }
+            failures.add(
+                "$candidate: exit ${result.exitCode}" +
+                    result.output.trim().take(120)
+                        .takeIf { it.isNotEmpty() }
+                        ?.let { " — $it" }.orEmpty()
+            )
+        }
+        verified = false
+        return RootCheck(false, failures.joinToString("; "))
+    }
+
+    /** One-shot command with timeout; output merged stdout+stderr. */
+    private fun runOneShot(command: List<String>, timeoutMs: Long): RootResult {
+        val started = try {
+            ProcessBuilder(command).redirectErrorStream(true).start()
+        } catch (e: Exception) {
+            return RootResult(-2, e.message ?: "exec refused")
+        }
+        val output = StringBuilder()
+        val readerThread = Thread {
+            try {
+                started.inputStream.bufferedReader().forEachLine { line ->
+                    synchronized(output) { output.append(line).append('\n') }
+                }
+            } catch (_: Exception) {
+                // Stream closed on destroy; output so far stands.
+            }
+        }
+        readerThread.isDaemon = true
+        readerThread.start()
+        val finished = try {
+            started.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            false
+        }
+        if (!finished) {
+            started.destroyForcibly()
+            return RootResult(-1, "timed out after ${timeoutMs / 1000}s")
+        }
+        readerThread.join(1_000)
+        return RootResult(started.exitValue(), synchronized(output) { output.toString() })
     }
 
     /**

@@ -73,16 +73,16 @@ fun SettingsScreen(
         rootChecking = true
         rootMessage = "Checking root — approve the prompt from your root manager…"
         scope.launch {
-            val granted = withContext(Dispatchers.IO) { RootShell.checkRoot() }
+            val check = withContext(Dispatchers.IO) { RootShell.checkRootDetailed() }
             rootChecking = false
-            if (granted) {
+            if (check.granted) {
                 rootEnabled = true
                 Settings.setRootEnabled(context, true)
-                rootMessage = "Root granted. The Root chip is now in Browse → Categories."
+                rootMessage = "Root granted (${check.detail}). The Root chip is now in Browse → Categories."
             } else {
                 rootEnabled = false
                 Settings.setRootEnabled(context, false)
-                rootMessage = "Root not available — grant Files in your root manager (FinaSU), then try again."
+                rootMessage = "Root not available — grant Files in your root manager, then try again. (${check.detail})"
             }
         }
     }

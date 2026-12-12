@@ -106,7 +106,14 @@ object ArchiveSupport {
                             path = normalize(e.name),
                             isDirectory = e.isDirectory,
                             size = if (e.isDirectory) 0L else e.size.coerceAtLeast(0L),
-                            modifiedMs = e.lastModifiedDate?.time ?: 0L
+                            // getLastModifiedDate() throws when the
+                            // entry carries no timestamp (commons-
+                            // compress 1.21) — guard with has*.
+                            modifiedMs = if (e.hasLastModifiedDate()) {
+                                e.lastModifiedDate.time
+                            } else {
+                                0L
+                            }
                         )
                     )
                 }
