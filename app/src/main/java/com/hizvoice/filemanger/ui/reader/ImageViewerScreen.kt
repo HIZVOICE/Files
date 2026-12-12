@@ -279,7 +279,7 @@ private fun readExifBasics(file: File): String {
             ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
         val make = exif.getAttribute(ExifInterface.TAG_MAKE)
         val model = exif.getAttribute(ExifInterface.TAG_MODEL)
-        val iso = exif.getAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY)
+        val iso = exif.getAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS)
         val exposure = exif.getAttribute(ExifInterface.TAG_EXPOSURE_TIME)
         val fNumber = exif.getAttribute(ExifInterface.TAG_F_NUMBER)
         buildString {
