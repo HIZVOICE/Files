@@ -18,7 +18,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.max
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -110,6 +110,7 @@ fun Modifier.dragSelectList(
     onDragEnd: () -> Unit = {}
 ): Modifier {
     val haptic = LocalHapticFeedback.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val enabledState = rememberUpdatedState(enabled)
     val totalCountState = rememberUpdatedState(totalCount)
     val columnsState = rememberUpdatedState(columns)
@@ -121,6 +122,7 @@ fun Modifier.dragSelectList(
     return this.pointerInput(state, haptic) {
         val gapTolerancePx = GAP_TOLERANCE.toPx()
         dragSelectLoop(
+            scope = scope,
             haptic = haptic,
             enabled = { enabledState.value },
             indexAt = { position, snap ->
@@ -163,6 +165,7 @@ fun Modifier.dragSelectGrid(
     onDragEnd: () -> Unit = {}
 ): Modifier {
     val haptic = LocalHapticFeedback.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val enabledState = rememberUpdatedState(enabled)
     val totalCountState = rememberUpdatedState(totalCount)
     val isSelectedState = rememberUpdatedState(isSelected)
@@ -172,6 +175,7 @@ fun Modifier.dragSelectGrid(
     return this.pointerInput(state, haptic) {
         val gapTolerancePx = GAP_TOLERANCE.toPx()
         dragSelectLoop(
+            scope = scope,
             haptic = haptic,
             enabled = { enabledState.value },
             indexAt = { position, snap ->
@@ -307,6 +311,7 @@ private fun gridIndexAt(
  * scrolling or clicking on release.
  */
 private suspend fun PointerInputScope.dragSelectLoop(
+    scope: CoroutineScope,
     haptic: HapticFeedback,
     enabled: () -> Boolean,
     indexAt: (position: Offset, snap: Boolean) -> Int?,
@@ -362,14 +367,14 @@ private suspend fun PointerInputScope.dragSelectLoop(
             }
 
             try {
-                coroutineScope {
+                run {
                     // Edge auto-scroll: while the finger sits in an
                     // edge zone, scroll proportionally to proximity
                     // and re-map the still finger to whatever item
                     // slid under it. Only this child scrolls; the
                     // drag loop below stays the single awaiter of
                     // pointer events.
-                    val autoScroll = launch {
+                    val autoScroll = scope.launch {
                         while (isActive) {
                             delay(16)
                             val y = lastPosition.y
