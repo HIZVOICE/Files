@@ -412,7 +412,8 @@ object ArchiveSupport {
         return org.tukaani.xz.LZMAInputStream(
             BufferedInputStream(raw, 64 * 1024),
             dictSize.coerceAtLeast(4096),
-            props[0]
+            props[0],
+            org.tukaani.xz.ArrayCache.getDefaultCache()
         )
     }
 }

@@ -829,7 +829,6 @@ fun BrowseScreen(
                                     onShare = { shareSmart(selected.toList()) },
                                     onDelete = { deleteTargets = selected.toList() },
                                     onClear = { selected.clear() },
-                onTools = { showSelectionTools = true },
                                     onTools = { showSelectionTools = true },
                                     modifier = Modifier
                                         .align(Alignment.BottomCenter)
