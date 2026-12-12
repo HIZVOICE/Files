@@ -21,7 +21,32 @@ android {
         versionName = "1.3.0"
     }
 
+    // V1.3.0 fixed signing key (Hizvoice: uninstall before every
+    // update because each CI runner minted a fresh debug key).
+    // CI decodes the repo-secret keystore and exports
+    // FILES_KEYSTORE_PATH / FILES_KEYSTORE_PASSWORD; debug AND
+    // release sign with the SAME fixed key, so updates install
+    // over. Local builds without the env keep the debug key.
+    // Cert SHA-256: 609d1bb27866abc737fb14de53a3724dd3ed1541591bd420e519d799811c49ec
+    signingConfigs {
+        create("fixed") {
+            val ksPath = System.getenv("FILES_KEYSTORE_PATH")
+            if (!ksPath.isNullOrBlank()) {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("FILES_KEYSTORE_PASSWORD")
+                keyAlias = "files"
+                keyPassword = System.getenv("FILES_KEYSTORE_PASSWORD")
+                storeType = "PKCS12"
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (!System.getenv("FILES_KEYSTORE_PATH").isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("fixed")
+            }
+        }
         release {
             // R8 full mode (AGP 8+ default): shrink + obfuscate code and
             // resources. Same versionCode/versionName as debug — this is
@@ -30,11 +55,15 @@ android {
             // runtime install inside the emulator watchdog window.
             isMinifyEnabled = true
             isShrinkResources = true
-            // Debug signing for now so the release APK installs over the
-            // debug build already on the phone. A proper release keystore
-            // is a later decision — switching keys later means uninstall
-            // + reinstall, so it should be chosen deliberately.
-            signingConfig = signingConfigs.getByName("debug")
+            // Fixed key when CI provides it (installs over debug and
+            // over previous releases); debug key only for local builds.
+            signingConfig = if (
+                !System.getenv("FILES_KEYSTORE_PATH").isNullOrBlank()
+            ) {
+                signingConfigs.getByName("fixed")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -139,6 +168,10 @@ dependencies {
     // R8: apksig reflection keeps + CI mapping gate.
     implementation("com.android.tools.build:apksig:8.7.3")
     implementation("androidx.biometric:biometric:1.1.0")
+    // Self-signed cert generation for the APK editor key (also
+    // pulled transitively by sshj/smbj; explicit for compile).
+    implementation("org.bouncycastle:bcprov-jdk18on:1.80")
+    implementation("org.bouncycastle:bcpkix-jdk18on:1.80")
 
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")

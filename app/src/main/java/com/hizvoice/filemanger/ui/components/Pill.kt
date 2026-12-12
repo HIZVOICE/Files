@@ -105,3 +105,18 @@ fun PillItem(
         )
     }
 }
+
+/** Trailing-lambda form: PillButton("Label") { ... } */
+@Composable
+fun PillButton(
+    label: String,
+    filled: Boolean = false,
+    destructive: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    PillButton(
+        label = label, onClick = onClick, filled = filled,
+        destructive = destructive, enabled = enabled
+    )
+}

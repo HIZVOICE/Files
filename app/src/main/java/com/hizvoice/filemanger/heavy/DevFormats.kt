@@ -394,7 +394,7 @@ fun repackBoot(
             writePadded(kernelBytes, 4096)
             writePadded(ramdiskBytes, 4096)
             info.parts.firstOrNull { it.name == "signature" }?.let { sig ->
-                out.write(readAt(src, it.offset, it.size.toInt()))
+                out.write(readAt(src, sig.offset, sig.size.toInt()))
             }
         } else {
             putU32(header, 8, kernelBytes.size.toLong())

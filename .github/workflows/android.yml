@@ -30,6 +30,21 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
+      # V1.3.0 fixed signing key: decode the repo-secret keystore so
+      # debug + release sign with the SAME key on every runner
+      # (updates install over; no uninstall per build).
+      - name: Decode fixed signing keystore
+        env:
+          FILES_KEYSTORE_B64: ${{ secrets.FILES_KEYSTORE_B64 }}
+          FILES_KEYSTORE_PASSWORD: ${{ secrets.FILES_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$FILES_KEYSTORE_B64" ]; then
+            echo "FILES_KEYSTORE_B64 secret missing" >&2; exit 1
+          fi
+          echo "$FILES_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/files.p12"
+          echo "FILES_KEYSTORE_PATH=$RUNNER_TEMP/files.p12" >> "$GITHUB_ENV"
+          echo "FILES_KEYSTORE_PASSWORD=$FILES_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+
       - name: Unit tests (payload extraction fixture)
         run: ./gradlew testDebugUnitTest --stacktrace
 
@@ -91,6 +106,24 @@ jobs:
             fi
           done
           exit $fail
+
+      # Cert gate: both APKs must carry the fixed cert, forever.
+      - name: Verify fixed signing cert on both APKs
+        run: |
+          EXPECTED=609d1bb27866abc737fb14de53a3724dd3ed1541591bd420e519d799811c49ec
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          for apk in app/build/outputs/apk/debug/app-debug.apk \
+                     app/build/outputs/apk/release/app-release.apk; do
+            digest=$("$APKSIGNER" verify --print-certs "$apk" \
+              | grep -i "SHA-256 digest" | head -1 \
+              | sed 's/.*: //' | tr -d ' \r')
+            echo "$apk cert SHA-256: $digest"
+            if [ "$digest" != "$EXPECTED" ]; then
+              echo "CERT MISMATCH on $apk (expected $EXPECTED)" >&2
+              exit 1
+            fi
+          done
+          echo "fixed cert verified on debug + release"
 
       - name: Upload release APK
         uses: actions/upload-artifact@v4
