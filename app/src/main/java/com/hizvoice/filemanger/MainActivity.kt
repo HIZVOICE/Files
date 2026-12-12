@@ -45,11 +45,11 @@ class MainActivity : ComponentActivity() {
                     dynamicColor = dynamicColor,
                     onThemeModeChange = { mode ->
                         themeMode = mode
-                        Settings.setThemeMode(this, mode)
+                        Settings.setThemeMode(this@MainActivity, mode)
                     },
                     onDynamicColorChange = { enabled ->
                         dynamicColor = enabled
-                        Settings.setDynamicColor(this, enabled)
+                        Settings.setDynamicColor(this@MainActivity, enabled)
                     }
                 )
                 }
