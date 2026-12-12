@@ -47,9 +47,23 @@ object TrashRepository {
     private fun sanitize(value: String): String =
         value.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
 
-    private fun totalSize(file: File): Long =
-        if (file.isDirectory) file.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-        else file.length()
+    private fun totalSize(file: File): Long {
+        if (!file.isDirectory) return file.length()
+        // Manual stack walk: walkTopDown can silently yield nothing
+        // on unreadable subfolders, which read as a false 0 B.
+        var sum = 0L
+        val stack = ArrayDeque<File>()
+        stack.add(file)
+        while (stack.isNotEmpty()) {
+            val dir = stack.removeLast()
+            val children = try { dir.listFiles() } catch (_: Exception) { null }
+                ?: continue
+            for (child in children) {
+                if (child.isDirectory) stack.add(child) else sum += child.length()
+            }
+        }
+        return sum
+    }
 
     private fun copyRecursively(src: File, dest: File): Boolean = try {
         if (src.isDirectory) {
@@ -202,8 +216,18 @@ object TrashRepository {
                 // size was missing/zero (root-trashed folders, old
                 // metadata). Recompute recursively from the stored
                 // copy so the real size always shows.
-                if (item.isDirectory || item.sizeBytes == 0L) {
-                    item.copy(sizeBytes = totalSize(item.trashedFile))
+                // Trust the stored copy on disk over old metadata:
+                // a folder whose meta flag/size was wrong (pre-V1.0.9
+                // entries) still gets its real recursive size. Keep
+                // the stored size only if recompute finds nothing
+                // but metadata claimed bytes (unreadable copy).
+                val actualDir = item.trashedFile.isDirectory
+                if (actualDir || item.isDirectory || item.sizeBytes == 0L) {
+                    val recomputed = totalSize(item.trashedFile)
+                    item.copy(
+                        sizeBytes = if (recomputed > 0L) recomputed else item.sizeBytes,
+                        isDirectory = actualDir || item.isDirectory
+                    )
                 } else item
             }
             .sortedByDescending { it.deletedAtMillis }

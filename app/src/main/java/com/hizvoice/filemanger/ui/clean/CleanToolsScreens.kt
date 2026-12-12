@@ -10,12 +10,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -129,27 +131,41 @@ fun TrashScreen(onBack: () -> Unit) {
                 style = MaterialTheme.typography.bodyMedium
             )
             Spacer(modifier = Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "${items.size} item(s) · " +
-                        FileEntry.formatSize(items.sumOf { it.sizeBytes }),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Text(
+                "${items.size} item(s) · " +
+                    FileEntry.formatSize(items.sumOf { it.sizeBytes }),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            // V1.1.0 (Hizvoice): Grid toggle + Empty all are pill
+            // buttons like Restore/Delete, not plain text links.
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        grid = !grid
+                        com.hizvoice.filemanger.data.Settings.setViewMode(
+                            context,
+                            if (grid) com.hizvoice.filemanger.data.ViewMode.GRID
+                            else com.hizvoice.filemanger.data.ViewMode.LIST
+                        )
+                    },
+                    shape = RoundedCornerShape(50),
                     modifier = Modifier.weight(1f)
-                )
-                TextButton(onClick = {
-                    grid = !grid
-                    com.hizvoice.filemanger.data.Settings.setViewMode(
-                        context,
-                        if (grid) com.hizvoice.filemanger.data.ViewMode.GRID
-                        else com.hizvoice.filemanger.data.ViewMode.LIST
-                    )
-                }) { Text(if (grid) "List" else "Grid") }
-                if (items.isNotEmpty()) {
-                    TextButton(onClick = { confirmEmpty = true }) {
-                        Text("Empty all", color = MaterialTheme.colorScheme.error)
-                    }
-                }
+                ) { Text(if (grid) "List" else "Grid") }
+                Button(
+                    onClick = { confirmEmpty = true },
+                    enabled = items.isNotEmpty(),
+                    shape = RoundedCornerShape(50),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer
+                    ),
+                    modifier = Modifier.weight(1f)
+                ) { Text("Empty all") }
             }
             message?.let {
                 Text(
@@ -264,11 +280,13 @@ fun TrashScreen(onBack: () -> Unit) {
                     Button(
                         onClick = { restoreSelected() },
                         enabled = selected.isNotEmpty(),
+                        shape = RoundedCornerShape(50),
                         modifier = Modifier.weight(1f)
                     ) { Text("Restore") }
                     OutlinedButton(
                         onClick = { confirmDeleteSelected = true },
                         enabled = selected.isNotEmpty(),
+                        shape = RoundedCornerShape(50),
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("Delete", color = MaterialTheme.colorScheme.error)
@@ -355,7 +373,7 @@ private fun TrashRow(item: TrashItem, checked: Boolean, onToggle: () -> Unit) {
             Column(modifier = Modifier.weight(1f).padding(start = 12.dp)) {
                 Text(item.name, style = MaterialTheme.typography.titleSmall, maxLines = 1)
                 Text(
-                    "${item.sizeText} · From: ${item.originalPath}",
+                    "${if (item.isDirectory && item.sizeBytes == 0L) "Empty folder" else item.sizeText} · From: ${item.originalPath}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
@@ -390,7 +408,8 @@ private fun TrashGridCell(
             Spacer(modifier = Modifier.height(6.dp))
             Text(item.name, style = MaterialTheme.typography.bodySmall, maxLines = 2)
             Text(
-                item.sizeText,
+                if (item.isDirectory && item.sizeBytes == 0L) "Empty folder"
+                else item.sizeText,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
