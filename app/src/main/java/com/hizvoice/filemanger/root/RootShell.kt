@@ -67,7 +67,7 @@ object RootShell {
 
     /** True when `id` output reports uid 0 (any root manager). */
     fun parseUidZero(output: String): Boolean =
-        Regex("uid=0(\(|\s|$)").containsMatchIn(output)
+        Regex("uid=0(\\(|\\s|$)").containsMatchIn(output)
 
     /** True once a `su` check returned uid=0 in this process. */
     fun isVerified(): Boolean = verified
@@ -180,7 +180,7 @@ object RootShell {
         // Timed out or the shell died mid-command: drop it so the
         // next exec starts clean instead of reading stale output.
         destroyLocked()
-        RootResult(-1, "su timed out")
+        return RootResult(-1, "su timed out")
     }
 
     fun checkRoot(): Boolean = checkRootDetailed().granted
