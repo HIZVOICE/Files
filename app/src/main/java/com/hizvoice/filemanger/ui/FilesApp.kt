@@ -122,6 +122,9 @@ fun FilesApp(
     var openStructuredFile by remember { mutableStateOf<File?>(null) }
     var openHexFile by remember { mutableStateOf<File?>(null) }
     var openDiff by remember { mutableStateOf<Pair<File, File>?>(null) }
+    var openApkFile by remember { mutableStateOf<File?>(null) }
+    var openDbFile by remember { mutableStateOf<File?>(null) }
+    var systemPage by remember { mutableStateOf<String?>(null) }
 
     val handlers = OpenHandlers(
         onText = { openTextFile = it },
@@ -133,7 +136,9 @@ fun FilesApp(
         onImage = { file, queue -> openImage = queue to file },
         onStructured = { openStructuredFile = it },
         onHex = { openHexFile = it },
-        onCompare = { a, b -> openDiff = a to b }
+        onCompare = { a, b -> openDiff = a to b },
+        onApk = { openApkFile = it },
+        onDatabase = { openDbFile = it }
     )
     var barVisible by remember { mutableStateOf(true) }
     var showSettings by remember { mutableStateOf(false) }
@@ -238,6 +243,56 @@ fun FilesApp(
         return
     }
 
+    val apkFile = openApkFile
+    if (apkFile != null) {
+        BackHandler { openApkFile = null }
+        com.hizvoice.filemanger.ui.system.ApkViewerScreen(
+            file = apkFile,
+            onBack = { openApkFile = null },
+            onInstallBundle = { openApkFile = null; installSplitFile = it }
+        )
+        return
+    }
+
+    val dbFile = openDbFile
+    if (dbFile != null) {
+        BackHandler { openDbFile = null }
+        com.hizvoice.filemanger.ui.system.SqliteViewerScreen(
+            file = dbFile,
+            onBack = { openDbFile = null }
+        )
+        return
+    }
+
+    when (systemPage) {
+        "apps" -> {
+            BackHandler { systemPage = null }
+            com.hizvoice.filemanger.ui.system.AppManagerScreen(
+                onBack = { systemPage = null }
+            )
+            return
+        }
+        "storage" -> {
+            BackHandler { systemPage = null }
+            com.hizvoice.filemanger.ui.system.StorageAnalyzerScreen(
+                onBack = { systemPage = null },
+                onOpenFolder = { dir ->
+                    systemPage = null
+                    tab = Tab.BROWSE
+                    browseJumpDir = dir
+                }
+            )
+            return
+        }
+        "dual" -> {
+            BackHandler { systemPage = null }
+            com.hizvoice.filemanger.ui.system.DualPaneScreen(
+                onBack = { systemPage = null }
+            )
+            return
+        }
+    }
+
     if (showSettings) {
         BackHandler { showSettings = false }
         SettingsScreen(
@@ -279,6 +334,7 @@ fun FilesApp(
                     onBarVisibilityChange = { barVisible = it },
                     onOpenSettings = { showSettings = true },
                     onOpenFtp = { showFtp = true },
+                    onOpenSystem = { systemPage = it },
                     jumpDir = browseJumpDir,
                     onJumpConsumed = { browseJumpDir = null }
                 )

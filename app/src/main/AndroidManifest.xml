@@ -22,6 +22,8 @@
     <!-- V1.0.2: media playback foreground service (background audio). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- V1.1.0 app manager: list installed apps. -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <!-- FTP share (per-file Share): find the Wi-Fi address to serve on. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />

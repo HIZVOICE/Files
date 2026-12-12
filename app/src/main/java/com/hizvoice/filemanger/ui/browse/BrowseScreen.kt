@@ -160,6 +160,7 @@ fun BrowseScreen(
     onBarVisibilityChange: (Boolean) -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onOpenFtp: () -> Unit = {},
+    onOpenSystem: (String) -> Unit = {},
     jumpDir: File? = null,
     onJumpConsumed: () -> Unit = {}
 ) {
@@ -235,6 +236,7 @@ fun BrowseScreen(
     var batchRenameTargets by remember { mutableStateOf<List<File>?>(null) }
     var splitMergeTarget by remember { mutableStateOf<File?>(null) }
     var showBookmarks by remember { mutableStateOf(false) }
+    var symlinkTarget by remember { mutableStateOf<FileEntry?>(null) }
     var showRemount by remember { mutableStateOf(false) }
     var permissionTarget by remember { mutableStateOf<File?>(null) }
     var showSelectionTools by remember { mutableStateOf(false) }
@@ -569,6 +571,7 @@ fun BrowseScreen(
         onCompare = { compareFirst = entry.file },
         onCompress = { compressSources = listOf(entry.file) },
         onSplitMerge = { splitMergeTarget = entry.file },
+        onSymlink = { symlinkTarget = entry },
         onBookmark = {
             val path = entry.file.absolutePath
             val current = Settings.bookmarks(context)
@@ -698,6 +701,27 @@ fun BrowseScreen(
                             Icon(Icons.Filled.Settings, contentDescription = null)
                             Text(
                                 "Remount partitions (root)",
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier.padding(start = 16.dp)
+                            )
+                        }
+                        HorizontalDivider()
+                    }
+                    listOf(
+                        "apps" to "App manager",
+                        "storage" to "Storage analyzer",
+                        "dual" to "Dual pane"
+                    ).forEach { (key, label) ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showTopSheet = false; onOpenSystem(key) }
+                                .padding(vertical = 16.dp)
+                        ) {
+                            Icon(Icons.Filled.Settings, contentDescription = null)
+                            Text(
+                                label,
                                 style = MaterialTheme.typography.bodyLarge,
                                 modifier = Modifier.padding(start = 16.dp)
                             )
@@ -1525,6 +1549,14 @@ fun BrowseScreen(
             onMessage = { showMessage(it) }
         )
     }
+    symlinkTarget?.let { entry ->
+        com.hizvoice.filemanger.ui.system.SymlinkDialog(
+            entry = entry,
+            rootEnabled = rootEnabled,
+            onDismiss = { symlinkTarget = null },
+            onMessage = { showMessage(it); refresh() }
+        )
+    }
     if (showRemount) {
         RemountDialog(
             onDismiss = { showRemount = false },
@@ -1718,7 +1750,9 @@ internal data class RowActions(
     // V1.0.9 editors.
     val onEdit: () -> Unit = {},
     val onHex: () -> Unit = {},
-    val onCompare: () -> Unit = {}
+    val onCompare: () -> Unit = {},
+    // V1.1.0 system stage.
+    val onSymlink: () -> Unit = {}
 )
 
 @Composable
@@ -1873,7 +1907,10 @@ data class OpenHandlers(
     // V1.0.9 editors stage.
     val onStructured: (File) -> Unit = {},
     val onHex: (File) -> Unit = {},
-    val onCompare: (File, File) -> Unit = { _, _ -> }
+    val onCompare: (File, File) -> Unit = { _, _ -> },
+    // V1.1.0 system stage: APK viewer + SQLite viewer.
+    val onApk: (File) -> Unit = {},
+    val onDatabase: (File) -> Unit = {}
 )
 
 /**
@@ -1900,35 +1937,12 @@ internal fun openFile(
             onInfo("${entry.name} — RAR archives are not supported yet. Use ⋮ → Open with meanwhile.")
         entry.extension in setOf("gz", "xz", "bz2") ->
             onInfo("${entry.name} — single-file compression has no built-in viewer yet. Use ⋮ → Open with meanwhile.")
-        entry.extension == "apk" -> {
-            if (!Permissions.canInstallUnknownApps(context)) {
-                onInfo("Allow Files to install unknown apps, then tap the APK again.")
-                context.startActivity(Permissions.installUnknownAppsIntent(context))
-            } else {
-                try {
-                    val uri = FileProvider.getUriForFile(
-                        context, "${context.packageName}.fileprovider", entry.file
-                    )
-                    val intent = Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(uri, "application/vnd.android.package-archive")
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    context.startActivity(intent)
-                } catch (_: ActivityNotFoundException) {
-                    onInfo("No installer found for ${entry.name}.")
-                } catch (_: IllegalArgumentException) {
-                    onInfo("Cannot install ${entry.name} from this location.")
-                }
-            }
-        }
-        entry.extension in setOf("xapk", "apks", "apkm") -> {
-            if (!Permissions.canInstallUnknownApps(context)) {
-                onInfo("Allow Files to install unknown apps, then tap the file again.")
-                context.startActivity(Permissions.installUnknownAppsIntent(context))
-            } else {
-                handlers.onInstallSplit(entry.file)
-            }
-        }
+        // V1.1.0: APK/bundle tap opens the viewer (info first,
+        // Install button inside) instead of installing blind.
+        entry.extension == "apk" -> handlers.onApk(entry.file)
+        entry.extension in setOf("xapk", "apks", "apkm") -> handlers.onApk(entry.file)
+        entry.extension in setOf("db", "sqlite", "sqlite3", "db3") ->
+            handlers.onDatabase(entry.file)
         entry.extension == "pdf" -> handlers.onPdf(entry.file)
         com.hizvoice.filemanger.ui.reader.isImageFile(entry.file) ->
             handlers.onImage(
@@ -2103,6 +2117,9 @@ internal fun FileRow(
                         ActionChip("Bookmark") {
                             showActions = false; actions.onBookmark()
                         }
+                    }
+                    ActionChip("Symlink") {
+                        showActions = false; actions.onSymlink()
                     }
                 }
                 Spacer(modifier = Modifier.height(24.dp))
@@ -2282,6 +2299,7 @@ internal fun ActionChipSheet(
                 if (entry.isDirectory) {
                     ActionChip("Bookmark") { onDismiss(); actions.onBookmark() }
                 }
+                ActionChip("Symlink") { onDismiss(); actions.onSymlink() }
             }
             Spacer(modifier = Modifier.height(24.dp))
         }
