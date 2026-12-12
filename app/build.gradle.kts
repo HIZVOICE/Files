@@ -18,7 +18,18 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // R8 full mode (AGP 8+ default): shrink + obfuscate code and
+            // resources. Same versionCode/versionName as debug — this is
+            // the same V1.0.3, just a much smaller artifact (debug is
+            // 67.7 MB; target ~15-25 MB) for WhatsApp delivery and for
+            // runtime install inside the emulator watchdog window.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            // Debug signing for now so the release APK installs over the
+            // debug build already on the phone. A proper release keystore
+            // is a later decision — switching keys later means uninstall
+            // + reinstall, so it should be chosen deliberately.
+            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
