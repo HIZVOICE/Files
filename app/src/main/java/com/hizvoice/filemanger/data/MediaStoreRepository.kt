@@ -55,6 +55,11 @@ object MediaStoreRepository {
     ): List<FileEntry> {
         val out = mutableListOf<FileEntry>()
         val nomediaCache = mutableMapOf<String, Boolean>()
+        // MediaStore can hold duplicate rows for one path (stale
+        // scan + rescan, SD + internal views of the same file).
+        // Duplicates waste thumbnail work and inflate counts, so
+        // each absolute path is admitted once, here at the source.
+        val seenPaths = HashSet<String>()
         try {
             context.contentResolver.query(
                 uri, PROJECTION, selection, args,
@@ -63,17 +68,28 @@ object MediaStoreRepository {
                 val dataIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATA)
                 val sizeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
                 while (cursor.moveToNext() && out.size < limit) {
-                    val path = cursor.getString(dataIdx) ?: continue
-                    if (sizeIdx >= 0 && cursor.getLong(sizeIdx) < minBytes) continue
-                    val file = File(path)
-                    if (!file.exists() || !file.isFile) continue
-                    if (!isVisible(file, showHidden, nomediaCache)) continue
-                    out += FileEntry(file)
+                    // One corrupt/unreadable row must not kill the
+                    // whole category list.
+                    try {
+                        val path = cursor.getString(dataIdx) ?: continue
+                        if (!seenPaths.add(path)) continue
+                        if (sizeIdx >= 0 && cursor.getLong(sizeIdx) < minBytes) continue
+                        val file = File(path)
+                        if (!file.exists() || !file.isFile) continue
+                        if (!isVisible(file, showHidden, nomediaCache)) continue
+                        out += FileEntry(file)
+                    } catch (_: Throwable) {
+                        continue
+                    }
                 }
             }
-        } catch (_: SecurityException) {
-            return emptyList()
-        } catch (_: IllegalArgumentException) {
+        } catch (_: Throwable) {
+            // V1.4.0: was SecurityException / IllegalArgumentException
+            // only. A provider dying mid-query (CursorWindow /
+            // DeadObject / OOM while materialising rows) threw
+            // straight through the category load and exited the
+            // app. Empty is safe: callers fall back to the bounded
+            // File walks, and counts keep their cached values.
             return emptyList()
         }
         return out
@@ -126,7 +142,11 @@ object MediaStoreRepository {
         showHidden: Boolean = false
     ): List<FileEntry> {
         val (selection, args) = selectionFor(category)
+        // distinctBy is belt-and-braces over query()'s seen-paths
+        // guard: category lists feed the grid directly, and a
+        // duplicate path must never reach it.
         return query(context, uriFor(category), selection, args, limit, showHidden)
+            .distinctBy { it.file.absolutePath }
     }
 
     /** Counts honour the same hidden rule as the lists they label. */
@@ -157,7 +177,7 @@ object MediaStoreRepository {
             context, MediaStore.Files.getContentUri("external"),
             "${MediaStore.MediaColumns.MIME_TYPE} IS NOT NULL", null, limit,
             showHidden, minBytes = FileRepository.RECENT_MIN_BYTES
-        )
+        ).distinctBy { it.file.absolutePath }
 
     fun search(context: Context, queryText: String, limit: Int = 100, showHidden: Boolean = false): List<FileEntry> {
         if (queryText.isBlank()) return emptyList()
@@ -165,6 +185,6 @@ object MediaStoreRepository {
             context, MediaStore.Files.getContentUri("external"),
             "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?",
             arrayOf("%$queryText%"), limit, showHidden
-        )
+        ).distinctBy { it.file.absolutePath }
     }
 }

@@ -13,12 +13,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.hizvoice.filemanger.crash.CrashLogger
 import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.ui.FilesApp
 import com.hizvoice.filemanger.ui.theme.FilesTheme
 
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        // V1.4.0: first thing, so even a crash during startup or
+        // first composition leaves a log in Download. Install is
+        // internally guarded and cannot break startup.
+        CrashLogger.install(this)
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {

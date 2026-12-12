@@ -285,6 +285,14 @@ fun BrowseScreen(
     // for that key has completed. (Fix ported from the verified
     // counts-fix prep, 2026-12-11.)
     var loadedKey by remember { mutableStateOf<BrowseEntriesKey?>(null) }
+    // V1.4.0 crash fix: a failed entries load (MediaStore provider
+    // death, OOM materialising 300 rows, a throwing folder walk)
+    // used to propagate out of the LaunchedEffect and exit the
+    // app — the Audio/Videos/Images "Loading… -> home" crash.
+    // Now the failure lands here, keyed to the exact list it
+    // belongs to, and renders as an error + Retry instead.
+    var entriesError by remember { mutableStateOf<String?>(null) }
+    var entriesErrorKey by remember { mutableStateOf<BrowseEntriesKey?>(null) }
     // V1.0.1: start from the persisted counts so the grid shows real
     // numbers instantly (cold start and returns from the player); the
     // recount below refreshes silently. countsLoaded only gates the
@@ -323,10 +331,17 @@ fun BrowseScreen(
         rootEnabled = rootEnabled
     )
     val cachedEntries = BrowseEntriesCache.get(entriesKey)
+    // The load error for this exact key only; an error recorded
+    // for a previous folder/category never leaks into this one.
+    val currentEntriesError =
+        if (entriesErrorKey == entriesKey) entriesError else null
     // True once any load for this exact key has completed — either
     // in this composition (loadedKey) or earlier in this process
     // (cache hit). Only then may an empty list read "Nothing here".
-    val entriesLoaded = loadedKey == entriesKey || cachedEntries != null
+    // A failed load also counts as loaded: it renders the error +
+    // Retry, never "Loading…" forever.
+    val entriesLoaded = loadedKey == entriesKey || cachedEntries != null ||
+        currentEntriesError != null
     val allShownEntries =
         if (loadedKey == entriesKey) entries else cachedEntries ?: emptyList()
     // V1.1.0 subcategory source tabs filter the category list only;
@@ -409,43 +424,77 @@ fun BrowseScreen(
     // and re-caches. entriesKey already carries currentDir / query /
     // sort / categoryFilter / roots / showHidden / hasAccess.
     LaunchedEffect(entriesKey, refreshKey) {
-        val fresh = withContext(Dispatchers.IO) {
-            when {
-                query.isNotBlank() -> {
-                    val fromStore = MediaStoreRepository.search(context, query, showHidden = showHidden)
-                    val fromWalk = roots.flatMap { FileRepository.search(it, query, showHidden = showHidden) }
-                    (fromStore + fromWalk).distinctBy { it.file.absolutePath }
-                }
-                categoryFilter != null -> {
-                    val fromStore = MediaStoreRepository.category(context, categoryFilter!!, showHidden = showHidden)
-                    val list = fromStore.ifEmpty {
-                        FileRepository.filesByCategory(roots, categoryFilter!!, sort, showHidden = showHidden)
+        try {
+            val fresh = withContext(Dispatchers.IO) {
+                when {
+                    query.isNotBlank() -> {
+                        val fromStore = MediaStoreRepository.search(context, query, showHidden = showHidden)
+                        val fromWalk = roots.flatMap { FileRepository.search(it, query, showHidden = showHidden) }
+                        (fromStore + fromWalk).distinctBy { it.file.absolutePath }
                     }
-                    FileRepository.sortEntries(list, sort)
+                    categoryFilter != null -> {
+                        val fromStore = MediaStoreRepository.category(context, categoryFilter!!, showHidden = showHidden)
+                        val list = fromStore.ifEmpty {
+                            FileRepository.filesByCategory(roots, categoryFilter!!, sort, showHidden = showHidden)
+                        }
+                        FileRepository.sortEntries(list, sort)
+                            .distinctBy { it.file.absolutePath }
+                    }
+                    else -> RootFiles.listDirSmart(currentDir, sort, showHidden, rootEnabled, roots)
                 }
-                else -> RootFiles.listDirSmart(currentDir, sort, showHidden, rootEnabled, roots)
             }
+            BrowseEntriesCache.put(entriesKey, fresh)
+            entries = fresh
+            loadedKey = entriesKey
+            entriesError = null
+            entriesErrorKey = null
+        } catch (e: CancellationException) {
+            // Leaving the screen / a newer key superseding this
+            // load is not an error and must stay cancellable.
+            throw e
+        } catch (t: Throwable) {
+            // V1.4.0: never crash, never spin on "Loading…".
+            // With no cached list for this key the list is empty
+            // and the error + Retry renders; with a cached list
+            // the good list stays on screen and the error renders
+            // above it (a failed silent refresh must not wipe it).
+            if (BrowseEntriesCache.get(entriesKey) == null &&
+                loadedKey != entriesKey
+            ) {
+                entries = emptyList()
+                loadedKey = entriesKey
+            }
+            entriesError = "Couldn't load this list " +
+                "(${t.javaClass.simpleName}" +
+                (t.message?.takeIf { it.isNotBlank() }
+                    ?.let { ": ${it.take(120)}" } ?: "") + ")"
+            entriesErrorKey = entriesKey
         }
-        BrowseEntriesCache.put(entriesKey, fresh)
-        entries = fresh
-        loadedKey = entriesKey
     }
     LaunchedEffect(refreshKey, showHidden) {
-        val (freshCounts, freshSizes) = withContext(Dispatchers.IO) {
-            val fromStore = MediaStoreRepository.countsAndSizes(context, showHidden)
-            if (fromStore.values.all { it.first == 0 }) {
-                FileRepository.categoryCounts(roots, showHidden = showHidden) to
-                    FileRepository.categorySizes(roots, showHidden = showHidden)
-            } else {
-                fromStore.mapValues { it.value.first } to
-                    fromStore.mapValues { it.value.second }
+        try {
+            val (freshCounts, freshSizes) = withContext(Dispatchers.IO) {
+                val fromStore = MediaStoreRepository.countsAndSizes(context, showHidden)
+                if (fromStore.values.all { it.first == 0 }) {
+                    FileRepository.categoryCounts(roots, showHidden = showHidden) to
+                        FileRepository.categorySizes(roots, showHidden = showHidden)
+                } else {
+                    fromStore.mapValues { it.value.first } to
+                        fromStore.mapValues { it.value.second }
+                }
             }
+            categoryCounts = freshCounts
+            categorySizes = freshSizes
+            countsLoaded = true
+            Settings.setCachedCategoryCounts(context, freshCounts)
+            Settings.setCachedCategorySizes(context, freshSizes)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Keep the cached/persisted counts on failure (V1.4.0):
+            // stale numbers beat a crash or tiles stuck on "…".
+            countsLoaded = true
         }
-        categoryCounts = freshCounts
-        categorySizes = freshSizes
-        countsLoaded = true
-        Settings.setCachedCategoryCounts(context, freshCounts)
-        Settings.setCachedCategorySizes(context, freshSizes)
     }
 
     // ---- Back-gesture ladder -------------------------------------------
@@ -944,9 +993,14 @@ fun BrowseScreen(
                         )
                     } else if (shownEntries.isEmpty()) {
                         // Same rule as the main list: "Nothing here"
-                        // only after this query's load has landed.
+                        // only after this query's load has landed;
+                        // a failed load says so instead of spinning.
                         Text(
-                            if (entriesLoaded) "Nothing here" else "Loading…",
+                            when {
+                                currentEntriesError != null -> currentEntriesError
+                                entriesLoaded -> "Nothing here"
+                                else -> "Loading…"
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.padding(16.dp)
                         )
@@ -1193,7 +1247,35 @@ fun BrowseScreen(
                 item { Text("All files", style = MaterialTheme.typography.titleMedium) }
             }
 
-            if (shownEntries.isEmpty()) {
+            // V1.4.0: failed load renders the error + Retry (the
+            // standard pill), whether the list behind it is empty
+            // (first load failed) or a cached list kept on screen
+            // (silent refresh failed). Retry clears the error and
+            // bumps refreshKey, re-running the load effect.
+            if (currentEntriesError != null) {
+                item {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    ) {
+                        Text(
+                            currentEntriesError,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        PillButton(
+                            label = "Retry",
+                            onClick = {
+                                entriesError = null
+                                entriesErrorKey = null
+                                refreshKey++
+                            },
+                            filled = true
+                        )
+                    }
+                }
+            }
+
+            if (shownEntries.isEmpty() && currentEntriesError == null) {
                 item {
                     Text(
                         // "Nothing here" only once a load for this

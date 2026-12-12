@@ -36,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,10 +50,18 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
+import coil3.disk.DiskCache
+import coil3.memory.MemoryCache
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import coil3.size.Size as CoilSize
 import com.hizvoice.filemanger.data.FileEntry
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okio.Path.Companion.toOkioPath
 
 /**
  * Round selection checkbox (V1.0.2): circular outline when unchecked,
@@ -127,6 +136,45 @@ private val OFFICE_EXTENSIONS = setOf(
     "rtf", "epub"
 )
 
+/**
+ * Image types that never get a Coil thumbnail (V1.4.0 crash fix):
+ * type icon only. These decoders either have no reliable
+ * downsampling path (bmp is uncompressed — a 100 MP bmp decodes
+ * at full size before any resize), no decoder in the bundled
+ * Coil setup at all (svg needs coil-svg, which is not a
+ * dependency), or heavy native decode paths (heic/heif/avif/dng/
+ * tiff) where one exotic or corrupt file in a 300-item grid can
+ * abort/OOM the process on a 4 GB phone. The file still opens in
+ * the viewer on tap; only the grid thumbnail is skipped.
+ */
+private val NO_THUMBNAIL_IMAGE_EXTENSIONS = setOf(
+    "svg", "heic", "heif", "avif", "dng", "tif", "tiff", "ico", "bmp"
+)
+
+/** Thumbnail decode target for every visual branch. */
+private const val THUMBNAIL_PX = 192
+
+/**
+ * Native thumbnail extraction (ThumbnailUtils /
+ * MediaMetadataRetriever / APK archive parse) is capped at two
+ * concurrent calls (V1.4.0 crash fix). Before, every visible grid
+ * cell launched its own Dispatchers.IO job, so ~15 native
+ * extractor sessions ran at once on first category open — exactly
+ * the burst that can abort or OOM a 4 GB phone when one file in
+ * the burst is corrupt. Queued cells that scroll away are
+ * cancelled while waiting, so the cap costs no stale work.
+ */
+private val thumbnailSemaphore = Semaphore(2)
+
+/** Above this, a video gets the type icon only (no native churn). */
+private const val MAX_VIDEO_THUMBNAIL_BYTES = 4L * 1024 * 1024 * 1024
+
+/** Above this, audio gets the type icon only (no artwork probe). */
+private const val MAX_ARTWORK_FILE_BYTES = 200L * 1024 * 1024
+
+/** Embedded artwork larger than this is not decoded at all. */
+private const val MAX_ARTWORK_BYTES = 8 * 1024 * 1024
+
 private fun typeIcon(entry: FileEntry): ImageVector = when {
     entry.isDirectory -> Icons.Filled.Folder
     entry.extension in IMAGE_EXTENSIONS -> Icons.Filled.Image
@@ -140,11 +188,32 @@ private fun typeIcon(entry: FileEntry): ImageVector = when {
     else -> Icons.Filled.InsertDriveFile
 }
 
-/** Shared Coil loader for image thumbnails (async + cached). */
+/**
+ * Shared Coil loader for image thumbnails (async + cached).
+ * Caches are capped well below Coil's defaults (V1.4.0 crash
+ * fix): memory at 10% of heap instead of 25%, disk at 50 MB.
+ * Thumbnails are 192px, so the smaller caches still hold
+ * thousands of them, and the heap headroom matters more than
+ * cache hit rate on a 4 GB phone already holding the category
+ * list, the artwork/video caches and Compose itself.
+ */
 private var thumbnailLoaderInstance: ImageLoader? = null
 
 private fun thumbnailLoader(context: Context): ImageLoader =
     thumbnailLoaderInstance ?: ImageLoader.Builder(context.applicationContext)
+        .memoryCache {
+            MemoryCache.Builder()
+                .maxSizePercent(context.applicationContext, 0.10)
+                .build()
+        }
+        .diskCache {
+            DiskCache.Builder()
+                .directory(
+                    File(context.cacheDir, "image_thumbnails").toOkioPath()
+                )
+                .maxSizeBytes(50L * 1024 * 1024)
+                .build()
+        }
         .build()
         .also { thumbnailLoaderInstance = it }
 
@@ -172,9 +241,41 @@ private object VideoThumbCache {
     }
 }
 
+/**
+ * Downscale a decoded bitmap whose longest side exceeds the
+ * thumbnail cap. Some extractors treat the requested size as a
+ * hint and hand back a much larger frame; caching/drawing that
+ * per grid cell is memory the phone does not have. Returns the
+ * bitmap unchanged when already within the cap.
+ */
+private fun capBitmap(bitmap: Bitmap?): Bitmap? {
+    if (bitmap == null || bitmap.isRecycled) return null
+    val longest = maxOf(bitmap.width, bitmap.height)
+    if (longest <= THUMBNAIL_PX * 2) return bitmap
+    return try {
+        val scale = (THUMBNAIL_PX * 2).toFloat() / longest
+        Bitmap.createScaledBitmap(
+            bitmap,
+            (bitmap.width * scale).toInt().coerceAtLeast(1),
+            (bitmap.height * scale).toInt().coerceAtLeast(1),
+            true
+        )
+    } catch (_: Throwable) {
+        null
+    }
+}
+
 private fun loadVideoThumbnail(file: File): Bitmap? = try {
-    ThumbnailUtils.createVideoThumbnail(file, Size(192, 192), null)
-} catch (_: Exception) {
+    // catch Throwable, not Exception (V1.4.0): the native
+    // thumbnailer can throw Errors (OOM, linkage) on exotic or
+    // corrupt containers, and an uncaught Error in produceState
+    // exits the whole app. A missing thumbnail is an icon.
+    capBitmap(
+        ThumbnailUtils.createVideoThumbnail(
+            file, Size(THUMBNAIL_PX, THUMBNAIL_PX), null
+        )
+    )
+} catch (_: Throwable) {
     null
 }
 
@@ -202,42 +303,57 @@ private object ArtworkCache {
 }
 
 private fun loadArtwork(file: File): Bitmap? {
-    val retriever = MediaMetadataRetriever()
+    // catch Throwable throughout (V1.4.0): MediaMetadataRetriever
+    // is native; on exotic/corrupt audio it can throw Errors
+    // (OOM materialising a huge embedded picture, linkage), and
+    // an uncaught Error here exits the whole app. No artwork is
+    // just the music icon.
+    val retriever = try {
+        MediaMetadataRetriever()
+    } catch (_: Throwable) {
+        return null
+    }
     val bytes = try {
         retriever.setDataSource(file.absolutePath)
         retriever.embeddedPicture
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
         null
     } finally {
         try {
             retriever.release()
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             // Release is best-effort; a stuck retriever must not
             // turn a readable file into a blank card.
         }
     }
-    if (bytes == null || bytes.isEmpty()) return null
+    if (bytes == null || bytes.isEmpty() || bytes.size > MAX_ARTWORK_BYTES) {
+        return null
+    }
     return try {
         // Downsample to thumbnail size: embedded covers are often
         // 1000px+ (several MB decoded per card), and a full-size
         // bitmap per grid cell is exactly what a 4 GB phone cannot
         // afford. Bounds first, then a power-of-two sample.
+        // Sampling keys off the LONGEST side: the old both-sides
+        // condition stopped sampling as soon as one side was
+        // short, so a wide cover (8000x500) decoded near-full-size.
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
             null
         } else {
+            val longest = maxOf(bounds.outWidth, bounds.outHeight)
             var sample = 1
-            while (bounds.outWidth / (sample * 2) >= 192 &&
-                bounds.outHeight / (sample * 2) >= 192
-            ) {
+            while (longest / (sample * 2) >= THUMBNAIL_PX) {
                 sample *= 2
             }
             val options = BitmapFactory.Options().apply { inSampleSize = sample }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-                ?.takeIf { it.width > 0 && it.height > 0 && !it.isRecycled }
+            capBitmap(
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+                    ?.takeIf { it.width > 0 && it.height > 0 && !it.isRecycled }
+            )
         }
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
         null
     }
 }
@@ -267,7 +383,8 @@ private object ApkIconCache {
 
 private fun drawableToBitmap(drawable: Drawable): Bitmap? = try {
     if (drawable is BitmapDrawable && drawable.bitmap != null) {
-        drawable.bitmap
+        // Archive icons can be far larger than a grid cell needs.
+        capBitmap(drawable.bitmap)
     } else {
         val size = 144
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
@@ -276,7 +393,7 @@ private fun drawableToBitmap(drawable: Drawable): Bitmap? = try {
         drawable.draw(canvas)
         bitmap
     }
-} catch (_: Exception) {
+} catch (_: Throwable) {
     null
 }
 
@@ -301,7 +418,9 @@ private fun loadApkIcon(context: Context, file: File): Bitmap? = try {
         appInfo.publicSourceDir = file.absolutePath
         drawableToBitmap(appInfo.loadIcon(pm))
     }
-} catch (_: Exception) {
+} catch (_: Throwable) {
+    // Archive parsing of a corrupt APK can throw Errors too;
+    // the Android type icon is the fallback, never a crash.
     null
 }
 
@@ -353,11 +472,35 @@ fun FileLeadingVisual(
     when {
         entry.isDirectory -> IconBox(Icons.Filled.Folder, modifier, size)
 
+        entry.extension in NO_THUMBNAIL_IMAGE_EXTENSIONS ->
+            // Exotic/heavy image types: icon only, no decode.
+            // See NO_THUMBNAIL_IMAGE_EXTENSIONS.
+            IconBox(Icons.Filled.Image, modifier, size)
+
         entry.extension in IMAGE_EXTENSIONS -> {
+            // Explicit decode size (V1.4.0 crash fix): without it
+            // Coil sized the decode from layout constraints, and
+            // a grid cell measured before its final size was
+            // known could decode a camera photo near-full-size —
+            // several of those at once OOM a 4 GB phone. 192px
+            // covers the 72dp grid cell at any density this
+            // phone class ships. Cache keys carry mtime so a
+            // replaced file never serves a stale thumbnail.
+            val request = remember(entry.file.absolutePath, entry.lastModified) {
+                val cacheKey =
+                    "${entry.file.absolutePath}@${entry.lastModified}"
+                ImageRequest.Builder(context.applicationContext)
+                    .data(Uri.fromFile(entry.file))
+                    .size(CoilSize(THUMBNAIL_PX, THUMBNAIL_PX))
+                    .memoryCacheKey(cacheKey)
+                    .diskCacheKey(cacheKey)
+                    .crossfade(false)
+                    .build()
+            }
             Box(modifier = modifier.size(size)) {
                 IconBox(Icons.Filled.Image, size = size)
                 AsyncImage(
-                    model = Uri.fromFile(entry.file),
+                    model = request,
                     imageLoader = thumbnailLoader(context),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
@@ -375,7 +518,15 @@ fun FileLeadingVisual(
                 key1 = path
             ) {
                 if (!VideoThumbCache.has(path)) {
-                    val loaded = withContext(Dispatchers.IO) { loadVideoThumbnail(entry.file) }
+                    val loaded = if (entry.sizeBytes > MAX_VIDEO_THUMBNAIL_BYTES) {
+                        null
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            thumbnailSemaphore.withPermit {
+                                loadVideoThumbnail(entry.file)
+                            }
+                        }
+                    }
                     VideoThumbCache.put(path, loaded)
                     value = loaded
                 }
@@ -420,7 +571,15 @@ fun FileLeadingVisual(
                 key1 = path
             ) {
                 if (!ArtworkCache.has(path)) {
-                    val loaded = withContext(Dispatchers.IO) { loadArtwork(entry.file) }
+                    val loaded = if (entry.sizeBytes > MAX_ARTWORK_FILE_BYTES) {
+                        null
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            thumbnailSemaphore.withPermit {
+                                loadArtwork(entry.file)
+                            }
+                        }
+                    }
                     ArtworkCache.put(path, loaded)
                     value = loaded
                 }
@@ -474,7 +633,9 @@ fun FileLeadingVisual(
             ) {
                 if (!ApkIconCache.has(path)) {
                     val loaded = withContext(Dispatchers.IO) {
-                        loadApkIcon(context, entry.file)
+                        thumbnailSemaphore.withPermit {
+                            loadApkIcon(context, entry.file)
+                        }
                     }
                     ApkIconCache.put(path, loaded)
                     value = loaded
