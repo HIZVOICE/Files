@@ -1757,7 +1757,11 @@ private fun CategoryGrid(
     onRoot: () -> Unit = {}
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        FileCategory.values().toList().chunked(2).forEach { rowCategories ->
+        // V1.0.9 (Hizvoice): no Downloads tile — the Download
+        // folder is right there in the folder list below.
+        val gridCategories = FileCategory.values()
+            .filter { it != FileCategory.DOWNLOADS }
+        gridCategories.chunked(2).forEach { rowCategories ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 rowCategories.forEach { category ->
                     Card(
@@ -1777,7 +1781,6 @@ private fun CategoryGrid(
                         }
                     }
                 }
-                // Last category row (Archives) pairs with the FTP chip.
                 if (rowCategories.size == 1) {
                     Card(
                         modifier = Modifier.weight(1f).clickable { onFtp() }
@@ -1794,6 +1797,26 @@ private fun CategoryGrid(
                         }
                     }
                 }
+            }
+        }
+        // FTP tile (own row since V1.0.9 removed Downloads).
+        if (gridCategories.size % 2 == 0) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Card(
+                    modifier = Modifier.weight(1f).clickable { onFtp() }
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Icon(Icons.Filled.Wifi, contentDescription = null, modifier = Modifier.size(24.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text("FTP", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            if (FtpServer.isRunning) "Running — tap to manage"
+                            else "Share files to PC",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.weight(1f))
             }
         }
         // V1.0.3: Root chip (only while root mode is on) opens "/".
