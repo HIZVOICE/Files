@@ -79,6 +79,17 @@ jobs:
               fail=1
             fi
           done
+          # V1.2.0: smbj/sshj/BouncyCastle reflection keeps.
+          for pkg in com.hierynomus net.schmizz org.bouncycastle; do
+            renamed=$(grep -E "^${pkg//./\.}\.[^ ]+ -> " "$MAPPING" | grep -v '$$ExternalSynthetic' | grep -vE '^([^ ]+) -> \1:$' || true)
+            if [ -n "$renamed" ]; then
+              echo "RENAMED $pkg classes (R8 keep broken):"
+              echo "$renamed" | head -20
+              fail=1
+            else
+              echo "no $pkg class renamed"
+            fi
+          done
           exit $fail
 
       - name: Upload release APK
