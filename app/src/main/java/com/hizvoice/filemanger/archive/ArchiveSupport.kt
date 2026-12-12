@@ -62,7 +62,7 @@ object ArchiveSupport {
             name.endsWith(".tar.xz") || name.endsWith(".txz") -> ArchiveKind.TAR_XZ
             name.endsWith(".tar.bz2") || name.endsWith(".tbz2") -> ArchiveKind.TAR_BZ2
             name.endsWith(".tar") -> ArchiveKind.TAR
-            name.endsWith(".7z") || SEVEN_Z_PART.matches(name) -> ArchiveKind.SEVEN_Z
+            name.endsWith(".7z") || SEVEN_Z_PART.containsMatchIn(name) -> ArchiveKind.SEVEN_Z
             name.endsWith(".rar") -> ArchiveKind.RAR
             else -> null
         }
