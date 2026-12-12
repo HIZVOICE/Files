@@ -1,5 +1,7 @@
 package com.hizvoice.filemanger.ui.browse
 
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import com.hizvoice.filemanger.ui.components.PillButton
 import android.content.ActivityNotFoundException
 import android.content.Intent
@@ -270,9 +272,14 @@ fun RecentScreen(
             modifier = Modifier.padding(start = 16.dp, top = 8.dp)
         )
 
+        // Scrollable: sort + New folder + List/Grid pills overflow
+        // phone width; without scroll List/Grid sat off-screen
+        // (Hizvoice: "Recent tab has no Grid option").
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
             SortChip("Name", sort == SortOrder.NAME) {
                 sort = SortOrder.NAME; Settings.setSortOrder(context, SortOrder.NAME)

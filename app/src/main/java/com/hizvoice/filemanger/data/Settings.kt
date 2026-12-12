@@ -68,8 +68,10 @@ object Settings {
     /** V1.0: hidden (dot) files/folders are hidden by default everywhere. */
     fun viewMode(context: Context): ViewMode {
         val name = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_VIEW_MODE, ViewMode.LIST.name)
-        return ViewMode.entries.firstOrNull { it.name == name } ?: ViewMode.LIST
+            .getString(KEY_VIEW_MODE, ViewMode.GRID.name)
+        // Default GRID on fresh install / unset (Hizvoice);
+        // a persisted user choice still wins.
+        return ViewMode.entries.firstOrNull { it.name == name } ?: ViewMode.GRID
     }
 
     fun setViewMode(context: Context, mode: ViewMode) {
