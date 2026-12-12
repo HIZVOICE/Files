@@ -107,6 +107,7 @@ import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.data.SortOrder
 import com.hizvoice.filemanger.data.StorageInfo
 import com.hizvoice.filemanger.data.TrashRepository
+import com.hizvoice.filemanger.archive.ArchiveSupport
 import com.hizvoice.filemanger.rom.PayloadBin
 import com.hizvoice.filemanger.root.RootFiles
 import com.hizvoice.filemanger.root.RootShell
@@ -1403,7 +1404,9 @@ data class OpenHandlers(
     // track instead of stopping after one file.
     val onMedia: (File, List<File>) -> Unit,
     val onPayload: (File) -> Unit,
-    val onInstallSplit: (File) -> Unit
+    val onInstallSplit: (File) -> Unit,
+    // V1.0.5: archive browser (zip/tar/tar.gz/tar.xz/tar.bz2/7z).
+    val onArchive: (File) -> Unit = {}
 )
 
 /**
@@ -1422,6 +1425,13 @@ internal fun openFile(
     if (entry.isDirectory) return
     when {
         PayloadBin.isPayloadBin(entry.file) -> handlers.onPayload(entry.file)
+        // V1.0.5: archives open in the built-in browser/extractor
+        // instead of the "no built-in viewer" placeholder.
+        ArchiveSupport.isArchive(entry.file) -> handlers.onArchive(entry.file)
+        entry.extension == "rar" ->
+            onInfo("${entry.name} — RAR archives are not supported yet. Use ⋮ → Open with meanwhile.")
+        entry.extension in setOf("gz", "xz", "bz2") ->
+            onInfo("${entry.name} — single-file compression has no built-in viewer yet. Use ⋮ → Open with meanwhile.")
         entry.extension == "apk" -> {
             if (!Permissions.canInstallUnknownApps(context)) {
                 onInfo("Allow Files to install unknown apps, then tap the APK again.")

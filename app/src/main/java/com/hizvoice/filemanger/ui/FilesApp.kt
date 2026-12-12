@@ -43,6 +43,7 @@ import com.hizvoice.filemanger.data.TrashRepository
 import com.hizvoice.filemanger.ui.browse.BrowseScreen
 import com.hizvoice.filemanger.ui.browse.OpenHandlers
 import com.hizvoice.filemanger.ui.browse.RecentScreen
+import com.hizvoice.filemanger.ui.archive.ArchiveScreen
 import com.hizvoice.filemanger.ui.install.SplitInstallScreen
 import com.hizvoice.filemanger.ui.player.PlayerScreen
 import com.hizvoice.filemanger.ui.reader.PdfReaderScreen
@@ -111,13 +112,15 @@ fun FilesApp(
     var openMedia by remember { mutableStateOf<Pair<List<File>, File>?>(null) }
     var openPayloadFile by remember { mutableStateOf<File?>(null) }
     var installSplitFile by remember { mutableStateOf<File?>(null) }
+    var openArchiveFile by remember { mutableStateOf<File?>(null) }
 
     val handlers = OpenHandlers(
         onText = { openTextFile = it },
         onPdf = { openPdfFile = it },
         onMedia = { file, queue -> openMedia = queue to file },
         onPayload = { openPayloadFile = it },
-        onInstallSplit = { installSplitFile = it }
+        onInstallSplit = { installSplitFile = it },
+        onArchive = { openArchiveFile = it }
     )
     var barVisible by remember { mutableStateOf(true) }
     var showSettings by remember { mutableStateOf(false) }
@@ -155,6 +158,13 @@ fun FilesApp(
     if (splitFile != null) {
         BackHandler { installSplitFile = null }
         SplitInstallScreen(file = splitFile, onBack = { installSplitFile = null })
+        return
+    }
+
+    val archiveFile = openArchiveFile
+    if (archiveFile != null) {
+        BackHandler { openArchiveFile = null }
+        ArchiveScreen(archiveFile = archiveFile, onBack = { openArchiveFile = null })
         return
     }
 
