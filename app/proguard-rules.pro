@@ -70,3 +70,5 @@
 -dontwarn javax.security.auth.**
 -dontwarn com.sun.**
 -dontwarn org.slf4j.**
+-dontwarn javax.el.**
+-dontwarn javax.naming.**
