@@ -1,5 +1,6 @@
 package com.hizvoice.filemanger.ui.browse
 
+import com.hizvoice.filemanger.ui.components.PillButton
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.webkit.MimeTypeMap
@@ -282,10 +283,7 @@ fun RecentScreen(
             SortChip("Largest", sort == SortOrder.SIZE) {
                 sort = SortOrder.SIZE; Settings.setSortOrder(context, SortOrder.SIZE)
             }
-            AssistChip(
-                onClick = { showNewFolder = true },
-                label = { Text("New folder") }
-            )
+            PillButton(label = "New folder", onClick = { showNewFolder = true })
             SortChip("List", viewMode == ViewMode.LIST) {
                 viewMode = ViewMode.LIST; Settings.setViewMode(context, ViewMode.LIST)
             }

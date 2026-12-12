@@ -1,5 +1,7 @@
 package com.hizvoice.filemanger.ui.browse
 
+import com.hizvoice.filemanger.ui.components.PillItem
+import com.hizvoice.filemanger.ui.components.PillButton
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.webkit.MimeTypeMap
@@ -948,22 +950,10 @@ fun BrowseScreen(
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            AssistChip(
-                                onClick = { currentDir = File("/sys/fs/pstore") },
-                                label = { Text("pstore") }
-                            )
-                            AssistChip(
-                                onClick = { currentDir = File("/data/adb") },
-                                label = { Text("/data/adb") }
-                            )
-                            AssistChip(
-                                onClick = { currentDir = File("/") },
-                                label = { Text("/") }
-                            )
-                            AssistChip(
-                                onClick = { currentDir = internalRoot },
-                                label = { Text("Internal") }
-                            )
+                            PillButton(label = "pstore", onClick = { currentDir = File("/sys/fs/pstore") })
+                            PillButton(label = "/data/adb", onClick = { currentDir = File("/data/adb") })
+                            PillButton(label = "/", onClick = { currentDir = File("/") })
+                            PillButton(label = "Internal", onClick = { currentDir = internalRoot })
                         }
                         var pathInput by remember(currentDir.absolutePath) {
                             mutableStateOf(currentDir.absolutePath)
@@ -2233,30 +2223,6 @@ internal fun PillMenuOverlay(
     }
 }
 
-@Composable
-private fun PillItem(
-    label: String,
-    destructive: Boolean = false,
-    onClick: () -> Unit
-) {
-    // V1.0.6 (Hizvoice correction): words only, no icons —
-    // "Remove icon only words like copy cut ...."
-    val tint = if (destructive) {
-        MaterialTheme.colorScheme.error
-    } else {
-        MaterialTheme.colorScheme.onSurface
-    }
-    Text(
-        label,
-        style = MaterialTheme.typography.labelLarge,
-        color = tint,
-        maxLines = 1,
-        modifier = Modifier
-            .clip(androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 14.dp, vertical = 10.dp)
-    )
-}
 
 /**
  * Full action chip sheet (V0.1.5), extracted in V1.0.5 so the pill's
@@ -2415,13 +2381,10 @@ internal fun FloatingPastePill(
 
 @Composable
 internal fun SortChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    FilterChip(
-        selected = selected,
+    PillButton(
+        label = if (selected) "✓ $label" else label,
         onClick = onClick,
-        label = { Text(label) },
-        leadingIcon = if (selected) {
-            { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
-        } else null
+        filled = selected
     )
 }
 
@@ -2433,17 +2396,12 @@ internal fun ActionChip(
     destructive: Boolean = false,
     onClick: () -> Unit
 ) {
-    AssistChip(
+    // One pill size everywhere (ui/components/Pill.kt).
+    PillButton(
+        label = label,
         onClick = onClick,
-        label = { Text(label) },
-        colors = if (destructive) {
-            AssistChipDefaults.assistChipColors(
-                containerColor = MaterialTheme.colorScheme.errorContainer,
-                labelColor = MaterialTheme.colorScheme.onErrorContainer
-            )
-        } else {
-            AssistChipDefaults.assistChipColors()
-        }
+        filled = destructive,
+        destructive = destructive
     )
 }
 

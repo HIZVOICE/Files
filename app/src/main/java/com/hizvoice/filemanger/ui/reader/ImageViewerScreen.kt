@@ -1,5 +1,7 @@
 package com.hizvoice.filemanger.ui.reader
 
+import androidx.compose.foundation.layout.Arrangement
+import com.hizvoice.filemanger.ui.components.PillButton
 import android.content.Intent
 import android.media.ExifInterface
 import androidx.compose.foundation.background
@@ -113,11 +115,12 @@ fun ImageViewerScreen(
         },
         bottomBar = {
             Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
-                TextButton(onClick = {
+                PillButton(label = "Share", filled = true, modifier = Modifier.weight(1f), onClick = {
                     try {
                         val uri = FileProvider.getUriForFile(
                             context,
@@ -137,19 +140,23 @@ fun ImageViewerScreen(
                     } catch (e: Exception) {
                         infoMessage = "Share failed: ${e.message}"
                     }
-                }) { Text("Share") }
-                TextButton(onClick = { confirmDelete = true }) {
-                    Text(
-                        "Delete",
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-                TextButton(onClick = { showProperties = true }) {
-                    Text("Properties")
-                }
-                TextButton(onClick = { showTools = true }) {
-                    Text("Tools")
-                }
+                })
+                PillButton(
+                    label = "Delete",
+                    destructive = true,
+                    modifier = Modifier.weight(1f),
+                    onClick = { confirmDelete = true }
+                )
+                PillButton(
+                    label = "Properties",
+                    modifier = Modifier.weight(1f),
+                    onClick = { showProperties = true }
+                )
+                PillButton(
+                    label = "Tools",
+                    modifier = Modifier.weight(1f),
+                    onClick = { showTools = true }
+                )
             }
         }
     ) { padding ->

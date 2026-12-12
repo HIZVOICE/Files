@@ -1,5 +1,8 @@
 package com.hizvoice.filemanger.ui.archive
 
+import com.hizvoice.filemanger.ui.components.PillShape
+import com.hizvoice.filemanger.ui.components.PillHeight
+import com.hizvoice.filemanger.ui.components.PillButton
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -342,37 +345,30 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit, onOpenFolder: (File) ->
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.padding(horizontal = 16.dp)
             ) {
-                Button(
-                    onClick = {
-                        startExtract(subfolder, null, "", "Extract all")
-                    },
+                PillButton(
+                    label = "Extract all",
+                    onClick = { startExtract(subfolder, null, "", "Extract all") },
+                    filled = true,
                     enabled = entries != null && !extracting,
                     modifier = Modifier.weight(1f)
-                ) { Text("Extract all") }
-                OutlinedButton(
+                )
+                PillButton(
+                    label = "Extract here",
                     onClick = {
-                        val hereSelection = if (prefix.isEmpty()) {
-                            null
-                        } else {
-                            setOf(prefix)
-                        }
+                        val hereSelection = if (prefix.isEmpty()) null else setOf(prefix)
                         startExtract(parentDir, hereSelection, prefix, "Extract here")
                     },
                     enabled = entries != null && !extracting,
                     modifier = Modifier.weight(1f)
-                ) { Text("Extract here") }
+                )
                 if (selected.isNotEmpty()) {
-                    AssistChip(
+                    PillButton(
+                        label = "Extract selected (${selected.size})",
                         onClick = {
-                            startExtract(
-                                subfolder,
-                                selected.toSet(),
-                                "",
-                                "Extract selected"
-                            )
+                            startExtract(subfolder, selected.toSet(), "", "Extract selected")
                         },
                         enabled = !extracting,
-                        label = { Text("Extract selected (${selected.size})") }
+                        modifier = Modifier.weight(1f)
                     )
                 }
             }
@@ -387,22 +383,14 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit, onOpenFolder: (File) ->
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
             ) {
-                FilterChip(
-                    selected = viewMode == ViewMode.LIST,
-                    onClick = {
+                PillButton(label = "List", onClick = {
                         viewMode = ViewMode.LIST
                         Settings.setViewMode(context, ViewMode.LIST)
-                    },
-                    label = { Text("List") }
-                )
-                FilterChip(
-                    selected = viewMode == ViewMode.GRID,
-                    onClick = {
+                    }, filled = viewMode == ViewMode.LIST)
+                PillButton(label = "Grid", onClick = {
                         viewMode = ViewMode.GRID
                         Settings.setViewMode(context, ViewMode.GRID)
-                    },
-                    label = { Text("Grid") }
-                )
+                    }, filled = viewMode == ViewMode.GRID)
             }
 
             when {

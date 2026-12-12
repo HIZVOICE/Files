@@ -1,5 +1,6 @@
 package com.hizvoice.filemanger.ui.system
 
+import com.hizvoice.filemanger.ui.components.PillButton
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -276,10 +277,10 @@ fun AppManagerScreen(onBack: () -> Unit) {
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("User", "System", "All").forEach { f ->
-                    FilterChip(
-                        selected = filter == f,
+                    PillButton(
+                        label = f,
                         onClick = { filter = f },
-                        label = { Text(f) }
+                        filled = filter == f
                     )
                 }
                 Text(
@@ -354,7 +355,8 @@ fun AppManagerScreen(onBack: () -> Unit) {
                         actions += listOf("Clear cache (root)", "Clear data (root)")
                     }
                     actions.forEach { label ->
-                        AssistChip(
+                        PillButton(
+                            label = label,
                             onClick = {
                                 when (label) {
                                     "Backup APK" -> scope.launch {
@@ -399,7 +401,6 @@ fun AppManagerScreen(onBack: () -> Unit) {
                                     }
                                 }
                             },
-                            label = { Text(label) },
                             modifier = Modifier.padding(vertical = 2.dp)
                         )
                     }
@@ -529,15 +530,11 @@ fun SqliteViewerScreen(file: File, onBack: () -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     tableList.forEach { table ->
-                        FilterChip(
-                            selected = selectedTable == table,
-                            onClick = {
+                        PillButton(label = table, onClick = {
                                 selectedTable = table
                                 page = 0
                                 loadTable(table, 0)
-                            },
-                            label = { Text(table) }
-                        )
+                            }, filled = selectedTable == table)
                     }
                 }
             }

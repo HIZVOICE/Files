@@ -1,5 +1,6 @@
 package com.hizvoice.filemanger.ui.system
 
+import com.hizvoice.filemanger.ui.components.PillButton
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -332,22 +333,10 @@ fun DualPaneScreen(onBack: () -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                AssistChip(
-                    onClick = { transfer(selectedA, dirB, false) },
-                    label = { Text("Copy A→B") }
-                )
-                AssistChip(
-                    onClick = { transfer(selectedA, dirB, true) },
-                    label = { Text("Move A→B") }
-                )
-                AssistChip(
-                    onClick = { transfer(selectedB, dirA, false) },
-                    label = { Text("Copy B→A") }
-                )
-                AssistChip(
-                    onClick = { transfer(selectedB, dirA, true) },
-                    label = { Text("Move B→A") }
-                )
+                PillButton(label = "Copy A→B", onClick = { transfer(selectedA, dirB, false) })
+                PillButton(label = "Move A→B", onClick = { transfer(selectedA, dirB, true) })
+                PillButton(label = "Copy B→A", onClick = { transfer(selectedB, dirA, false) })
+                PillButton(label = "Move B→A", onClick = { transfer(selectedB, dirA, true) })
             }
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 if (maxWidth > 600.dp) {
@@ -363,15 +352,15 @@ fun DualPaneScreen(onBack: () -> Unit) {
                             Modifier.padding(horizontal = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            FilterChip(
-                                selected = activePane == 0,
+                            PillButton(
+                                label = "Pane A",
                                 onClick = { activePane = 0 },
-                                label = { Text("Pane A") }
+                                filled = activePane == 0
                             )
-                            FilterChip(
-                                selected = activePane == 1,
+                            PillButton(
+                                label = "Pane B",
                                 onClick = { activePane = 1 },
-                                label = { Text("Pane B") }
+                                filled = activePane == 1
                             )
                         }
                         if (activePane == 0) {

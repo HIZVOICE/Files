@@ -1,5 +1,7 @@
 package com.hizvoice.filemanger.ui.clean
 
+import com.hizvoice.filemanger.ui.components.PillShape
+import com.hizvoice.filemanger.ui.components.PillHeight
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -153,18 +155,18 @@ fun TrashScreen(onBack: () -> Unit) {
                             else com.hizvoice.filemanger.data.ViewMode.LIST
                         )
                     },
-                    shape = RoundedCornerShape(50),
-                    modifier = Modifier.weight(1f)
+                    shape = PillShape,
+                    modifier = Modifier.weight(1f).height(PillHeight)
                 ) { Text(if (grid) "List" else "Grid") }
                 Button(
                     onClick = { confirmEmpty = true },
                     enabled = items.isNotEmpty(),
-                    shape = RoundedCornerShape(50),
+                    shape = PillShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.errorContainer,
                         contentColor = MaterialTheme.colorScheme.onErrorContainer
                     ),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).height(PillHeight)
                 ) { Text("Empty all") }
             }
             message?.let {
@@ -280,14 +282,14 @@ fun TrashScreen(onBack: () -> Unit) {
                     Button(
                         onClick = { restoreSelected() },
                         enabled = selected.isNotEmpty(),
-                        shape = RoundedCornerShape(50),
-                        modifier = Modifier.weight(1f)
+                        shape = PillShape,
+                        modifier = Modifier.weight(1f).height(PillHeight)
                     ) { Text("Restore") }
                     OutlinedButton(
                         onClick = { confirmDeleteSelected = true },
                         enabled = selected.isNotEmpty(),
-                        shape = RoundedCornerShape(50),
-                        modifier = Modifier.weight(1f)
+                        shape = PillShape,
+                        modifier = Modifier.weight(1f).height(PillHeight)
                     ) {
                         Text("Delete", color = MaterialTheme.colorScheme.error)
                     }

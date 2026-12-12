@@ -1,5 +1,6 @@
 package com.hizvoice.filemanger.ui.tools
 
+import com.hizvoice.filemanger.ui.components.PillButton
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.ClipData
@@ -125,11 +126,10 @@ fun ChecksumDialog(file: File, onDismiss: () -> Unit, onMessage: (String) -> Uni
                 Spacer(modifier = Modifier.height(12.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DevTools.CHECKSUM_ALGORITHMS.forEach { algo ->
-                        AssistChip(
+                        PillButton(
+                            label = if (algo == algorithm) "✓ $algo" else algo,
                             onClick = { algorithm = algo; result = null },
-                            label = {
-                                Text(if (algo == algorithm) "✓ $algo" else algo)
-                            }
+                            filled = algo == algorithm
                         )
                     }
                 }
@@ -265,11 +265,10 @@ fun CreateArchiveDialog(
                         DevTools.CreateFormat.ZIP_STORE to "ZIP (store)",
                         DevTools.CreateFormat.TAR_GZ to "tar.gz"
                     ).forEach { (fmt, label) ->
-                        AssistChip(
+                        PillButton(
+                            label = if (fmt == format) "✓ $label" else label,
                             onClick = { format = fmt },
-                            label = {
-                                Text(if (fmt == format) "✓ $label" else label)
-                            }
+                            filled = fmt == format
                         )
                     }
                 }

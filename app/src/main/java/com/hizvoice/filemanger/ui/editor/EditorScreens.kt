@@ -1,5 +1,6 @@
 package com.hizvoice.filemanger.ui.editor
 
+import com.hizvoice.filemanger.ui.components.PillButton
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
@@ -216,30 +217,42 @@ fun CodeEditorScreen(file: File, rootEnabled: Boolean, onBack: () -> Unit) {
                         Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
-                actions = {
-                    TextButton(onClick = {
-                        if (undoStack.isNotEmpty()) {
-                            redoStack += field.text
-                            field = TextFieldValue(undoStack.removeAt(undoStack.lastIndex))
-                            dirty = true
-                        }
-                    }) { Text("Undo") }
-                    TextButton(onClick = {
-                        if (redoStack.isNotEmpty()) {
-                            undoStack += field.text
-                            field = TextFieldValue(redoStack.removeAt(redoStack.lastIndex))
-                            dirty = true
-                        }
-                    }) { Text("Redo") }
-                    TextButton(onClick = { showSearch = !showSearch }) { Text("Find") }
-                    TextButton(onClick = { readOnly = !readOnly }) {
-                        Text(if (readOnly) "Edit" else "Read")
-                    }
-                    TextButton(onClick = { save() }, enabled = dirty && !readOnly) {
-                        Text("Save")
-                    }
-                }
             )
+        },
+        bottomBar = {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                PillButton(label = "Undo", onClick = {
+                    if (undoStack.isNotEmpty()) {
+                        redoStack += field.text
+                        field = TextFieldValue(undoStack.removeAt(undoStack.lastIndex))
+                        dirty = true
+                    }
+                })
+                PillButton(label = "Redo", onClick = {
+                    if (redoStack.isNotEmpty()) {
+                        undoStack += field.text
+                        field = TextFieldValue(redoStack.removeAt(redoStack.lastIndex))
+                        dirty = true
+                    }
+                })
+                PillButton(label = "Find", onClick = { showSearch = !showSearch })
+                PillButton(
+                    label = if (readOnly) "Edit" else "Read",
+                    onClick = { readOnly = !readOnly }
+                )
+                PillButton(
+                    label = "Save",
+                    filled = true,
+                    enabled = dirty && !readOnly,
+                    onClick = { save() }
+                )
+            }
         }
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
