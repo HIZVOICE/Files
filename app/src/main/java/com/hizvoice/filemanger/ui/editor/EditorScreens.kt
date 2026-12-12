@@ -621,7 +621,7 @@ fun HexEditorScreen(file: File, rootEnabled: Boolean, onBack: () -> Unit) {
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             error?.let {
-                Text(it, color = MaterialTheme.colorScheme.error, Modifier.padding(16.dp))
+                Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
             }
             status?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
             Text(
@@ -906,7 +906,7 @@ fun DiffScreen(first: File, second: File, rootEnabled: Boolean, onBack: () -> Un
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             error?.let {
-                Text(it, color = MaterialTheme.colorScheme.error, Modifier.padding(16.dp))
+                Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
             }
             val diff = lines
             if (diff == null && error == null) {
