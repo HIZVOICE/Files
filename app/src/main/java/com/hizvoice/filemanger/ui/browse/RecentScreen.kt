@@ -5,6 +5,7 @@ import android.content.Intent
 import android.webkit.MimeTypeMap
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -119,6 +120,7 @@ fun RecentScreen(
     var infoMessage by remember { mutableStateOf<String?>(null) }
     var showNewFolder by remember { mutableStateOf(false) }
     var extractTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var compareFirst by remember { mutableStateOf<File?>(null) }
 
     val hasAccess = Permissions.hasAllFilesAccess()
 
@@ -254,7 +256,10 @@ fun RecentScreen(
         onRename = { renameTarget = entry },
         onDelete = { deleteTargets = listOf(entry.file) },
         onProperties = { propertiesTarget = entry },
-        onExtract = { extractTarget = entry }
+        onExtract = { extractTarget = entry },
+        onEdit = { handlers.onText(entry.file) },
+        onHex = { handlers.onHex(entry.file) },
+        onCompare = { compareFirst = entry.file }
     )
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -322,25 +327,7 @@ fun RecentScreen(
                 // Selection actions live in the floating bottom bar
                 // (V1.0.2) — see FloatingSelectionBar overlay below.
 
-                if (clipboard.isNotEmpty()) {
-                    item {
-                        Card(modifier = Modifier.fillMaxWidth()) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                            ) {
-                                Icon(Icons.Filled.ContentPaste, contentDescription = null)
-                                Text(
-                                    "${clipboard.size} item(s) to ${if (clipboardMove) "move" else "copy"} to Internal storage",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    modifier = Modifier.weight(1f).padding(start = 8.dp)
-                                )
-                                TextButton(onClick = { startPaste() }) { Text("Paste") }
-                                TextButton(onClick = { clipboard = emptyList() }) { Text("Cancel") }
-                            }
-                        }
-                    }
-                }
+                // V1.0.9: floating Paste pill overlay below.
 
                 if (shownEntries.isEmpty()) {
                     item {
@@ -403,8 +390,21 @@ fun RecentScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(16.dp)
-                    .padding(bottom = if (selected.isNotEmpty() || pillEntry != null) 76.dp else 0.dp)
+                    .padding(bottom = if (selected.isNotEmpty() || pillEntry != null || clipboard.isNotEmpty()) 76.dp else 0.dp)
             )
+
+            // V1.0.9: floating Paste pill (was an in-list card).
+            if (clipboard.isNotEmpty() && selected.isEmpty()) {
+                FloatingPastePill(
+                    count = clipboard.size,
+                    move = clipboardMove,
+                    onPaste = { startPaste() },
+                    onCancel = { clipboard = emptyList() },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
+                )
+            }
 
             // V1.0.2: floating selection bar pinned at the bottom,
             // always visible while scrolling/selecting.
@@ -443,6 +443,37 @@ fun RecentScreen(
                 modifier = Modifier.fillMaxSize()
             )
         }
+    }
+
+    // V1.0.9: Compare picker from Recent list.
+    compareFirst?.let { first ->
+        val candidates = shownEntries.filter {
+            !it.isDirectory && it.file.absolutePath != first.absolutePath
+        }
+        AlertDialog(
+            onDismissRequest = { compareFirst = null },
+            title = { Text("Compare ${first.name} with…") },
+            text = {
+                if (candidates.isEmpty()) Text("No other recent files.")
+                else LazyColumn {
+                    items(candidates) { candidate ->
+                        Text(
+                            candidate.name,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    compareFirst = null
+                                    handlers.onCompare(first, candidate.file)
+                                }
+                                .padding(vertical = 10.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { compareFirst = null }) { Text("Cancel") }
+            }
+        )
     }
 
     sheetEntry?.let { entry ->

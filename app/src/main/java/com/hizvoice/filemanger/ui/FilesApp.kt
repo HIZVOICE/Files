@@ -52,7 +52,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.hizvoice.filemanger.ui.clean.CleanScreen
 import com.hizvoice.filemanger.ui.ftp.FtpScreen
-import com.hizvoice.filemanger.ui.reader.TextReaderScreen
+import com.hizvoice.filemanger.data.Settings
+import com.hizvoice.filemanger.ui.editor.CodeEditorScreen
+import com.hizvoice.filemanger.ui.editor.DiffScreen
+import com.hizvoice.filemanger.ui.editor.HexEditorScreen
+import com.hizvoice.filemanger.ui.editor.StructuredViewerScreen
 import com.hizvoice.filemanger.ui.settings.SettingsScreen
 import java.io.File
 
@@ -115,6 +119,9 @@ fun FilesApp(
     var openArchiveFile by remember { mutableStateOf<File?>(null) }
     var browseJumpDir by remember { mutableStateOf<File?>(null) }
     var openImage by remember { mutableStateOf<Pair<List<File>, File>?>(null) }
+    var openStructuredFile by remember { mutableStateOf<File?>(null) }
+    var openHexFile by remember { mutableStateOf<File?>(null) }
+    var openDiff by remember { mutableStateOf<Pair<File, File>?>(null) }
 
     val handlers = OpenHandlers(
         onText = { openTextFile = it },
@@ -123,7 +130,10 @@ fun FilesApp(
         onPayload = { openPayloadFile = it },
         onInstallSplit = { installSplitFile = it },
         onArchive = { openArchiveFile = it },
-        onImage = { file, queue -> openImage = queue to file }
+        onImage = { file, queue -> openImage = queue to file },
+        onStructured = { openStructuredFile = it },
+        onHex = { openHexFile = it },
+        onCompare = { a, b -> openDiff = a to b }
     )
     var barVisible by remember { mutableStateOf(true) }
     var showSettings by remember { mutableStateOf(false) }
@@ -132,7 +142,45 @@ fun FilesApp(
     val textFile = openTextFile
     if (textFile != null) {
         BackHandler { openTextFile = null }
-        TextReaderScreen(file = textFile, onBack = { openTextFile = null })
+        CodeEditorScreen(
+            file = textFile,
+            rootEnabled = Settings.rootEnabled(context),
+            onBack = { openTextFile = null }
+        )
+        return
+    }
+
+    val structuredFile = openStructuredFile
+    if (structuredFile != null) {
+        BackHandler { openStructuredFile = null }
+        StructuredViewerScreen(
+            file = structuredFile,
+            rootEnabled = Settings.rootEnabled(context),
+            onBack = { openStructuredFile = null },
+            onEdit = { openStructuredFile = null; openTextFile = it }
+        )
+        return
+    }
+
+    val hexFile = openHexFile
+    if (hexFile != null) {
+        BackHandler { openHexFile = null }
+        HexEditorScreen(
+            file = hexFile,
+            rootEnabled = Settings.rootEnabled(context),
+            onBack = { openHexFile = null }
+        )
+        return
+    }
+
+    val diff = openDiff
+    if (diff != null) {
+        BackHandler { openDiff = null }
+        DiffScreen(
+            first = diff.first, second = diff.second,
+            rootEnabled = Settings.rootEnabled(context),
+            onBack = { openDiff = null }
+        )
         return
     }
 

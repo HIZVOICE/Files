@@ -230,6 +230,7 @@ fun BrowseScreen(
     var extractTarget by remember { mutableStateOf<FileEntry?>(null) }
     // V1.0.8 developer tools targets
     var checksumTarget by remember { mutableStateOf<File?>(null) }
+    var compareFirst by remember { mutableStateOf<File?>(null) }
     var compressSources by remember { mutableStateOf<List<File>?>(null) }
     var batchRenameTargets by remember { mutableStateOf<List<File>?>(null) }
     var splitMergeTarget by remember { mutableStateOf<File?>(null) }
@@ -563,6 +564,9 @@ fun BrowseScreen(
         onProperties = { propertiesTarget = entry },
         onExtract = { extractTarget = entry },
         onChecksum = { checksumTarget = entry.file },
+        onEdit = { handlers.onText(entry.file) },
+        onHex = { handlers.onHex(entry.file) },
+        onCompare = { compareFirst = entry.file },
         onCompress = { compressSources = listOf(entry.file) },
         onSplitMerge = { splitMergeTarget = entry.file },
         onBookmark = {
@@ -906,25 +910,8 @@ fun BrowseScreen(
             // Selection actions live in the floating bottom bar
             // (V1.0.2) — see FloatingSelectionBar overlay below.
 
-            if (clipboard.isNotEmpty() && categoryFilter == null && query.isBlank()) {
-                item {
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                        ) {
-                            Icon(Icons.Filled.ContentPaste, contentDescription = null)
-                            Text(
-                                "${clipboard.size} item(s) to ${if (clipboardMove) "move" else "copy"} here",
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.weight(1f).padding(start = 8.dp)
-                            )
-                            TextButton(onClick = { startPaste() }) { Text("Paste") }
-                            TextButton(onClick = { clipboard = emptyList() }) { Text("Cancel") }
-                        }
-                    }
-                }
-            }
+            // V1.0.9: paste lives in the floating bottom pill
+            // (FloatingPastePill overlay), not an in-list card.
 
             // V1.0.3: root quick-jumps + direct path entry, shown on
             // the root screen and inside protected folders.
@@ -1080,7 +1067,7 @@ fun BrowseScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(16.dp)
-                .padding(bottom = if (selected.isNotEmpty() || pillEntry != null) 76.dp else 0.dp)
+                .padding(bottom = if (selected.isNotEmpty() || pillEntry != null || clipboard.isNotEmpty()) 76.dp else 0.dp)
         )
 
         // V1.0.2: floating selection bar pinned at the bottom,
@@ -1113,6 +1100,22 @@ fun BrowseScreen(
             )
         }
 
+        // V1.0.9: floating Paste pill (Hizvoice: copy/paste was
+        // pinned at the top). Words only, bottom, always visible
+        // while navigating to the destination; selection bar and
+        // pill menu take the same zone only outside clipboard use.
+        if (clipboard.isNotEmpty() && selected.isEmpty()) {
+            FloatingPastePill(
+                count = clipboard.size,
+                move = clipboardMove,
+                onPaste = { startPaste() },
+                onCancel = { clipboard = emptyList() },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
+            )
+        }
+
         // V1.0.5: floating pill menu (Share/Copy/Move/Delete/More)
         // above the tab bar. ⋮ only shows outside selection mode, so
         // it never collides with the floating selection bar.
@@ -1135,7 +1138,9 @@ fun BrowseScreen(
                     .align(Alignment.BottomEnd)
                     .padding(
                         end = 16.dp,
-                        bottom = if (selected.isNotEmpty() || pillEntry != null) {
+                        bottom = if (selected.isNotEmpty() || pillEntry != null ||
+                            clipboard.isNotEmpty()
+                        ) {
                             92.dp
                         } else {
                             16.dp
@@ -1146,6 +1151,40 @@ fun BrowseScreen(
             }
         }
         }
+    }
+
+    // V1.0.9: Compare picker — second file from the current list.
+    compareFirst?.let { first ->
+        val candidates = shownEntries.filter {
+            !it.isDirectory && it.file.absolutePath != first.absolutePath
+        }
+        AlertDialog(
+            onDismissRequest = { compareFirst = null },
+            title = { Text("Compare ${first.name} with…") },
+            text = {
+                if (candidates.isEmpty()) {
+                    Text("No other files in this folder.")
+                } else {
+                    LazyColumn {
+                        items(candidates) { candidate ->
+                            Text(
+                                candidate.name,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        compareFirst = null
+                                        handlers.onCompare(first, candidate.file)
+                                    }
+                                    .padding(vertical = 10.dp)
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { compareFirst = null }) { Text("Cancel") }
+            }
+        )
     }
 
     // V1.0.5: pill's More opens the full chip sheet.
@@ -1675,7 +1714,11 @@ internal data class RowActions(
     val onChecksum: () -> Unit = {},
     val onCompress: () -> Unit = {},
     val onSplitMerge: () -> Unit = {},
-    val onBookmark: () -> Unit = {}
+    val onBookmark: () -> Unit = {},
+    // V1.0.9 editors.
+    val onEdit: () -> Unit = {},
+    val onHex: () -> Unit = {},
+    val onCompare: () -> Unit = {}
 )
 
 @Composable
@@ -1803,7 +1846,11 @@ data class OpenHandlers(
     // V1.0.5: archive browser (zip/tar/tar.gz/tar.xz/tar.bz2/7z).
     val onArchive: (File) -> Unit = {},
     // V1.0.8: image viewer with swipe queue.
-    val onImage: (File, List<File>) -> Unit = { _, _ -> }
+    val onImage: (File, List<File>) -> Unit = { _, _ -> },
+    // V1.0.9 editors stage.
+    val onStructured: (File) -> Unit = {},
+    val onHex: (File) -> Unit = {},
+    val onCompare: (File, File) -> Unit = { _, _ -> }
 )
 
 /**
@@ -1871,8 +1918,10 @@ internal fun openFile(
         )
         entry.extension in setOf("doc", "docx", "ppt", "pptx", "xls", "xlsx") ->
             onInfo("${entry.name} — Office reader is a V2 TODO. Use ⋮ → Open with meanwhile.")
+        entry.extension in setOf("json", "xml") ->
+            handlers.onStructured(entry.file)
         entry.extension in setOf(
-            "txt", "md", "log", "json", "xml", "sh", "prop", "ini",
+            "txt", "md", "log", "sh", "prop", "ini",
             "cfg", "conf", "csv", "yml", "yaml", "toml", "kt", "java",
             "c", "h", "cpp", "py", "js", "html", "css", "rc", "fstab"
         ) -> handlers.onText(entry.file)
@@ -2008,6 +2057,15 @@ internal fun FileRow(
                         showActions = false; actions.onProperties()
                     }
                     if (!entry.isDirectory) {
+                        ActionChip("Edit") {
+                            showActions = false; actions.onEdit()
+                        }
+                        ActionChip("Hex") {
+                            showActions = false; actions.onHex()
+                        }
+                        ActionChip("Compare") {
+                            showActions = false; actions.onCompare()
+                        }
                         ActionChip("Checksum") {
                             showActions = false; actions.onChecksum()
                         }
@@ -2191,6 +2249,9 @@ internal fun ActionChipSheet(
                 ActionChip("Delete", destructive = true) { onDismiss(); actions.onDelete() }
                 ActionChip("Properties") { onDismiss(); actions.onProperties() }
                 if (!entry.isDirectory) {
+                    ActionChip("Edit") { onDismiss(); actions.onEdit() }
+                    ActionChip("Hex") { onDismiss(); actions.onHex() }
+                    ActionChip("Compare") { onDismiss(); actions.onCompare() }
                     ActionChip("Checksum") { onDismiss(); actions.onChecksum() }
                     ActionChip("Split/Merge") { onDismiss(); actions.onSplitMerge() }
                 }
@@ -2253,6 +2314,41 @@ internal fun FloatingSelectionBar(
             PillItem("Delete", destructive = true) { onDelete() }
             PillItem("Tools") { onTools() }
             PillItem("Close") { onClear() }
+        }
+    }
+}
+
+/**
+ * V1.0.9 floating Paste pill: count + Paste/Cancel words, same
+ * surface/shape as the floating selection bar.
+ */
+@Composable
+internal fun FloatingPastePill(
+    count: Int,
+    move: Boolean,
+    onPaste: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 3.dp,
+        shadowElevation = 8.dp
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+        ) {
+            Text(
+                "$count to ${if (move) "move" else "copy"}",
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                modifier = Modifier.padding(start = 8.dp, end = 4.dp)
+            )
+            PillItem("Paste") { onPaste() }
+            PillItem("Cancel") { onCancel() }
         }
     }
 }

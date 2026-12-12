@@ -89,6 +89,7 @@ fun ImageViewerScreen(
     var showProperties by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
+    var showTools by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -146,6 +147,9 @@ fun ImageViewerScreen(
                 TextButton(onClick = { showProperties = true }) {
                     Text("Properties")
                 }
+                TextButton(onClick = { showTools = true }) {
+                    Text("Tools")
+                }
             }
         }
     ) { padding ->
@@ -162,6 +166,14 @@ fun ImageViewerScreen(
                 ZoomableImage(file = images[page])
             }
         }
+    }
+
+    if (showTools) {
+        com.hizvoice.filemanger.ui.editor.ImageToolsDialog(
+            file = current,
+            onDismiss = { showTools = false },
+            onDone = { infoMessage = it }
+        )
     }
 
     if (showProperties) {
