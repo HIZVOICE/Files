@@ -7,7 +7,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,7 +20,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -44,6 +49,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -1051,63 +1058,93 @@ private fun VaultCredTypeDropdown(
     }
 }
 
-/** Bold PIN pad: 4–8 digits, entry is the digit string itself. */
+/**
+ * Bold PIN pad: 4-8 digits, entry is the digit string itself.
+ * V1.5.2: pad pushed down, centered narrow column (248dp) so no
+ * key touches the screen edge, each key a round pill with a
+ * background and pressed state (phone screenshot: 1/4/7/C clipped).
+ */
 @Composable
 private fun VaultPinPad(entry: String, onEntryChange: (String) -> Unit) {
     val dots = (0 until maxOf(entry.length, 4)).joinToString(" ") { i ->
         if (i < entry.length) "●" else "○"
     }
-    Text(
-        dots,
-        style = MaterialTheme.typography.headlineMedium,
-        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-        color = MaterialTheme.colorScheme.primary,
-        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
-    )
-    listOf(
-        listOf("1", "2", "3"),
-        listOf("4", "5", "6"),
-        listOf("7", "8", "9"),
-        listOf("C", "0", "⌫")
-    ).forEach { row ->
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            row.forEach { key ->
-                Box(
-                    Modifier.weight(1f).height(64.dp)
-                        .clickable {
-                            when (key) {
-                                "C" -> onEntryChange("")
-                                "⌫" -> onEntryChange(entry.dropLast(1))
-                                else -> if (entry.length < 8) {
-                                    onEntryChange(entry + key)
+    Column(
+        Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Spacer(Modifier.height(40.dp))
+        Text(
+            dots,
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            modifier = Modifier.padding(bottom = 16.dp)
+        )
+        listOf(
+            listOf("1", "2", "3"),
+            listOf("4", "5", "6"),
+            listOf("7", "8", "9"),
+            listOf("C", "0", "⌫")
+        ).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                row.forEach { key ->
+                    val interaction = remember { MutableInteractionSource() }
+                    val pressed by interaction.collectIsPressedAsState()
+                    Box(
+                        Modifier.size(72.dp).clip(CircleShape)
+                            .background(
+                                if (pressed) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant
                                 }
+                            )
+                            .clickable(
+                                interactionSource = interaction,
+                                indication = null
+                            ) {
+                                when (key) {
+                                    "C" -> onEntryChange("")
+                                    "⌫" ->
+                                        onEntryChange(entry.dropLast(1))
+                                    else -> if (entry.length < 8) {
+                                        onEntryChange(entry + key)
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            key,
+                            style = if (key.length == 1 &&
+                                key[0].isDigit()
+                            ) {
+                                MaterialTheme.typography.headlineMedium
+                            } else {
+                                MaterialTheme.typography.titleLarge
+                            },
+                            fontWeight =
+                                androidx.compose.ui.text.font.FontWeight.Bold,
+                            color = if (pressed) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
                             }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        key,
-                        style = if (key.length == 1 && key[0].isDigit()) {
-                            MaterialTheme.typography.headlineMedium
-                        } else {
-                            MaterialTheme.typography.titleLarge
-                        },
-                        fontWeight =
-                            androidx.compose.ui.text.font.FontWeight.Bold
-                    )
+                        )
+                    }
                 }
             }
+            Spacer(Modifier.height(16.dp))
         }
+        Text(
+            "4–8 digits.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+        )
     }
-    Text(
-        "4–8 digits.",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant
-    )
 }
 
 /**
@@ -1133,8 +1170,9 @@ private fun VaultPatternGrid(
     val selected = entry.mapNotNull { ch ->
         (ch - '0').takeIf { it in 0..8 }
     }
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
     androidx.compose.foundation.Canvas(
-        Modifier.fillMaxWidth().height(320.dp).pointerInput(Unit) {
+        Modifier.widthIn(max = 300.dp).fillMaxWidth().height(300.dp).pointerInput(Unit) {
             // seq is the gesture-local source of truth; the entry
             // state only catches up on recomposition.
             var seq = ""
@@ -1240,8 +1278,9 @@ private fun VaultPatternGrid(
             }
         }
     }
+    }
     Row(
-        Modifier.fillMaxWidth(),
+        Modifier.fillMaxWidth().padding(horizontal = 24.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1267,7 +1306,10 @@ private fun VaultCredentialEntry(
         Vault.CredentialType.PIN -> VaultPinPad(entry, onEntryChange)
         Vault.CredentialType.PATTERN ->
             VaultPatternGrid(entry, onEntryChange, onPatternTooShort)
-        Vault.CredentialType.PASSWORD -> OutlinedTextField(
+        Vault.CredentialType.PASSWORD -> Box(
+            Modifier.fillMaxWidth().padding(top = 24.dp),
+            contentAlignment = Alignment.Center
+        ) { OutlinedTextField(
             entry, onEntryChange,
             label = { Text("Password") }, singleLine = true,
             visualTransformation =
@@ -1277,8 +1319,8 @@ private fun VaultCredentialEntry(
                     keyboardType =
                         androidx.compose.ui.text.input.KeyboardType.Password
                 ),
-            modifier = Modifier.fillMaxWidth()
-        )
+            modifier = Modifier.widthIn(max = 320.dp).fillMaxWidth()
+        ) }
     }
 }
 
@@ -1755,8 +1797,12 @@ fun VaultScreen(onBack: () -> Unit) {
                         )
                     }
                 }
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Spacer(Modifier.height(16.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement =
+                        Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+                ) {
                     PillButton(
                         when {
                             exists -> "Unlock"
@@ -1887,8 +1933,11 @@ fun VaultScreen(onBack: () -> Unit) {
                             )
                             Spacer(Modifier.height(12.dp))
                             Row(
+                                Modifier.fillMaxWidth(),
                                 horizontalArrangement =
-                                    Arrangement.spacedBy(8.dp)
+                                    Arrangement.spacedBy(
+                                        8.dp, Alignment.CenterHorizontally
+                                    )
                             ) {
                                 PillButton(
                                     if (changePending == null) {
