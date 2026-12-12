@@ -1,5 +1,6 @@
 package com.hizvoice.filemanger.tools
 
+import org.apache.commons.compress.archivers.sevenz.SevenZOutputFile
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
 import org.apache.commons.compress.archivers.zip.ZipArchiveEntry
@@ -60,7 +61,7 @@ object DevTools {
 
     // ---- Archive creation ------------------------------------------
 
-    enum class CreateFormat { ZIP_DEFLATE, ZIP_STORE, TAR_GZ }
+    enum class CreateFormat { ZIP_DEFLATE, ZIP_STORE, TAR_GZ, SEVEN_Z }
 
     data class CreateResult(val files: Int, val bytes: Long, val cancelled: Boolean)
 
@@ -73,6 +74,9 @@ object DevTools {
         sources: List<File>,
         dest: File,
         format: CreateFormat,
+        // V1.4.3: optional AES-256 password, SEVEN_Z only
+        // (commons-compress SevenZOutputFile password ctor, 1.23+).
+        password: CharArray? = null,
         isCancelled: () -> Boolean = { false },
         onProgress: (String, Long, Long) -> Unit = { _, _, _ -> }
     ): CreateResult {
@@ -98,11 +102,41 @@ object DevTools {
         var files = 0
         var done = 0L
         dest.parentFile?.mkdirs()
-        val rawOut = BufferedOutputStream(FileOutputStream(dest), 128 * 1024)
         try {
             when (format) {
+                CreateFormat.SEVEN_Z -> {
+                    // SevenZOutputFile needs random access to the
+                    // destination file itself (no stream wrapper).
+                    val pw = password?.takeIf { it.isNotEmpty() }
+                    SevenZOutputFile(dest, pw).use { sevenZ ->
+                        for ((file, rel) in entries) {
+                            if (isCancelled()) {
+                                return CreateResult(files, done, true)
+                            }
+                            val entry = sevenZ.createArchiveEntry(file, rel)
+                            sevenZ.putArchiveEntry(entry)
+                            if (!file.isDirectory) {
+                                done += copyInto(
+                                    file,
+                                    object : java.io.OutputStream() {
+                                        override fun write(b: Int) =
+                                            sevenZ.write(b)
+                                        override fun write(
+                                            b: ByteArray, off: Int, len: Int
+                                        ) = sevenZ.write(b, off, len)
+                                    },
+                                    isCancelled
+                                ) { onProgress(rel, done + it, total) }
+                                files++
+                            }
+                            sevenZ.closeArchiveEntry()
+                        }
+                    }
+                }
                 CreateFormat.ZIP_DEFLATE, CreateFormat.ZIP_STORE -> {
-                    ZipArchiveOutputStream(rawOut).use { zip ->
+                    ZipArchiveOutputStream(
+                        BufferedOutputStream(FileOutputStream(dest), 128 * 1024)
+                    ).use { zip ->
                         if (format == CreateFormat.ZIP_STORE) {
                             zip.setMethod(ZipArchiveOutputStream.STORED)
                         } else {
@@ -147,7 +181,11 @@ object DevTools {
                 }
                 CreateFormat.TAR_GZ -> {
                     TarArchiveOutputStream(
-                        GzipCompressorOutputStream(rawOut)
+                        GzipCompressorOutputStream(
+                            BufferedOutputStream(
+                                FileOutputStream(dest), 128 * 1024
+                            )
+                        )
                     ).use { tar ->
                         tar.setLongFileMode(
                             TarArchiveOutputStream.LONGFILE_POSIX

@@ -70,6 +70,63 @@ class DevToolsTest {
         }
     }
 
+    /** V1.4.3: 7z create (plain + AES-256 password) roundtrip. */
+    @Test
+    fun createSevenZAndPasswordRoundTrip() {
+        val dir = tempDir()
+        val folder = File(dir, "pack").apply { mkdirs() }
+        val hello = "hello 7z".toByteArray()
+        File(folder, "hello.txt").writeBytes(hello)
+        File(folder, "sub").mkdirs()
+        val blob = Random(11).nextBytes(200_000)
+        File(folder, "sub/blob.bin").writeBytes(blob)
+
+        val plain = File(dir, "out.7z")
+        val plainResult = DevTools.createArchive(
+            listOf(folder), plain, DevTools.CreateFormat.SEVEN_Z
+        )
+        assertEquals(2, plainResult.files)
+        val plainOut = File(dir, "plain-out").apply { mkdirs() }
+        assertEquals(2, ArchiveSupport.extract(plain, plainOut).extractedFiles)
+        assertArrayEquals(hello, File(plainOut, "pack/hello.txt").readBytes())
+        assertArrayEquals(blob, File(plainOut, "pack/sub/blob.bin").readBytes())
+
+        val locked = File(dir, "locked.7z")
+        DevTools.createArchive(
+            listOf(folder), locked, DevTools.CreateFormat.SEVEN_Z,
+            password = "s3cret".toCharArray()
+        )
+        // Without the password listing/extraction must fail, not
+        // silently produce garbage.
+        var failedWithoutPassword = false
+        try {
+            val noPwOut = File(dir, "nopw-out").apply { mkdirs() }
+            ArchiveSupport.extract(locked, noPwOut)
+            failedWithoutPassword =
+                !File(noPwOut, "pack/hello.txt").exists() ||
+                    !File(noPwOut, "pack/hello.txt").readBytes()
+                        .contentEquals(hello)
+        } catch (_: Exception) {
+            failedWithoutPassword = true
+        }
+        org.junit.Assert.assertTrue(failedWithoutPassword)
+
+        val lockedOut = File(dir, "locked-out").apply { mkdirs() }
+        val extracted = ArchiveSupport.extract(
+            locked, lockedOut, password = "s3cret".toCharArray()
+        )
+        assertEquals(2, extracted.extractedFiles)
+        assertArrayEquals(hello, File(lockedOut, "pack/hello.txt").readBytes())
+        assertArrayEquals(blob, File(lockedOut, "pack/sub/blob.bin").readBytes())
+        // Entry preview read (AXML-in-APK path) honours password too.
+        assertArrayEquals(
+            hello,
+            ArchiveSupport.readEntryBytes(
+                locked, "pack/hello.txt", "s3cret".toCharArray()
+            )
+        )
+    }
+
     @Test
     fun batchRenamePatternFindReplaceAndProblems() {
         val dir = tempDir()

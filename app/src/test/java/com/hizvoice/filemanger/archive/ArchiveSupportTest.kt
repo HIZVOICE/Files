@@ -168,7 +168,11 @@ class ArchiveSupportTest {
         assertEquals(ArchiveKind.TAR_GZ, ArchiveSupport.kindFor(File("a.tgz")))
         assertEquals(ArchiveKind.TAR_XZ, ArchiveSupport.kindFor(File("a.tar.xz")))
         assertEquals(ArchiveKind.SEVEN_Z, ArchiveSupport.kindFor(File("a.7z")))
-        assertEquals(null, ArchiveSupport.kindFor(File("a.rar")))
+        assertEquals(ArchiveKind.RAR, ArchiveSupport.kindFor(File("a.rar")))
+        assertEquals(ArchiveKind.RAR, ArchiveSupport.kindFor(File("a.part1.rar")))
+        assertEquals(ArchiveKind.SEVEN_Z, ArchiveSupport.kindFor(File("a.7z.001")))
+        assertEquals("a", ArchiveSupport.baseName(File("a.7z.001")))
+        assertEquals("a", ArchiveSupport.baseName(File("a.part1.rar")))
         assertEquals("Cherish-OS-v5.3", ArchiveSupport.baseName(File("Cherish-OS-v5.3.zip")))
         assertEquals("backup", ArchiveSupport.baseName(File("backup.tar.gz")))
     }
@@ -226,5 +230,53 @@ class ArchiveSupportTest {
         val result = ArchiveSupport.extract(zip, outDir)
         assertEquals(1, result.extractedFiles)
         assertArrayEquals(payload, File(outDir, "README.md").readBytes())
+    }
+
+    /** V1.4.3: split .7z.001 parts concatenate and extract. */
+    @Test
+    fun splitSevenZExtracts() {
+        val dir = tempDir()
+        val sevenZ = File(dir, "fixture.7z")
+        SevenZOutputFile(sevenZ).use { out ->
+            val entry = SevenZArchiveEntry()
+            entry.name = "hello.txt"
+            entry.size = hello.size.toLong()
+            out.putArchiveEntry(entry)
+            out.write(hello)
+            out.closeArchiveEntry()
+            val bigEntry = SevenZArchiveEntry()
+            bigEntry.name = "nested.bin"
+            bigEntry.size = nested.size.toLong()
+            out.putArchiveEntry(bigEntry)
+            out.write(nested)
+            out.closeArchiveEntry()
+        }
+        val bytes = sevenZ.readBytes()
+        val cut = bytes.size / 3
+        File(dir, "fixture.7z.001").writeBytes(bytes.copyOfRange(0, cut))
+        File(dir, "fixture.7z.002")
+            .writeBytes(bytes.copyOfRange(cut, bytes.size))
+        sevenZ.delete()
+
+        val entries = ArchiveSupport.listEntries(File(dir, "fixture.7z.001"))
+        assertEquals(2, entries.size)
+        val dest = File(dir, "out")
+        val result = ArchiveSupport.extract(File(dir, "fixture.7z.001"), dest)
+        assertEquals(2, result.extractedFiles)
+        assertArrayEquals(hello, File(dest, "hello.txt").readBytes())
+        assertArrayEquals(nested, File(dest, "nested.bin").readBytes())
+    }
+
+    /** V1.4.3: opening part 2 names the .001 part honestly. */
+    @Test
+    fun splitSevenZPartTwoError() {
+        val dir = tempDir()
+        val part2 = File(dir, "x.7z.002").apply { writeBytes(byteArrayOf(1)) }
+        try {
+            ArchiveSupport.listEntries(part2)
+            org.junit.Assert.fail("expected IllegalArgumentException")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message!!.contains("001"))
+        }
     }
 }

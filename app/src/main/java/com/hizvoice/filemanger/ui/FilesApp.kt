@@ -87,6 +87,9 @@ private enum class Tab(val label: String, val icon: ImageVector) {
  */
 @Composable
 fun FilesApp(
+    // TASK-C: home-screen shortcut request (path to nonce).
+    openPathRequest: Pair<String, Long>? = null,
+    onOpenPathConsumed: () -> Unit = {},
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     dynamicColor: Boolean = true,
     onThemeModeChange: (ThemeMode) -> Unit = {},
@@ -132,6 +135,7 @@ fun FilesApp(
     var openDexFile by remember { mutableStateOf<File?>(null) }
     var openApkEditFile by remember { mutableStateOf<File?>(null) }
     var openOfficeFile by remember { mutableStateOf<File?>(null) }
+    var openAxmlFile by remember { mutableStateOf<File?>(null) }
     var systemPage by remember { mutableStateOf<String?>(null) }
 
     val handlers = OpenHandlers(
@@ -149,7 +153,8 @@ fun FilesApp(
         onDatabase = { openDbFile = it },
         onDev = { openDevFile = it },
         onDex = { openDexFile = it },
-        onOffice = { openOfficeFile = it }
+        onOffice = { openOfficeFile = it },
+        onAxml = { openAxmlFile = it }
     )
     var barVisible by remember { mutableStateOf(true) }
     var showSettings by remember { mutableStateOf(false) }
@@ -159,7 +164,68 @@ fun FilesApp(
     var showNetwork by remember { mutableStateOf(false) }
     // V1.4.1: Tools tab -> Browse requests (bookmarks/remount/root).
     var browseRequest by remember { mutableStateOf<String?>(null) }
+    // V1.4.3: Tools tab is opt-in (default off). Unpinned, Tools is
+    // a full-screen route opened from the Browse top ⋮ menu
+    // (showTools); pinned, it is the fourth bottom tab. Back from
+    // the unpinned route returns to Browse; Back from the pinned
+    // tab returns to Browse via the tab BackHandler below.
+    var toolsTabPinned by remember {
+        mutableStateOf(Settings.toolsTabPinned(context))
+    }
+    var showTools by remember { mutableStateOf(false) }
+
+    // Single place pin changes land (Browse ⋮ toggle, and re-sync
+    // after Settings, which writes the pref itself). Pinning while
+    // the unpinned Tools route is open converts it to the tab;
+    // unpinning while on the Tools tab keeps Tools open as the
+    // unpinned route instead of yanking the user to Browse.
+    fun applyToolsTabPinned(pinned: Boolean) {
+        toolsTabPinned = pinned
+        Settings.setToolsTabPinned(context, pinned)
+        if (pinned && showTools) {
+            showTools = false
+            tab = Tab.TOOLS
+        }
+        if (!pinned && tab == Tab.TOOLS) {
+            tab = Tab.BROWSE
+            showTools = true
+        }
+    }
     var openConnection by remember { mutableStateOf<SavedConnection?>(null) }
+
+    // TASK-C: shortcut intent -> folder browses, file jumps to
+    // its location highlighted; missing path just lands on Browse.
+    LaunchedEffect(openPathRequest) {
+        val request = openPathRequest ?: return@LaunchedEffect
+        val target = File(request.first)
+        // Leave any open sub-screen so the shortcut lands visibly.
+        openTextFile = null; openPdfFile = null; openMedia = null
+        openPayloadFile = null; installSplitFile = null
+        openArchiveFile = null; openImage = null
+        openStructuredFile = null; openHexFile = null; openDiff = null
+        openApkFile = null; openDbFile = null; openDevFile = null
+        openDexFile = null; openApkEditFile = null
+        openOfficeFile = null; openAxmlFile = null
+        systemPage = null; showSettings = false; showNetwork = false
+        showTools = false
+        openConnection = null
+        tab = Tab.BROWSE
+        if (target.isDirectory) {
+            browseJumpDir = target
+        } else if (target.isFile) {
+            browseJumpFile = target
+        }
+        onOpenPathConsumed()
+    }
+
+    val axmlFile = openAxmlFile
+    if (axmlFile != null) {
+        BackHandler { openAxmlFile = null }
+        com.hizvoice.filemanger.ui.archive.AxmlViewerScreen(
+            file = axmlFile, onBack = { openAxmlFile = null }
+        )
+        return
+    }
 
     val textFile = openTextFile
     if (textFile != null) {
@@ -268,7 +334,9 @@ fun FilesApp(
             onBack = { openApkFile = null },
             onInstallBundle = { openApkFile = null; installSplitFile = it },
             onEditApk = { openApkFile = null; openApkEditFile = it },
-            onOpenDex = { openApkFile = null; openDexFile = it }
+            onOpenDex = { openApkFile = null; openDexFile = it },
+            // TASK-C: browse APK as archive (.xml -> AXML decode).
+            onBrowseContents = { openApkFile = null; openArchiveFile = it }
         )
         return
     }
@@ -371,13 +439,21 @@ fun FilesApp(
     }
 
     if (showSettings) {
-        BackHandler { showSettings = false }
+        // Settings writes the pin pref itself; re-sync on close so
+        // the bottom bar / Tools route match the saved choice.
+        BackHandler {
+            showSettings = false
+            applyToolsTabPinned(Settings.toolsTabPinned(context))
+        }
         SettingsScreen(
             themeMode = themeMode,
             dynamicColor = dynamicColor,
             onThemeModeChange = onThemeModeChange,
             onDynamicColorChange = onDynamicColorChange,
-            onBack = { showSettings = false }
+            onBack = {
+                showSettings = false
+                applyToolsTabPinned(Settings.toolsTabPinned(context))
+            }
         )
         return
     }
@@ -404,6 +480,24 @@ fun FilesApp(
         return
     }
 
+    // Unpinned Tools route: sits below system/Network/Settings
+    // above, so leaving those returns here; Back returns to
+    // Browse (the tab it was opened from).
+    if (showTools) {
+        BackHandler { showTools = false }
+        com.hizvoice.filemanger.ui.tools.ToolsScreen(
+            onOpenSystem = { systemPage = it },
+            onOpenNetwork = { showNetwork = true },
+            onBrowseRequest = { request ->
+                showTools = false
+                tab = Tab.BROWSE
+                browseRequest = request
+            },
+            onOpenSettings = { showSettings = true }
+        )
+        return
+    }
+
     BackHandler(enabled = tab != Tab.BROWSE) {
         tab = Tab.BROWSE
         barVisible = true
@@ -416,7 +510,11 @@ fun FilesApp(
                 enter = slideInVertically(initialOffsetY = { it }),
                 exit = slideOutVertically(targetOffsetY = { it })
             ) {
-                SlimTabBar(selected = tab, onSelect = { tab = it })
+                SlimTabBar(
+                    selected = tab,
+                    toolsTabPinned = toolsTabPinned,
+                    onSelect = { tab = it }
+                )
             }
         }
     ) { padding ->
@@ -432,7 +530,13 @@ fun FilesApp(
                     jumpFile = browseJumpFile,
                     onJumpFileConsumed = { browseJumpFile = null },
                     openRequest = browseRequest,
-                    onOpenRequestConsumed = { browseRequest = null }
+                    onOpenRequestConsumed = { browseRequest = null },
+                    onOpenTools = {
+                        if (toolsTabPinned) tab = Tab.TOOLS
+                        else showTools = true
+                    },
+                    toolsTabPinned = toolsTabPinned,
+                    onToolsTabPinnedChange = { applyToolsTabPinned(it) }
                 )
                 Tab.RECENT -> RecentScreen(
                     handlers = handlers,
@@ -453,6 +557,7 @@ fun FilesApp(
                     onOpenSystem = { systemPage = it },
                     onOpenNetwork = { showNetwork = true },
                     onBrowseRequest = { request ->
+                        showTools = false
                         tab = Tab.BROWSE
                         browseRequest = request
                     },
@@ -471,7 +576,11 @@ fun FilesApp(
  * 56dp — so icons, pill and labels always fit without clipping.
  */
 @Composable
-private fun SlimTabBar(selected: Tab, onSelect: (Tab) -> Unit) {
+private fun SlimTabBar(
+    selected: Tab,
+    toolsTabPinned: Boolean,
+    onSelect: (Tab) -> Unit
+) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
         tonalElevation = 3.dp
@@ -482,7 +591,10 @@ private fun SlimTabBar(selected: Tab, onSelect: (Tab) -> Unit) {
                 .height(56.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Tab.values().forEach { tab ->
+            // V1.4.3: Tools only joins the bar when pinned.
+            Tab.values()
+                .filter { it != Tab.TOOLS || toolsTabPinned }
+                .forEach { tab ->
                 val isSelected = tab == selected
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,

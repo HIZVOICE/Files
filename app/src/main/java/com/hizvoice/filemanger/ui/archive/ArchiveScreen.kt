@@ -55,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hizvoice.filemanger.archive.ArchiveEntryInfo
 import com.hizvoice.filemanger.archive.ArchiveSupport
+import com.hizvoice.filemanger.archive.Axml
 import com.hizvoice.filemanger.archive.ExtractResult
 import com.hizvoice.filemanger.data.FileEntry
 import com.hizvoice.filemanger.tasks.BackgroundTasks
@@ -71,10 +72,19 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.text.font.FontFamily
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** One row in the archive browser: a folder or a file at this level. */
+private data class Tuple4<A, B, C, D>(
+    val first: A, val second: B, val third: C, val fourth: D
+)
+
 private data class ArchiveRow(
     val name: String,
     val path: String,
@@ -124,6 +134,42 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit, onOpenFolder: (File) ->
     val extracting = extractTask?.isRunning == true
     var resultMessage by remember { mutableStateOf<String?>(null) }
     var resultDest by remember { mutableStateOf<File?>(null) }
+    // V1.4.3: password-protected 7z/RAR. Prompted when listing
+    // fails (encrypted headers) or extraction fails (encrypted
+    // contents, plain headers); retry re-runs the pending extract.
+    var archivePassword by remember { mutableStateOf("") }
+    var passwordPrompt by remember { mutableStateOf(false) }
+    var passwordInput by remember { mutableStateOf("") }
+    var loadAttempt by remember { mutableStateOf(0) }
+    var pendingExtract by remember {
+        mutableStateOf<Tuple4<File, Set<String>?, String, String>?>(null)
+    }
+    // V1.4.3: .xml entry preview (AXML inside APKs decoded).
+    var preview by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val scope = rememberCoroutineScope()
+
+    fun openXmlPreview(row: ArchiveRow) {
+        scope.launch {
+            val text = withContext(Dispatchers.IO) {
+                try {
+                    val bytes = ArchiveSupport.readEntryBytes(
+                        archiveFile, row.path,
+                        archivePassword.takeIf { it.isNotEmpty() }
+                            ?.toCharArray()
+                    )
+                    if (Axml.isBinaryXml(bytes)) {
+                        Axml.decode(bytes)
+                    } else {
+                        String(bytes, Charsets.UTF_8)
+                    }
+                } catch (e: Exception) {
+                    "Could not read ${row.path}: " +
+                        (e.message ?: e.javaClass.simpleName)
+                }
+            }
+            preview = row.path to text
+        }
+    }
 
     // Terminal handling: a still-visible dialog shows the result
     // (with Open); a hidden one leaves it to the completion
@@ -133,6 +179,16 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit, onOpenFolder: (File) ->
         if (task.isRunning || handledTaskId == task.id) return@LaunchedEffect
         handledTaskId = task.id
         if (task.status == TaskStatus.SUCCEEDED) selected.clear()
+        if (task.status == TaskStatus.FAILED &&
+            ArchiveSupport.mayNeedPassword(archiveFile) &&
+            pendingExtract != null
+        ) {
+            // Likely encrypted contents / wrong password: prompt
+            // and offer retry instead of a dead-end failure.
+            passwordInput = ""
+            passwordPrompt = true
+            return@LaunchedEffect
+        }
         if (!extractHidden) {
             resultDest = if (task.status == TaskStatus.SUCCEEDED) {
                 extractDest
@@ -143,13 +199,25 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit, onOpenFolder: (File) ->
         }
     }
 
-    LaunchedEffect(archiveFile.absolutePath) {
+    LaunchedEffect(archiveFile.absolutePath, loadAttempt) {
         try {
             entries = withContext(Dispatchers.IO) {
-                ArchiveSupport.listEntries(archiveFile)
+                ArchiveSupport.listEntries(
+                    archiveFile,
+                    archivePassword.takeIf { it.isNotEmpty() }
+                        ?.toCharArray()
+                )
             }
+            loadError = null
         } catch (e: Exception) {
-            loadError = "Could not read this archive: ${e.message ?: e.javaClass.simpleName}"
+            if (ArchiveSupport.mayNeedPassword(archiveFile)) {
+                // Encrypted headers (or corrupt): ask for password.
+                passwordInput = ""
+                passwordPrompt = true
+            } else {
+                loadError = "Could not read this archive: " +
+                    (e.message ?: e.javaClass.simpleName)
+            }
         }
     }
 
@@ -218,6 +286,7 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit, onOpenFolder: (File) ->
         label: String
     ) {
         if (extracting) return
+        pendingExtract = Tuple4(destDir, selectedPaths, stripPrefix, label)
         val total = allEntries
             .filter { entry ->
                 !entry.isDirectory && (selectedPaths == null ||
@@ -243,6 +312,8 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit, onOpenFolder: (File) ->
                     selected = selectedPaths,
                     stripPrefix = stripPrefix,
                     totalBytes = total,
+                    password = archivePassword
+                        .takeIf { it.isNotEmpty() }?.toCharArray(),
                     isCancelled = { handle.isCancelled() },
                     onProgress = { name, done, tot ->
                         handle.progress(name, done, tot)
@@ -454,6 +525,9 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit, onOpenFolder: (File) ->
                                                             else selected.add(row.path)
                                                         }
                                                         row.isDirectory -> prefix = row.path
+                                                        row.name.endsWith(
+                                                            ".xml", true
+                                                        ) -> openXmlPreview(row)
                                                         else -> selected.add(row.path)
                                                     }
                                                 },
@@ -549,6 +623,8 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit, onOpenFolder: (File) ->
                                                 else selected.add(row.path)
                                             }
                                             row.isDirectory -> prefix = row.path
+                                            row.name.endsWith(".xml", true) ->
+                                                openXmlPreview(row)
                                             else -> selected.add(row.path)
                                         }
                                     },
@@ -636,6 +712,82 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit, onOpenFolder: (File) ->
             state = task,
             onHide = { extractHidden = true },
             onCancel = { BackgroundTasks.cancel(task.id) }
+        )
+    }
+
+    if (passwordPrompt) {
+        AlertDialog(
+            onDismissRequest = {
+                passwordPrompt = false
+                if (entries == null) {
+                    loadError = "This archive needs a password to open."
+                }
+            },
+            title = { Text("Password required") },
+            text = {
+                Column {
+                    Text(
+                        "${archiveFile.name} appears to be " +
+                            "password-protected (or damaged). " +
+                            "Enter its password to continue."
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = passwordInput,
+                        onValueChange = { passwordInput = it },
+                        label = { Text("Password") },
+                        singleLine = true,
+                        visualTransformation = androidx.compose.ui.text
+                            .input.PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    archivePassword = passwordInput
+                    passwordPrompt = false
+                    val pending = pendingExtract
+                    if (entries == null) {
+                        loadAttempt++
+                    } else if (pending != null) {
+                        startExtract(
+                            pending.first, pending.second,
+                            pending.third, pending.fourth
+                        )
+                    }
+                }) { Text("Unlock") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    passwordPrompt = false
+                    if (entries == null) {
+                        loadError =
+                            "This archive needs a password to open."
+                    }
+                }) { Text("Cancel") }
+            }
+        )
+    }
+
+    preview?.let { (title, text) ->
+        AlertDialog(
+            onDismissRequest = { preview = null },
+            title = { Text(title, maxLines = 2) },
+            text = {
+                Text(
+                    text,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(420.dp)
+                        .verticalScroll(rememberScrollState())
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { preview = null }) { Text("Close") }
+            }
         )
     }
 

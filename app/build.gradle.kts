@@ -17,8 +17,8 @@ android {
         ndk {
             abiFilters += "arm64-v8a"
         }
-        versionCode = 23
-        versionName = "1.4.2"
+        versionCode = 24
+        versionName = "1.4.3"
     }
 
     // V1.3.0 fixed signing key (Hizvoice: uninstall before every
@@ -145,10 +145,17 @@ dependencies {
     // (REPLACE_XZ / REPLACE_BZ operations). Both are plain Java with
     // no reflection; R8 shrinks commons-compress to the bzip2 path.
     implementation("org.tukaani:xz:1.10")
-    // 1.21 deliberately: 1.23+ drags commons-io/lang3/codec in as
-    // compile deps; the bzip2 decoder path is identical and the
-    // synthetic-payload unit tests pass against 1.21 standalone.
-    implementation("org.apache.commons:commons-compress:1.21")
+    // 1.23.0 (V1.4.3): SevenZOutputFile password constructor
+    // (AES-256 encrypted 7z creation) landed in 1.23; 1.21 could
+    // only read encrypted 7z. 1.23+ drags commons-io/lang3/codec
+    // in as compile deps (all Apache-2.0, R8 shrinks them).
+    implementation("org.apache.commons:commons-compress:1.23.0")
+    // V1.4.3 RAR extraction: junrar is UnRAR-licensed, NOT GPL —
+    // free to distribute as a binary, extraction only, may not be
+    // used to re-create the RAR compression algorithm. 8.x reads
+    // RAR4 + RAR5 (incl. multi-volume .partN.rar); 8.1.2 carries
+    // the path-traversal / RarVM fixes. Pulls slf4j-api (MIT).
+    implementation("com.github.junrar:junrar:8.1.2")
 
     // V1.2.0 Network stage: SMB (smbj) + SFTP (sshj), both
     // Apache-2.0 (hierynomus). Amaze (GPL-3.0, behavior reference

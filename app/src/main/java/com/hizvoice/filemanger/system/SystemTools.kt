@@ -206,6 +206,12 @@ fun backupAppApks(app: InstalledApp, destDir: File): Int {
     return count
 }
 
+/** Base + split APK files for [app] (entries may not all exist). */
+fun appApkFiles(app: InstalledApp): List<File> =
+    (listOf(app.sourceDir) + app.splitDirs)
+        .filter { it.isNotBlank() }
+        .map { File(it) }
+
 fun rootAppAction(action: String, pkg: String): String {
     if (!isSafePackageName(pkg)) return "Refused: unsafe package name"
     val cmd = when (action) {

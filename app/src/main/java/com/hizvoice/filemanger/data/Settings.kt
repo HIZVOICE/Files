@@ -27,6 +27,7 @@ object Settings {
     private const val KEY_BACKGROUND_VIDEO = "background_video"
     private const val KEY_VIEW_MODE = "view_mode"
     private const val KEY_BOOKMARKS = "bookmarks"
+    private const val KEY_PIN_TOOLS_TAB = "pin_tools_tab"
 
     fun themeMode(context: Context): ThemeMode {
         val name = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -115,6 +116,23 @@ object Settings {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_BACKGROUND_VIDEO, enabled)
+            .apply()
+    }
+
+    /**
+     * V1.4.3: Tools bottom tab — OFF by default (new key, so
+     * existing users with no saved choice get Browse/Recent/Clean
+     * and open Tools from the Browse top ⋮ menu; a saved choice
+     * is respected). ON pins Tools as the fourth bottom tab.
+     */
+    fun toolsTabPinned(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_PIN_TOOLS_TAB, false)
+
+    fun setToolsTabPinned(context: Context, pinned: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_PIN_TOOLS_TAB, pinned)
             .apply()
     }
 

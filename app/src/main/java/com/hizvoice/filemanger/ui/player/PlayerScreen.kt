@@ -147,8 +147,9 @@ private fun buildMediaItem(file: File, withArtwork: Boolean): MediaItem {
  *
  * Audio keeps playing when the user leaves this screen or the app,
  * controlled from the media notification. Video pauses on leave by
- * default; V1.0.5's Settings toggle "Background video playback"
- * keeps it playing (audio + notification) like audio instead.
+ * default; the background-video toggle in the transport row
+ * (V1.4.3: moved out of Settings, same persisted pref) keeps it
+ * playing (audio + notification) like audio instead.
  *
  * V1.0.5 fullscreen fix: the reported fullscreen "crash" (drop to
  * Browse home) was activity recreation — MainActivity had no
@@ -225,7 +226,8 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
     var shuffle by remember { mutableStateOf(false) }
     var repeatMode by remember { mutableIntStateOf(Player.REPEAT_MODE_OFF) }
     var fullscreen by rememberSaveable { mutableStateOf(false) }
-    // V1.0.5: background video playback (Settings, default off).
+    // Background video playback (transport toggle, default off,
+    // persisted; V1.4.3 removed the Settings copy).
     var backgroundVideo by remember { mutableStateOf(Settings.backgroundVideo(context)) }
     var durations by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var timelineVersion by remember { mutableIntStateOf(0) }
@@ -683,9 +685,9 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
                         Icon(
                             Icons.Filled.PictureInPictureAlt,
                             contentDescription = if (backgroundVideo) {
-                                "Background play on"
+                                "Background video playback on"
                             } else {
-                                "Background play off"
+                                "Background video playback off"
                             },
                             tint = if (backgroundVideo) {
                                 MaterialTheme.colorScheme.primary
@@ -711,11 +713,12 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
                         "from the notification. " +
                         if (backgroundVideo) {
                             "Video also keeps playing in the background " +
-                                "(Settings toggle). "
+                                "(background-play toggle in the controls " +
+                                "above). "
                         } else {
-                            "Video pauses when you leave — enable " +
-                                "Background video playback in Settings to " +
-                                "keep it playing. "
+                            "Video pauses when you leave — tap the " +
+                                "background-play toggle in the controls " +
+                                "above to keep it playing. "
                         } +
                         "Position is saved per file. " +
                         "Use ⋮ → Open with for another player.",

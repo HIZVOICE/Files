@@ -307,8 +307,10 @@ fun CreateArchiveDialog(
 
     fun extension(): String = when (format) {
         DevTools.CreateFormat.TAR_GZ -> ".tar.gz"
+        DevTools.CreateFormat.SEVEN_Z -> ".7z"
         else -> ".zip"
     }
+    var archivePassword by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = { if (!running) onDismiss() },
@@ -333,7 +335,8 @@ fun CreateArchiveDialog(
                     listOf(
                         DevTools.CreateFormat.ZIP_DEFLATE to "ZIP",
                         DevTools.CreateFormat.ZIP_STORE to "ZIP (store)",
-                        DevTools.CreateFormat.TAR_GZ to "tar.gz"
+                        DevTools.CreateFormat.TAR_GZ to "tar.gz",
+                        DevTools.CreateFormat.SEVEN_Z to "7z"
                     ).forEach { (fmt, label) ->
                         PillButton(
                             label = if (fmt == format) "✓ $label" else label,
@@ -341,6 +344,19 @@ fun CreateArchiveDialog(
                             filled = fmt == format
                         )
                     }
+                }
+                if (format == DevTools.CreateFormat.SEVEN_Z) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = archivePassword,
+                        onValueChange = { archivePassword = it },
+                        label = { Text("Password (optional, AES-256)") },
+                        singleLine = true,
+                        visualTransformation =
+                            androidx.compose.ui.text.input
+                                .PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
                 if (running) {
                     Spacer(modifier = Modifier.height(12.dp))
@@ -359,6 +375,8 @@ fun CreateArchiveDialog(
                     if (clean.isBlank()) return@TextButton
                     val dest = File(destDir, clean + extension())
                     val fmt = format
+                    val pw = archivePassword
+                        .takeIf { it.isNotEmpty() }?.toCharArray()
                     val srcs = sources
                     withNotifications {
                         handledTaskId = null
@@ -369,7 +387,7 @@ fun CreateArchiveDialog(
                                 ":" + dest.name
                         ) { handle ->
                             val result = DevTools.createArchive(
-                                srcs, dest, fmt,
+                                srcs, dest, fmt, password = pw,
                                 isCancelled = { handle.isCancelled() },
                                 onProgress = { entry, done, total ->
                                     handle.progress(entry, done, total)

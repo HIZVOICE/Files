@@ -57,8 +57,9 @@ fun SettingsScreen(
     var rootEnabled by remember { mutableStateOf(Settings.rootEnabled(context)) }
     var rootChecking by remember { mutableStateOf(false) }
     var rootMessage by remember { mutableStateOf<String?>(null) }
-    // V1.0.5: background video playback toggle (default off).
-    var backgroundVideo by remember { mutableStateOf(Settings.backgroundVideo(context)) }
+    // V1.4.3: pin Tools as a bottom tab (default off; FilesApp
+    // re-syncs the bar/route when Settings closes).
+    var toolsTabPinned by remember { mutableStateOf(Settings.toolsTabPinned(context)) }
 
     fun setRoot(enabled: Boolean) {
         if (rootChecking) return
@@ -208,7 +209,7 @@ fun SettingsScreen(
         }
 
         Spacer(modifier = Modifier.height(16.dp))
-        Text("Playback", style = MaterialTheme.typography.titleMedium)
+        Text("Tabs", style = MaterialTheme.typography.titleMedium)
         Spacer(modifier = Modifier.height(8.dp))
 
         Card(modifier = Modifier.fillMaxWidth()) {
@@ -217,23 +218,23 @@ fun SettingsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable {
-                        backgroundVideo = !backgroundVideo
-                        Settings.setBackgroundVideo(context, backgroundVideo)
+                        toolsTabPinned = !toolsTabPinned
+                        Settings.setToolsTabPinned(context, toolsTabPinned)
                     }
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Background video playback", style = MaterialTheme.typography.bodyLarge)
+                    Text("Pin Tools tab", style = MaterialTheme.typography.bodyLarge)
                     Text(
-                        "Keep videos playing (audio + notification controls) when you leave the player or the app, like audio. Off: video pauses when you leave.",
+                        "Show Tools as a fourth bottom tab. Off: the bar is Browse / Recent / Clean and Tools opens from the Browse ⋮ menu.",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
                 Switch(
-                    checked = backgroundVideo,
+                    checked = toolsTabPinned,
                     onCheckedChange = {
-                        backgroundVideo = it
-                        Settings.setBackgroundVideo(context, it)
+                        toolsTabPinned = it
+                        Settings.setToolsTabPinned(context, it)
                     }
                 )
             }
@@ -282,7 +283,7 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(8.dp))
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp)) {
-                Text("Files 1.4.2", style = MaterialTheme.typography.bodyLarge)
+                Text("Files 1.4.3", style = MaterialTheme.typography.bodyLarge)
                 Text(
                     "com.hizvoice.filemanger — open-source file manager by Hizvoice",
                     style = MaterialTheme.typography.bodySmall

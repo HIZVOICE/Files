@@ -125,6 +125,13 @@ fun BookmarksScreen(
         },
         onBookmark = { remove(entry.file.absolutePath) },
         onCopyPath = { copyPathToClipboard(context, entry.file.absolutePath) },
+        // TASK-C: bookmark -> home-screen shortcut.
+        onAddToHome = {
+            onMessage(
+                com.hizvoice.filemanger.system.HomeShortcuts
+                    .requestPin(context, entry.file)
+            )
+        },
         onOpenLocation = { onOpenLocation(entry.file) }
     )
 

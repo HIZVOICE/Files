@@ -1,5 +1,6 @@
 package com.hizvoice.filemanger
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
@@ -15,16 +16,33 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.hizvoice.filemanger.crash.CrashLogger
 import com.hizvoice.filemanger.data.Settings
+import com.hizvoice.filemanger.system.HomeShortcuts
 import com.hizvoice.filemanger.ui.FilesApp
 import com.hizvoice.filemanger.ui.theme.FilesTheme
 
 class MainActivity : FragmentActivity() {
+    // TASK-C: home-screen shortcut target path (folder -> browse,
+    // file -> location). Nonce forces FilesApp to re-handle repeat
+    // taps of the same shortcut while the app is already open.
+    private var openPathRequest by mutableStateOf<Pair<String, Long>?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        HomeShortcuts.pathFromIntent(intent)?.let { path ->
+            openPathRequest = path to System.nanoTime()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // V1.4.0: first thing, so even a crash during startup or
         // first composition leaves a log in Download. Install is
         // internally guarded and cannot break startup.
         CrashLogger.install(this)
         super.onCreate(savedInstanceState)
+        HomeShortcuts.pathFromIntent(intent)?.let { path ->
+            openPathRequest = path to System.nanoTime()
+        }
         enableEdgeToEdge()
         setContent {
             // V0.1.4: theme state lives here so Settings changes apply
@@ -46,6 +64,8 @@ class MainActivity : FragmentActivity() {
                         .navigationBarsPadding()
                 ) {
                 FilesApp(
+                    openPathRequest = openPathRequest,
+                    onOpenPathConsumed = { openPathRequest = null },
                     themeMode = themeMode,
                     dynamicColor = dynamicColor,
                     onThemeModeChange = { mode ->

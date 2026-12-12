@@ -124,6 +124,9 @@ import com.hizvoice.filemanger.data.StorageInfo
 import com.hizvoice.filemanger.data.TrashRepository
 import com.hizvoice.filemanger.data.ViewMode
 import com.hizvoice.filemanger.archive.ArchiveSupport
+// TASK-C: AXML magic detection + home-screen shortcuts.
+import com.hizvoice.filemanger.archive.Axml
+import com.hizvoice.filemanger.system.HomeShortcuts
 import com.hizvoice.filemanger.rom.PayloadBin
 import com.hizvoice.filemanger.root.RootFiles
 import com.hizvoice.filemanger.root.RootShell
@@ -182,7 +185,12 @@ fun BrowseScreen(
     onJumpFileConsumed: () -> Unit = {},
     // V1.4.1 Tools tab requests: "bookmarks" / "remount" / "root".
     openRequest: String? = null,
-    onOpenRequestConsumed: () -> Unit = {}
+    onOpenRequestConsumed: () -> Unit = {},
+    // V1.4.3: Tools is opt-in as a bottom tab (default off); the
+    // top ⋮ sheet opens it and carries the pin toggle.
+    onOpenTools: () -> Unit = {},
+    toolsTabPinned: Boolean = false,
+    onToolsTabPinnedChange: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -760,6 +768,10 @@ fun BrowseScreen(
             }
         },
         onCopyPath = { copyPathToClipboard(context, entry.file.absolutePath) },
+        // TASK-C
+        onAddToHome = {
+            showMessage(HomeShortcuts.requestPin(context, entry.file))
+        },
         onOpenLocation = {
             categoryFilter = null
             query = ""
@@ -848,10 +860,9 @@ fun BrowseScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 24.dp, vertical = 8.dp)
                 ) {
-                    // V1.4.2: clean grid menu — Sort / View /
-                    // Settings only (New folder + Bookmarks
-                    // duplicates removed; floating button and
-                    // category/Tools tiles cover them).
+                    // V1.4.3: Sort / View / Tools / Settings
+                    // (Tools tab is opt-in, default off — this
+                    // sheet is its unpinned entry point).
                     Text("Sort by", style = MaterialTheme.typography.titleMedium)
                     Spacer(modifier = Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -881,6 +892,20 @@ fun BrowseScreen(
                         }
                         SortChip("Settings", false) {
                             showTopSheet = false; onOpenSettings()
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text("Tools", style = MaterialTheme.typography.titleMedium)
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SortChip("Tools", false) {
+                            showTopSheet = false; onOpenTools()
+                        }
+                        // Toggle: sheet stays open so the check
+                        // state (and the 4th tab appearing or
+                        // disappearing behind it) is visible.
+                        SortChip("Pin Tools tab", toolsTabPinned) {
+                            onToolsTabPinnedChange(!toolsTabPinned)
                         }
                     }
                     Spacer(modifier = Modifier.height(16.dp))
@@ -1963,7 +1988,9 @@ internal data class RowActions(
     // V1.4.1: Copy path also in chip sheet (chooser action is 14+).
     val onCopyPath: () -> Unit = {},
     // V1.4.2: Open file location (parent folder + highlight).
-    val onOpenLocation: () -> Unit = {}
+    val onOpenLocation: () -> Unit = {},
+    // TASK-C: pin to launcher home screen.
+    val onAddToHome: () -> Unit = {}
 )
 
 @Composable
@@ -2144,7 +2171,9 @@ data class OpenHandlers(
     // V1.3.0 Heavy stage: dev formats + DEX.
     val onDev: (File) -> Unit = {},
     val onDex: (File) -> Unit = {},
-    val onOffice: (File) -> Unit = {}
+    val onOffice: (File) -> Unit = {},
+    // TASK-C: Android binary XML viewer.
+    val onAxml: (File) -> Unit = {}
 )
 
 /**
@@ -2175,17 +2204,20 @@ internal fun openFile(
                 com.hizvoice.filemanger.heavy.ImgKind.MODULE_ZIP,
                 com.hizvoice.filemanger.heavy.ImgKind.RECOVERY_ZIP
             ) -> handlers.onDev(entry.file)
-        // V1.0.5: archives open in the built-in browser/extractor
-        // instead of the "no built-in viewer" placeholder.
-        ArchiveSupport.isArchive(entry.file) -> handlers.onArchive(entry.file)
-        entry.extension == "rar" ->
-            onInfo("${entry.name} — RAR archives are not supported yet. Use ⋮ → Open with meanwhile.")
-        entry.extension in setOf("gz", "xz", "bz2") ->
-            onInfo("${entry.name} — single-file compression has no built-in viewer yet. Use ⋮ → Open with meanwhile.")
         // V1.1.0: APK/bundle tap opens the viewer (info first,
         // Install button inside) instead of installing blind.
+        // TASK-C: before the archive branch — .apk is ZIP-kind so
+        // the APK viewer can offer "Browse contents" (archive
+        // browser, .xml entries decode as AXML there).
         entry.extension == "apk" -> handlers.onApk(entry.file)
         entry.extension in setOf("xapk", "apks", "apkm") -> handlers.onApk(entry.file)
+        // V1.0.5: archives open in the built-in browser/extractor
+        // (TASK-C: incl. .rar and split .7z.001).
+        ArchiveSupport.isArchive(entry.file) -> handlers.onArchive(entry.file)
+        entry.extension in setOf("gz", "xz", "bz2") ->
+            onInfo("${entry.name} — single-file compression has no built-in viewer yet. Use ⋮ → Open with meanwhile.")
+        // TASK-C: binary XML by magic, whatever the extension.
+        Axml.isBinaryXml(entry.file) -> handlers.onAxml(entry.file)
         entry.extension in setOf("db", "sqlite", "sqlite3", "db3") ->
             handlers.onDatabase(entry.file)
         entry.extension == "pdf" -> handlers.onPdf(entry.file)
@@ -2377,6 +2409,10 @@ internal fun FileRow(
                     ActionChip("Open location") {
                         showActions = false; actions.onOpenLocation()
                     }
+                    // TASK-C
+                    ActionChip("Add to home screen") {
+                        showActions = false; actions.onAddToHome()
+                    }
                     ActionChip("Symlink") {
                         showActions = false; actions.onSymlink()
                     }
@@ -2534,6 +2570,8 @@ internal fun ActionChipSheet(
                 ActionChip("Bookmark") { onDismiss(); actions.onBookmark() }
                 ActionChip("Copy path") { onDismiss(); actions.onCopyPath() }
                 ActionChip("Open location") { onDismiss(); actions.onOpenLocation() }
+                // TASK-C
+                ActionChip("Add to home screen") { onDismiss(); actions.onAddToHome() }
                 ActionChip("Symlink") { onDismiss(); actions.onSymlink() }
             }
             Spacer(modifier = Modifier.height(24.dp))
@@ -2947,6 +2985,8 @@ internal fun ExtractArchiveDialog(
     var resultMessage by remember { mutableStateOf<String?>(null) }
     var resultDest by remember { mutableStateOf<File?>(null) }
     var extractDest by remember { mutableStateOf<File?>(null) }
+    // TASK-C: optional password for protected 7z/RAR.
+    var archivePassword by remember { mutableStateOf("") }
     val parentDir = archiveFile.parentFile ?: File("/storage/emulated/0")
     val subfolder = File(parentDir, ArchiveSupport.baseName(archiveFile))
 
@@ -2980,13 +3020,16 @@ internal fun ExtractArchiveDialog(
                 title = "$label ${archiveFile.name}",
                 key = "extract:" + archiveFile.absolutePath
             ) { handle ->
-                val total = ArchiveSupport.listEntries(archiveFile)
+                val pw = archivePassword
+                    .takeIf { it.isNotEmpty() }?.toCharArray()
+                val total = ArchiveSupport.listEntries(archiveFile, pw)
                     .filter { !it.isDirectory }
                     .sumOf { it.size }
                 val result = ArchiveSupport.extract(
                     file = archiveFile,
                     destDir = destDir,
                     totalBytes = total,
+                    password = pw,
                     isCancelled = { handle.isCancelled() },
                     onProgress = { entryName, done, tot ->
                         handle.progress(entryName, done, tot)
@@ -3055,6 +3098,18 @@ internal fun ExtractArchiveDialog(
                         style = MaterialTheme.typography.bodyMedium,
                         maxLines = 2
                     )
+                    // TASK-C
+                    if (ArchiveSupport.mayNeedPassword(archiveFile)) {
+                        OutlinedTextField(
+                            value = archivePassword,
+                            onValueChange = { archivePassword = it },
+                            label = { Text("Password (if protected)") },
+                            singleLine = true,
+                            visualTransformation = androidx.compose.ui
+                                .text.input.PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                     Button(
                         onClick = { start(subfolder, "Extract all") },
                         modifier = Modifier.fillMaxWidth()

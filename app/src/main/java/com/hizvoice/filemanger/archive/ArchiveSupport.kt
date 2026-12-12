@@ -11,6 +11,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.io.OutputStream
 
 /**
  * Archive viewer/extractor engine (V1.0.5).
@@ -18,9 +19,14 @@ import java.io.InputStream
  * Supported: .zip (ZIP64, via commons-compress ZipFile), .tar,
  * .tar.gz/.tgz, .tar.xz/.txz, .tar.bz2/.tbz2 (streaming tar), and
  * .7z (commons-compress SevenZFile; LZMA via the tukaani xz dep
- * already shipped for payload extraction). .rar has no clean
- * pure-Java reader and stays an honest "not supported yet" in the
- * UI layer.
+ * already shipped for payload extraction), split .7z.001 volumes
+ * (parts concatenated to a temp file — commons-compress has no
+ * multi-volume API), and .rar via junrar (UnRAR licence, NOT GPL:
+ * free to distribute, extraction only, may not be used to
+ * re-create the RAR compression algorithm; junrar 8.x reads
+ * RAR4 + RAR5). Password-protected 7z/RAR: password is threaded
+ * through list/extract; the UI prompts when opening fails or
+ * extraction reports a password error.
  *
  * Extraction is streaming (64 KB buffer, Long offsets/sizes) so a
  * 1.9 GB ROM zip extracts without loading entries into memory.
@@ -30,7 +36,7 @@ import java.io.InputStream
  * unix symlink) are blocked and counted, never written.
  * Collisions rename like the copy engine: "name (1).ext".
  */
-enum class ArchiveKind { ZIP, TAR, TAR_GZ, TAR_XZ, TAR_BZ2, SEVEN_Z }
+enum class ArchiveKind { ZIP, TAR, TAR_GZ, TAR_XZ, TAR_BZ2, SEVEN_Z, RAR }
 
 data class ArchiveEntryInfo(
     val path: String,
@@ -51,37 +57,138 @@ object ArchiveSupport {
     fun kindFor(file: File): ArchiveKind? {
         val name = file.name.lowercase()
         return when {
-            name.endsWith(".zip") -> ArchiveKind.ZIP
+            name.endsWith(".zip") || name.endsWith(".apk") -> ArchiveKind.ZIP
             name.endsWith(".tar.gz") || name.endsWith(".tgz") -> ArchiveKind.TAR_GZ
             name.endsWith(".tar.xz") || name.endsWith(".txz") -> ArchiveKind.TAR_XZ
             name.endsWith(".tar.bz2") || name.endsWith(".tbz2") -> ArchiveKind.TAR_BZ2
             name.endsWith(".tar") -> ArchiveKind.TAR
-            name.endsWith(".7z") -> ArchiveKind.SEVEN_Z
+            name.endsWith(".7z") || SEVEN_Z_PART.matches(name) -> ArchiveKind.SEVEN_Z
+            name.endsWith(".rar") -> ArchiveKind.RAR
             else -> null
         }
     }
 
     fun isArchive(file: File): Boolean = kindFor(file) != null
 
+    /** True for formats that may need a password (7z / RAR). */
+    fun mayNeedPassword(file: File): Boolean =
+        kindFor(file) in setOf(ArchiveKind.SEVEN_Z, ArchiveKind.RAR)
+
     /** Base name without archive extensions, for the extract folder. */
     fun baseName(file: File): String {
         var name = file.name
         val lower = name.lowercase()
-        for (ext in listOf(".tar.gz", ".tar.xz", ".tar.bz2", ".tgz", ".txz",
-            ".tbz2", ".zip", ".tar", ".7z")) {
-            if (lower.endsWith(ext)) {
-                name = name.dropLast(ext.length)
-                break
+        val part = SEVEN_Z_PART.find(lower)
+        val rarPart = RAR_PART.find(lower)
+        when {
+            part != null -> name = name.dropLast(part.value.length)
+            rarPart != null -> name = name.dropLast(rarPart.value.length)
+            else -> for (ext in listOf(".tar.gz", ".tar.xz", ".tar.bz2", ".tgz",
+                ".txz", ".tbz2", ".zip", ".tar", ".7z", ".rar", ".apk")) {
+                if (lower.endsWith(ext)) {
+                    name = name.dropLast(ext.length)
+                    break
+                }
             }
         }
         return name.ifBlank { "archive" }
     }
 
+    private val SEVEN_Z_PART = Regex("""\.7z\.(\d{3})$""")
+    private val RAR_PART = Regex("""\.part\d+\.rar$""")
+
+    /**
+     * Resolve split volumes to one readable file.
+     *
+     * .7z.001: commons-compress cannot read multi-volume 7z, so
+     * the contiguous parts (.001, .002, ...) next to [file] are
+     * concatenated into a temp file (deleted by the caller via
+     * [ResolvedArchive.close]). A lone .001 is read as-is.
+     * .7z.002+ / .part2.rar: honest error naming the first part.
+     * RAR parts are handled by junrar's FileVolumeManager, so
+     * .part1.rar passes through unchanged.
+     */
+    class ResolvedArchive(val file: File, private val temp: File?) :
+        java.io.Closeable {
+        override fun close() {
+            temp?.delete()
+        }
+    }
+
+    fun resolve(file: File): ResolvedArchive {
+        val name = file.name.lowercase()
+        SEVEN_Z_PART.find(name)?.let { match ->
+            val partNo = match.groupValues[1].toInt()
+            if (partNo != 1) {
+                throw IllegalArgumentException(
+                    "This is part $partNo of a split 7z archive. " +
+                        "Open ${file.name.dropLast(3)}001 instead " +
+                        "(all parts must be in the same folder)."
+                )
+            }
+            val prefix = file.name.dropLast(3) // keeps trailing dot
+            val parent = file.parentFile
+            val parts = mutableListOf(file)
+            var next = 2
+            while (true) {
+                val candidate = File(
+                    parent, prefix + next.toString().padStart(3, '0')
+                )
+                if (!candidate.isFile) break
+                parts.add(candidate)
+                next++
+            }
+            if (parts.size == 1) return ResolvedArchive(file, null)
+            val temp = File.createTempFile("files-split7z-", ".7z")
+            try {
+                FileOutputStream(temp).use { out ->
+                    val buffer = ByteArray(256 * 1024)
+                    for (partFile in parts) {
+                        FileInputStream(partFile).use { input ->
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                out.write(buffer, 0, read)
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                temp.delete()
+                throw e
+            }
+            return ResolvedArchive(temp, temp)
+        }
+        RAR_PART.find(name)?.let { match ->
+            val partNo = match.value.removePrefix(".part")
+                .removeSuffix(".rar").toIntOrNull() ?: 1
+            if (partNo != 1) {
+                throw IllegalArgumentException(
+                    "This is part $partNo of a split RAR archive. " +
+                        "Open the .part1.rar file instead " +
+                        "(all parts must be in the same folder)."
+                )
+            }
+        }
+        return ResolvedArchive(file, null)
+    }
+
     private fun normalize(path: String): String =
         path.replace('\\', '/').trimStart('/')
 
-    fun listEntries(file: File): List<ArchiveEntryInfo> {
-        val kind = kindFor(file) ?: throw IllegalArgumentException("Not an archive: ${file.name}")
+    fun listEntries(
+        file: File,
+        password: CharArray? = null
+    ): List<ArchiveEntryInfo> = resolve(file).use { resolved ->
+        listEntriesResolved(resolved.file, kindFor(file), password)
+    }
+
+    private fun listEntriesResolved(
+        file: File,
+        kind: ArchiveKind?,
+        password: CharArray?
+    ): List<ArchiveEntryInfo> {
+        val kind = kind ?: throw IllegalArgumentException("Not an archive: ${file.name}")
         val result = mutableListOf<ArchiveEntryInfo>()
         when (kind) {
             ArchiveKind.ZIP -> ZipFile(file).use { zip ->
@@ -98,7 +205,20 @@ object ArchiveSupport {
                     )
                 }
             }
-            ArchiveKind.SEVEN_Z -> SevenZFile(file).use { sevenZ ->
+            ArchiveKind.RAR -> openRar(file, password).use { rar ->
+                for (header in rar.fileHeaders) {
+                    result.add(
+                        ArchiveEntryInfo(
+                            path = normalize(header.fileName),
+                            isDirectory = header.isDirectory,
+                            size = if (header.isDirectory) 0L
+                            else header.fullUnpackSize.coerceAtLeast(0L),
+                            modifiedMs = 0L
+                        )
+                    )
+                }
+            }
+            ArchiveKind.SEVEN_Z -> SevenZFile(file, password).use { sevenZ ->
                 while (true) {
                     val e = sevenZ.nextEntry ?: break
                     result.add(
@@ -161,11 +281,29 @@ object ArchiveSupport {
         selected: Set<String>? = null,
         stripPrefix: String = "",
         totalBytes: Long = -1L,
+        password: CharArray? = null,
         isCancelled: () -> Boolean = { false },
         onProgress: (entryName: String, doneBytes: Long, totalBytes: Long) -> Unit =
             { _, _, _ -> }
+    ): ExtractResult = resolve(file).use { resolved ->
+        extractResolved(
+            resolved.file, kindFor(file), destDir, selected,
+            stripPrefix, totalBytes, password, isCancelled, onProgress
+        )
+    }
+
+    private fun extractResolved(
+        file: File,
+        kind: ArchiveKind?,
+        destDir: File,
+        selected: Set<String>?,
+        stripPrefix: String,
+        totalBytes: Long,
+        password: CharArray?,
+        isCancelled: () -> Boolean,
+        onProgress: (String, Long, Long) -> Unit
     ): ExtractResult {
-        val kind = kindFor(file) ?: throw IllegalArgumentException("Not an archive: ${file.name}")
+        val kind = kind ?: throw IllegalArgumentException("Not an archive: ${file.name}")
         destDir.mkdirs()
         val destCanonical = destDir.canonicalFile
         var extractedFiles = 0
@@ -302,7 +440,20 @@ object ArchiveSupport {
                     input.close()
                 }
             }
-            ArchiveKind.SEVEN_Z -> SevenZFile(file).use { sevenZ ->
+            ArchiveKind.RAR -> openRar(file, password).use { rar ->
+                for (header in rar.fileHeaders) {
+                    result.add(
+                        ArchiveEntryInfo(
+                            path = normalize(header.fileName),
+                            isDirectory = header.isDirectory,
+                            size = if (header.isDirectory) 0L
+                            else header.fullUnpackSize.coerceAtLeast(0L),
+                            modifiedMs = 0L
+                        )
+                    )
+                }
+            }
+            ArchiveKind.SEVEN_Z -> SevenZFile(file, password).use { sevenZ ->
                 while (!cancelled) {
                     if (isCancelled()) { cancelled = true; break }
                     val e = sevenZ.nextEntry ?: break
@@ -355,6 +506,163 @@ object ArchiveSupport {
         }
 
         return ExtractResult(extractedFiles, extractedBytes, blocked, cancelled)
+    }
+
+
+    /**
+     * Open a RAR archive with junrar. Password null/empty opens
+     * unencrypted archives; encrypted-header archives throw here,
+     * content-encrypted ones throw on extract — the UI prompts
+     * for a password in both cases.
+     */
+    private fun openRar(
+        file: File,
+        password: CharArray?
+    ): com.github.junrar.Archive {
+        val pw = password?.takeIf { it.isNotEmpty() }?.let { String(it) }
+        return if (pw == null) {
+            com.github.junrar.Archive(file)
+        } else {
+            com.github.junrar.Archive(file, pw)
+        }
+    }
+
+    /**
+     * Read one entry's bytes (capped at [maxBytes]) for in-archive
+     * preview — e.g. tapping a .xml inside an APK/zip decodes it
+     * as AXML without extracting. Throws if the entry is missing
+     * or larger than the cap.
+     */
+    fun readEntryBytes(
+        file: File,
+        entryPath: String,
+        password: CharArray? = null,
+        maxBytes: Int = 8 * 1024 * 1024
+    ): ByteArray = resolve(file).use { resolved ->
+        val target = normalize(entryPath)
+        val kind = kindFor(file)
+            ?: throw IllegalArgumentException("Not an archive: ${file.name}")
+        fun capped(input: InputStream): ByteArray {
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                if (out.size() + read > maxBytes) {
+                    throw IllegalArgumentException(
+                        "Entry is larger than ${maxBytes / (1024 * 1024)} MB — extract it instead"
+                    )
+                }
+                out.write(buffer, 0, read)
+            }
+            return out.toByteArray()
+        }
+        when (kind) {
+            ArchiveKind.ZIP -> ZipFile(resolved.file).use { zip ->
+                val entries = zip.entries
+                var found: ByteArray? = null
+                while (entries.hasMoreElements()) {
+                    val e = entries.nextElement()
+                    if (!e.isDirectory && normalize(e.name) == target) {
+                        found = zipEntryInputStream(zip, e).use { capped(it) }
+                        break
+                    }
+                }
+                found ?: throw IllegalArgumentException("Entry not found: $entryPath")
+            }
+            ArchiveKind.SEVEN_Z ->
+                SevenZFile(resolved.file, password).use { sevenZ ->
+                    var found: ByteArray? = null
+                    while (true) {
+                        val e = sevenZ.nextEntry ?: break
+                        if (e.isDirectory) continue
+                        if (normalize(e.name) == target) {
+                            val input = object : InputStream() {
+                                override fun read(): Int {
+                                    val one = ByteArray(1)
+                                    val n = sevenZ.read(one)
+                                    return if (n <= 0) -1
+                                    else one[0].toInt() and 0xFF
+                                }
+                                override fun read(
+                                    b: ByteArray, off: Int, len: Int
+                                ): Int {
+                                    val chunk = ByteArray(len)
+                                    val n = sevenZ.read(chunk)
+                                    if (n > 0) {
+                                        System.arraycopy(chunk, 0, b, off, n)
+                                    }
+                                    return n
+                                }
+                            }
+                            found = capped(input)
+                            break
+                        }
+                        val buf = ByteArray(64 * 1024)
+                        while (sevenZ.read(buf) > 0) { /* drain */ }
+                    }
+                    found ?: throw IllegalArgumentException(
+                        "Entry not found: $entryPath"
+                    )
+                }
+            ArchiveKind.RAR -> openRar(resolved.file, password).use { rar ->
+                var found: ByteArray? = null
+                for (header in rar.fileHeaders) {
+                    if (header.isDirectory) continue
+                    if (normalize(header.fileName) == target) {
+                        val out = java.io.ByteArrayOutputStream()
+                        var overflow = false
+                        val sink = object : OutputStream() {
+                            override fun write(b: Int) =
+                                write(byteArrayOf(b.toByte()))
+                            override fun write(
+                                b: ByteArray, off: Int, len: Int
+                            ) {
+                                if (out.size() + len > maxBytes) {
+                                    overflow = true
+                                    throw InterruptedException("too large")
+                                }
+                                out.write(b, off, len)
+                            }
+                        }
+                        try {
+                            rar.extractFile(header, sink)
+                        } catch (_: InterruptedException) {
+                            // overflow flag decides below
+                        }
+                        if (overflow) {
+                            throw IllegalArgumentException(
+                                "Entry is larger than " +
+                                    "${maxBytes / (1024 * 1024)} MB — extract it instead"
+                            )
+                        }
+                        found = out.toByteArray()
+                        break
+                    }
+                    // Solid archives: decode skipped entries to a sink.
+                    rar.extractFile(header, object : OutputStream() {
+                        override fun write(b: Int) {}
+                        override fun write(b: ByteArray, off: Int, len: Int) {}
+                    })
+                }
+                found ?: throw IllegalArgumentException(
+                    "Entry not found: $entryPath"
+                )
+            }
+            else -> openTar(resolved.file, kind).use { tar ->
+                var found: ByteArray? = null
+                while (true) {
+                    val e = tar.nextTarEntry ?: break
+                    if (!e.isDirectory && normalize(e.name) == target) {
+                        found = capped(tar)
+                        break
+                    }
+                }
+                found ?: throw IllegalArgumentException(
+                    "Entry not found: $entryPath"
+                )
+            }
+        }
     }
 
     /**

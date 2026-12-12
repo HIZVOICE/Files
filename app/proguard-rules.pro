@@ -43,6 +43,9 @@
 # small (library is ~1 MB) and the CI mapping gate now fails if
 # ANY org.apache.commons.compress class is renamed.
 -keep class org.apache.commons.compress.** { *; }
+# junrar (V1.4.3 RAR): same wholesale-keep lesson; slf4j is
+# dontwarn-ed below (no provider shipped, NOP logger).
+-keep class com.github.junrar.** { *; }
 -keep class org.tukaani.xz.** { *; }
 # Optional commons-compress codecs we do not ship: keeping the
 # library wholesale makes R8 demand their classes; dontwarn is the
