@@ -232,7 +232,13 @@ fun RecentScreen(
             // Queue = Recent's media files in displayed order (V1.0.1).
             val mediaQueue = shownEntries.filter { !it.isDirectory && isMediaFile(it.file) }
                 .map { it.file }
-            openFile(context, entry, handlers, { infoMessage = it }, mediaQueue)
+            openFile(
+                context, entry, handlers, { infoMessage = it }, mediaQueue,
+                shownEntries.filter {
+                    !it.isDirectory &&
+                        com.hizvoice.filemanger.ui.reader.isImageFile(it.file)
+                }.map { it.file }
+            )
         },
         onOpenWith = { openWith(entry) },
         onCopy = {

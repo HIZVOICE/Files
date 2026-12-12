@@ -114,6 +114,7 @@ fun FilesApp(
     var installSplitFile by remember { mutableStateOf<File?>(null) }
     var openArchiveFile by remember { mutableStateOf<File?>(null) }
     var browseJumpDir by remember { mutableStateOf<File?>(null) }
+    var openImage by remember { mutableStateOf<Pair<List<File>, File>?>(null) }
 
     val handlers = OpenHandlers(
         onText = { openTextFile = it },
@@ -121,7 +122,8 @@ fun FilesApp(
         onMedia = { file, queue -> openMedia = queue to file },
         onPayload = { openPayloadFile = it },
         onInstallSplit = { installSplitFile = it },
-        onArchive = { openArchiveFile = it }
+        onArchive = { openArchiveFile = it },
+        onImage = { file, queue -> openImage = queue to file }
     )
     var barVisible by remember { mutableStateOf(true) }
     var showSettings by remember { mutableStateOf(false) }
@@ -159,6 +161,17 @@ fun FilesApp(
     if (splitFile != null) {
         BackHandler { installSplitFile = null }
         SplitInstallScreen(file = splitFile, onBack = { installSplitFile = null })
+        return
+    }
+
+    val image = openImage
+    if (image != null) {
+        BackHandler { openImage = null }
+        com.hizvoice.filemanger.ui.reader.ImageViewerScreen(
+            queue = image.first,
+            startFile = image.second,
+            onBack = { openImage = null }
+        )
         return
     }
 

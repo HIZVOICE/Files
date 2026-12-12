@@ -405,7 +405,14 @@ fun BrowseScreen(
             // Queue = this list's media files in displayed order.
             val mediaQueue = shownEntries.filter { !it.isDirectory && isMediaFile(it.file) }
                 .map { it.file }
-            openFile(context, entry, handlers, { infoMessage = it }, mediaQueue)
+            val imageQueue = shownEntries.filter {
+                !it.isDirectory &&
+                    com.hizvoice.filemanger.ui.reader.isImageFile(it.file)
+            }.map { it.file }
+            openFile(
+                context, entry, handlers, { infoMessage = it },
+                mediaQueue, imageQueue
+            )
         }
     }
 
@@ -1794,7 +1801,9 @@ data class OpenHandlers(
     val onPayload: (File) -> Unit,
     val onInstallSplit: (File) -> Unit,
     // V1.0.5: archive browser (zip/tar/tar.gz/tar.xz/tar.bz2/7z).
-    val onArchive: (File) -> Unit = {}
+    val onArchive: (File) -> Unit = {},
+    // V1.0.8: image viewer with swipe queue.
+    val onImage: (File, List<File>) -> Unit = { _, _ -> }
 )
 
 /**
@@ -1808,7 +1817,8 @@ internal fun openFile(
     entry: FileEntry,
     handlers: OpenHandlers,
     onInfo: (String) -> Unit,
-    mediaQueue: List<File> = emptyList()
+    mediaQueue: List<File> = emptyList(),
+    imageQueue: List<File> = emptyList()
 ) {
     if (entry.isDirectory) return
     when {
@@ -1850,13 +1860,22 @@ internal fun openFile(
             }
         }
         entry.extension == "pdf" -> handlers.onPdf(entry.file)
+        com.hizvoice.filemanger.ui.reader.isImageFile(entry.file) ->
+            handlers.onImage(
+                entry.file,
+                imageQueue.ifEmpty { listOf(entry.file) }
+            )
         isMediaFile(entry.file) -> handlers.onMedia(
             entry.file,
             mediaQueue.ifEmpty { listOf(entry.file) }
         )
         entry.extension in setOf("doc", "docx", "ppt", "pptx", "xls", "xlsx") ->
             onInfo("${entry.name} — Office reader is a V2 TODO. Use ⋮ → Open with meanwhile.")
-        entry.extension in setOf("txt", "md") -> handlers.onText(entry.file)
+        entry.extension in setOf(
+            "txt", "md", "log", "json", "xml", "sh", "prop", "ini",
+            "cfg", "conf", "csv", "yml", "yaml", "toml", "kt", "java",
+            "c", "h", "cpp", "py", "js", "html", "css", "rc", "fstab"
+        ) -> handlers.onText(entry.file)
         else -> onInfo("${entry.name} — no built-in viewer for this type yet. Use ⋮ → Open with.")
     }
 }
