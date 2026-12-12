@@ -36,6 +36,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.hizvoice.filemanger.data.FileEntry
 import com.hizvoice.filemanger.data.Settings
+import com.hizvoice.filemanger.data.ViewContexts
 import com.hizvoice.filemanger.data.ViewMode
 import com.hizvoice.filemanger.ui.components.PillButton
 import com.hizvoice.filemanger.ui.components.ViewModeToggle
@@ -63,7 +64,11 @@ fun BookmarksScreen(
     val context = LocalContext.current
     var bookmarks by remember { mutableStateOf(Settings.bookmarks(context)) }
     var query by remember { mutableStateOf("") }
-    var viewMode by remember { mutableStateOf(Settings.viewMode(context)) }
+    var viewMode by remember {
+        mutableStateOf(
+            Settings.viewMode(context, ViewContexts.BOOKMARKS, ViewMode.GRID)
+        )
+    }
     var pillEntry by remember { mutableStateOf<FileEntry?>(null) }
     var sheetEntry by remember { mutableStateOf<FileEntry?>(null) }
     var missingPath by remember { mutableStateOf<String?>(null) }
@@ -145,7 +150,7 @@ fun BookmarksScreen(
                     }
                 },
                 actions = {
-                    ViewModeToggle(viewMode) { viewMode = it }
+                    ViewModeToggle(viewMode, ViewContexts.BOOKMARKS) { viewMode = it }
                 }
             )
         }

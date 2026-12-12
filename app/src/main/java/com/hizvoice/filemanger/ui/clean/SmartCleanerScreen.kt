@@ -56,6 +56,7 @@ import com.hizvoice.filemanger.data.SmartCategory
 import com.hizvoice.filemanger.data.SmartCleaner
 import com.hizvoice.filemanger.data.SmartSuggestion
 import com.hizvoice.filemanger.data.TrashRepository
+import com.hizvoice.filemanger.data.ViewContexts
 import com.hizvoice.filemanger.data.ViewMode
 import com.hizvoice.filemanger.ui.components.ViewModeToggle
 import com.hizvoice.filemanger.ui.components.PillButton
@@ -99,7 +100,11 @@ fun SmartCleanerScreen(
     var dragSnapshot by remember { mutableStateOf<List<File>>(emptyList()) }
     var message by remember { mutableStateOf<String?>(null) }
     var confirmTrash by remember { mutableStateOf(false) }
-    var viewMode by remember { mutableStateOf(Settings.viewMode(context)) }
+    var viewMode by remember {
+        mutableStateOf(
+            Settings.viewMode(context, ViewContexts.SMART_CLEANER, ViewMode.GRID)
+        )
+    }
 
     LaunchedEffect(Unit) {
         val roots = FileRepository.storageVolumes(context).map { it.root }
@@ -136,7 +141,7 @@ fun SmartCleanerScreen(
                     }
                 },
                 actions = {
-                    ViewModeToggle(viewMode) { viewMode = it }
+                    ViewModeToggle(viewMode, ViewContexts.SMART_CLEANER) { viewMode = it }
                 }
             )
         }

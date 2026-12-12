@@ -70,6 +70,7 @@ import com.hizvoice.filemanger.data.FileRepository
 import com.hizvoice.filemanger.data.MediaStoreRepository
 import com.hizvoice.filemanger.data.Permissions
 import com.hizvoice.filemanger.data.Settings
+import com.hizvoice.filemanger.data.ViewContexts
 import com.hizvoice.filemanger.data.ViewMode
 import com.hizvoice.filemanger.data.SortOrder
 import com.hizvoice.filemanger.data.TrashRepository
@@ -105,7 +106,11 @@ fun RecentScreen(
     var refreshKey by remember { mutableIntStateOf(0) }
     val internalRoot = remember { FileRepository.internalStorageRoot() }
     var sort by remember { mutableStateOf(Settings.sortOrder(context)) }
-    var viewMode by remember { mutableStateOf(Settings.viewMode(context)) }
+    var viewMode by remember {
+        mutableStateOf(
+            Settings.viewMode(context, ViewContexts.RECENT, ViewMode.GRID)
+        )
+    }
     var entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
     // V1.0.1: same flash class as Browse — Recent leaves composition
     // on tab switches, resetting entries to emptyList() and flashing
@@ -392,7 +397,7 @@ fun RecentScreen(
                 style = MaterialTheme.typography.headlineSmall,
                 modifier = Modifier.weight(1f)
             )
-            ViewModeToggle(viewMode) { viewMode = it }
+            ViewModeToggle(viewMode, ViewContexts.RECENT) { viewMode = it }
         }
 
         // Scrollable: sort + New folder + List/Grid pills overflow

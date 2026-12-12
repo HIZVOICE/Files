@@ -4,6 +4,7 @@ import com.hizvoice.filemanger.ui.components.PillShape
 import com.hizvoice.filemanger.ui.components.PillHeight
 import com.hizvoice.filemanger.ui.components.PillButton
 import com.hizvoice.filemanger.data.Settings
+import com.hizvoice.filemanger.data.ViewContexts
 import com.hizvoice.filemanger.data.ViewMode
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -424,8 +425,8 @@ fun TrashScreen(
     var dragSnapshot by remember { mutableStateOf<List<String>>(emptyList()) }
     var grid by remember {
         mutableStateOf(
-            com.hizvoice.filemanger.data.Settings.viewMode(context) ==
-                com.hizvoice.filemanger.data.ViewMode.GRID
+            Settings.viewMode(context, ViewContexts.TRASH, ViewMode.GRID) ==
+                ViewMode.GRID
         )
     }
 
@@ -465,7 +466,8 @@ fun TrashScreen(
         "Trash", onBack,
         actions = {
             ViewModeToggle(
-                if (grid) ViewMode.GRID else ViewMode.LIST
+                if (grid) ViewMode.GRID else ViewMode.LIST,
+                ViewContexts.TRASH
             ) { mode -> grid = mode == ViewMode.GRID }
         }
     ) {
@@ -825,7 +827,11 @@ fun JunkScreen(
     val junkGridState = rememberLazyGridState()
     var dragSnapshot by remember { mutableStateOf<List<File>>(emptyList()) }
     var message by remember { mutableStateOf<String?>(null) }
-    var viewMode by remember { mutableStateOf(Settings.viewMode(context)) }
+    var viewMode by remember {
+        mutableStateOf(
+            Settings.viewMode(context, ViewContexts.JUNK, ViewMode.GRID)
+        )
+    }
     var menuJunk by remember { mutableStateOf<JunkItem?>(null) }
 
     LaunchedEffect(Unit) {
@@ -870,7 +876,9 @@ fun JunkScreen(
 
     ToolScaffold(
         "Junk files", onBack,
-        actions = { ViewModeToggle(viewMode) { viewMode = it } }
+        actions = {
+            ViewModeToggle(viewMode, ViewContexts.JUNK) { viewMode = it }
+        }
     ) {
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
             if (scanning) {
@@ -1120,7 +1128,11 @@ fun DuplicatesScreen(
     var groups by remember { mutableStateOf<List<DuplicateGroup>>(emptyList()) }
     val checked = remember { mutableStateListOf<File>() }
     var message by remember { mutableStateOf<String?>(null) }
-    var viewMode by remember { mutableStateOf(Settings.viewMode(context)) }
+    var viewMode by remember {
+        mutableStateOf(
+            Settings.viewMode(context, ViewContexts.DUPLICATES, ViewMode.GRID)
+        )
+    }
 
     LaunchedEffect(Unit) {
         val roots = FileRepository.storageVolumes(context).map { it.root }
@@ -1139,7 +1151,9 @@ fun DuplicatesScreen(
 
     ToolScaffold(
         "Duplicates", onBack,
-        actions = { ViewModeToggle(viewMode) { viewMode = it } }
+        actions = {
+            ViewModeToggle(viewMode, ViewContexts.DUPLICATES) { viewMode = it }
+        }
     ) {
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
             if (scanning) {
@@ -1338,7 +1352,11 @@ fun GroupFilesScreen(
     val preview = rememberCleanPreview(onBarVisibilityChange)
     var previewInfo by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
-    var viewMode by remember { mutableStateOf(Settings.viewMode(context)) }
+    var viewMode by remember {
+        mutableStateOf(
+            Settings.viewMode(context, ViewContexts.GROUP_FILES, ViewMode.GRID)
+        )
+    }
     val scope = rememberCoroutineScope()
     val root = remember { FileRepository.internalStorageRoot() }
     var candidates by remember {
@@ -1372,7 +1390,9 @@ fun GroupFilesScreen(
 
     ToolScaffold(
         title = "Group files", onBack = onBack,
-        actions = { ViewModeToggle(viewMode) { viewMode = it } }
+        actions = {
+            ViewModeToggle(viewMode, ViewContexts.GROUP_FILES) { viewMode = it }
+        }
     ) {
         val current = candidates
         Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {

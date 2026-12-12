@@ -122,6 +122,7 @@ import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.data.SortOrder
 import com.hizvoice.filemanger.data.StorageInfo
 import com.hizvoice.filemanger.data.TrashRepository
+import com.hizvoice.filemanger.data.ViewContexts
 import com.hizvoice.filemanger.data.ViewMode
 import com.hizvoice.filemanger.archive.ArchiveSupport
 // TASK-C: AXML magic detection + home-screen shortcuts.
@@ -224,7 +225,34 @@ fun BrowseScreen(
         }
     }
     var sort by remember { mutableStateOf(Settings.sortOrder(context)) }
-    var viewMode by remember { mutableStateOf(Settings.viewMode(context)) }
+    // V1.4.3 per-context view mode: Browse is three contexts in
+    // one screen — search results (LIST default), each category
+    // (GRID default: Images/Videos/Audio/Documents/APKs/
+    // Archives/Downloads alike) and folder browsing (LIST
+    // default). Search wins over category, matching the entries
+    // load below. remember(viewContextKey) reloads the mode
+    // synchronously when the sub-context switches, so a grid
+    // category never flashes into a list folder (or back); the
+    // top-bar toggle and ⋮ View chips persist only this key
+    // (or every key while "Apply view to all" is ticked).
+    val viewContextKey = when {
+        query.isNotBlank() -> ViewContexts.SEARCH
+        categoryFilter != null -> ViewContexts.category(categoryFilter!!)
+        else -> ViewContexts.BROWSE_FOLDERS
+    }
+    val viewContextDefault = when {
+        query.isNotBlank() -> ViewMode.LIST
+        categoryFilter != null -> ViewMode.GRID
+        else -> ViewMode.LIST
+    }
+    var viewMode by remember(viewContextKey) {
+        mutableStateOf(
+            Settings.viewMode(context, viewContextKey, viewContextDefault)
+        )
+    }
+    var applyViewToAll by remember {
+        mutableStateOf(Settings.applyViewToAll(context))
+    }
     // V1.0: hidden files off by default; Settings toggle reveals them.
     // Browse leaves composition while Settings is open, so this re-reads
     // the preference when the user comes back.
@@ -291,6 +319,17 @@ fun BrowseScreen(
     var batchRenameTargets by remember { mutableStateOf<List<File>?>(null) }
     var splitMergeTarget by remember { mutableStateOf<File?>(null) }
     var showBookmarks by remember { mutableStateOf(false) }
+    // Bookmarks shares this composition; if its toggle ran with
+    // "Apply view to all" ticked, Browse's mode changed under
+    // it — re-read on return. (Tab switches dispose Browse, so
+    // Recent/Clean toggles are picked up on re-entry anyway.)
+    LaunchedEffect(showBookmarks) {
+        if (!showBookmarks) {
+            viewMode = Settings.viewMode(
+                context, viewContextKey, viewContextDefault
+            )
+        }
+    }
     var symlinkTarget by remember { mutableStateOf<FileEntry?>(null) }
     var showRemount by remember { mutableStateOf(false) }
     LaunchedEffect(openRequest) {
@@ -841,7 +880,7 @@ fun BrowseScreen(
                     )
                 }
             }
-            ViewModeToggle(viewMode) { viewMode = it }
+            ViewModeToggle(viewMode, viewContextKey) { viewMode = it }
             IconButton(onClick = { showTopSheet = true }) {
                 Icon(Icons.Filled.MoreVert, contentDescription = "More options")
             }
@@ -882,16 +921,35 @@ fun BrowseScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SortChip("List", viewMode == ViewMode.LIST) {
                             viewMode = ViewMode.LIST
-                            Settings.setViewMode(context, ViewMode.LIST)
+                            Settings.setViewMode(
+                                context, viewContextKey, ViewMode.LIST
+                            )
                             showTopSheet = false
                         }
                         SortChip("Grid", viewMode == ViewMode.GRID) {
                             viewMode = ViewMode.GRID
-                            Settings.setViewMode(context, ViewMode.GRID)
+                            Settings.setViewMode(
+                                context, viewContextKey, ViewMode.GRID
+                            )
                             showTopSheet = false
                         }
                         SortChip("Settings", false) {
                             showTopSheet = false; onOpenSettings()
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // V1.4.3 tick (persisted, default off):
+                        // while ticked, any List/Grid toggle on
+                        // any screen applies to every context;
+                        // unticked, each context remembers its
+                        // own. Sheet stays open so the tick state
+                        // is visible, like Pin Tools tab below.
+                        SortChip("Apply view to all", applyViewToAll) {
+                            applyViewToAll = !applyViewToAll
+                            Settings.setApplyViewToAll(
+                                context, applyViewToAll
+                            )
                         }
                     }
                     Spacer(modifier = Modifier.height(16.dp))
@@ -1002,7 +1060,7 @@ fun BrowseScreen(
                                 modifier = Modifier.fillMaxSize().dragSelectList(
                                     state = searchListState,
                                     totalCount = shownEntries.size,
-                                    columns = 1,
+                                    columns = if (viewMode == ViewMode.GRID) 3 else 1,
                                     horizontalPadding = 16.dp,
                                     isSelected = dragSelectIsSelected,
                                     onDragStart = { _, _ ->
@@ -1016,25 +1074,60 @@ fun BrowseScreen(
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                itemsIndexed(
-                                    shownEntries,
-                                    key = { index, _ -> dragSelectKey(index) }
-                                ) { _, entry ->
-                                    FileRow(
-                                        entry = entry,
-                                        isSelected = selected.contains(entry.file),
-                                        selectionMode = selected.isNotEmpty(),
-                                        onToggleSelect = {
-                                            if (selected.contains(entry.file)) selected.remove(entry.file)
-                                            else selected.add(entry.file)
-                                        },
-                                        showHidden = showHidden, rootEnabled = rootEnabled, roots = roots,
-                                        actions = rowActions(entry).copy(onOpen = {
-                                            searchExpanded = false
-                                            openEntry(entry)
-                                        }),
-                                        onPill = { pillEntry = it }
-                                    )
+                                if (viewMode == ViewMode.GRID) {
+                                    itemsIndexed(
+                                        shownEntries.chunked(3),
+                                        key = { index, _ -> dragSelectKey(index * 3) }
+                                    ) { _, rowEntries ->
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            for (entry in rowEntries) {
+                                                Box(modifier = Modifier.weight(1f)) {
+                                                    FileGridCell(
+                                                        entry = entry,
+                                                        isSelected = selected.contains(entry.file),
+                                                        selectionMode = selected.isNotEmpty(),
+                                                        onToggleSelect = {
+                                                            if (selected.contains(entry.file)) selected.remove(entry.file)
+                                                            else selected.add(entry.file)
+                                                        },
+                                                        showHidden = showHidden,
+                                                        rootEnabled = rootEnabled,
+                                                        roots = roots,
+                                                        actions = rowActions(entry).copy(onOpen = {
+                                                            searchExpanded = false
+                                                            openEntry(entry)
+                                                        }),
+                                                        onPill = { pillEntry = it },
+                                                        highlighted = entry.file.absolutePath == highlightPath
+                                                    )
+                                                }
+                                            }
+                                            repeat(3 - rowEntries.size) {
+                                                Spacer(modifier = Modifier.weight(1f))
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    itemsIndexed(
+                                        shownEntries,
+                                        key = { index, _ -> dragSelectKey(index) }
+                                    ) { _, entry ->
+                                        FileRow(
+                                            entry = entry,
+                                            isSelected = selected.contains(entry.file),
+                                            selectionMode = selected.isNotEmpty(),
+                                            onToggleSelect = {
+                                                if (selected.contains(entry.file)) selected.remove(entry.file)
+                                                else selected.add(entry.file)
+                                            },
+                                            showHidden = showHidden, rootEnabled = rootEnabled, roots = roots,
+                                            actions = rowActions(entry).copy(onOpen = {
+                                                searchExpanded = false
+                                                openEntry(entry)
+                                            }),
+                                            onPill = { pillEntry = it }
+                                        )
+                                    }
                                 }
                             }
                             if (selectionBarOffset < 96.dp) {

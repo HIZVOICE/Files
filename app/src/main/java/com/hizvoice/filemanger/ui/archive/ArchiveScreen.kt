@@ -63,6 +63,7 @@ import com.hizvoice.filemanger.tasks.TaskProgressDialog
 import com.hizvoice.filemanger.tasks.TaskStatus
 import com.hizvoice.filemanger.tasks.rememberNotificationGate
 import com.hizvoice.filemanger.data.Settings
+import com.hizvoice.filemanger.data.ViewContexts
 import com.hizvoice.filemanger.data.ViewMode
 import com.hizvoice.filemanger.ui.components.ViewModeToggle
 import androidx.compose.ui.platform.LocalContext
@@ -109,7 +110,11 @@ private data class ArchiveRow(
 @Composable
 fun ArchiveScreen(archiveFile: File, onBack: () -> Unit, onOpenFolder: (File) -> Unit = {}) {
     val context = LocalContext.current
-    var viewMode by remember { mutableStateOf(Settings.viewMode(context)) }
+    var viewMode by remember {
+        mutableStateOf(
+            Settings.viewMode(context, ViewContexts.ARCHIVE, ViewMode.LIST)
+        )
+    }
     var entries by remember { mutableStateOf<List<ArchiveEntryInfo>?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var prefix by remember { mutableStateOf("") }
@@ -397,7 +402,7 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit, onOpenFolder: (File) ->
                     }
                 },
                 actions = {
-                    ViewModeToggle(viewMode) { viewMode = it }
+                    ViewModeToggle(viewMode, ViewContexts.ARCHIVE) { viewMode = it }
                 }
             )
         }

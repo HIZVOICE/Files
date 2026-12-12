@@ -13,15 +13,25 @@ import com.hizvoice.filemanger.data.ViewMode
 /**
  * V1.4.2 (Hizvoice): List/Grid toggle lives in the top bar on
  * every screen, next to ⋮ — one tap, no menu digging. The icon
- * shows the CURRENT mode; tapping switches and persists the
- * shared setting (default GRID on fresh install).
+ * shows the CURRENT mode; tapping switches it.
+ *
+ * V1.4.3: the toggle persists only its own [contextKey]
+ * (a [com.hizvoice.filemanger.data.ViewContexts] key) — unless
+ * "Apply view to all" is ticked in the Browse ⋮ menu, in which
+ * case Settings writes the mode to every context. Callers load
+ * their starting mode with Settings.viewMode(context, key,
+ * default) using the same key.
  */
 @Composable
-fun ViewModeToggle(viewMode: ViewMode, onChange: (ViewMode) -> Unit) {
+fun ViewModeToggle(
+    viewMode: ViewMode,
+    contextKey: String,
+    onChange: (ViewMode) -> Unit
+) {
     val context = LocalContext.current
     IconButton(onClick = {
         val next = if (viewMode == ViewMode.GRID) ViewMode.LIST else ViewMode.GRID
-        Settings.setViewMode(context, next)
+        Settings.setViewMode(context, contextKey, next)
         onChange(next)
     }) {
         Icon(

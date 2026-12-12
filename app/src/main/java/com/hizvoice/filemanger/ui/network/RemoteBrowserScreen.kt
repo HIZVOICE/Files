@@ -55,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hizvoice.filemanger.data.FileRepository
 import com.hizvoice.filemanger.data.Settings
+import com.hizvoice.filemanger.data.ViewContexts
 import com.hizvoice.filemanger.data.ViewMode
 import com.hizvoice.filemanger.network.ConnectionStore
 import com.hizvoice.filemanger.network.NetworkPaths
@@ -109,8 +110,13 @@ fun RemoteBrowserScreen(
     var stack by remember {
         mutableStateOf(parentStack(conn.startPath()))
     }
+    // V1.4.3: remote folders remember their own mode
+    // (folder browsing, so LIST by default like Browse).
     var grid by remember {
-        mutableStateOf(Settings.viewMode(context) == ViewMode.GRID)
+        mutableStateOf(
+            Settings.viewMode(context, ViewContexts.REMOTE, ViewMode.LIST) ==
+                ViewMode.GRID
+        )
     }
     var message by remember { mutableStateOf<String?>(null) }
 
@@ -359,7 +365,13 @@ fun RemoteBrowserScreen(
             )
             PillButton(
                 label = if (grid) "List" else "Grid",
-                onClick = { grid = !grid }
+                onClick = {
+                    grid = !grid
+                    Settings.setViewMode(
+                        context, ViewContexts.REMOTE,
+                        if (grid) ViewMode.GRID else ViewMode.LIST
+                    )
+                }
             )
         }
 

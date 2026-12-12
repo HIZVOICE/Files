@@ -9,6 +9,39 @@ enum class ThemeMode { SYSTEM, LIGHT, DARK, PURE_BLACK, LIQUID_GLASS, LIQUID_GLA
 enum class ViewMode { LIST, GRID }
 
 /**
+ * V1.4.3 per-context view modes: every list screen (and every
+ * Browse sub-context) remembers its own List/Grid choice under
+ * one of these keys instead of sharing one global mode. Defaults
+ * are supplied by each call site; [ALL] is the write set for the
+ * Browse ⋮ "Apply view to all" tick. Tools/Clean home tiles are
+ * always grid and deliberately have no key.
+ */
+object ViewContexts {
+    const val BROWSE_FOLDERS = "browse_folders"
+    const val SEARCH = "search"
+    const val RECENT = "recent"
+    const val BOOKMARKS = "bookmarks"
+    const val ARCHIVE = "archive"
+    const val JUNK = "junk"
+    const val TRASH = "trash"
+    const val DUPLICATES = "duplicates"
+    const val GROUP_FILES = "group_files"
+    const val SMART_CLEANER = "smart_cleaner"
+    const val REMOTE = "remote"
+
+    /** One key per category, so Images can be grid while
+     *  Documents stays list (etc.). */
+    fun category(category: FileCategory): String =
+        "category_" + category.name.lowercase()
+
+    val ALL: List<String> = listOf(
+        BROWSE_FOLDERS, SEARCH, RECENT, BOOKMARKS, ARCHIVE,
+        JUNK, TRASH, DUPLICATES, GROUP_FILES, SMART_CLEANER,
+        REMOTE
+    ) + FileCategory.entries.map { category(it) }
+}
+
+/**
  * Small SharedPreferences-backed settings store:
  * theme mode, dynamic colour, Browse sort order, and (V1.0) whether
  * hidden files/folders are shown, so choices survive tab switches
@@ -26,6 +59,8 @@ object Settings {
     private const val KEY_ROOT_ENABLED = "root_enabled"
     private const val KEY_BACKGROUND_VIDEO = "background_video"
     private const val KEY_VIEW_MODE = "view_mode"
+    private const val KEY_VIEW_MODE_PREFIX = "view_mode_"
+    private const val KEY_APPLY_VIEW_TO_ALL = "view_apply_to_all"
     private const val KEY_BOOKMARKS = "bookmarks"
     private const val KEY_PIN_TOOLS_TAB = "pin_tools_tab"
 
@@ -66,19 +101,73 @@ object Settings {
             .apply()
     }
 
-    /** V1.0: hidden (dot) files/folders are hidden by default everywhere. */
+    /**
+     * The old single global mode (pre-V1.4.3), kept as the
+     * fallback for contexts with no saved choice of their own
+     * and as the apply-to-all target. Default GRID when unset.
+     */
     fun viewMode(context: Context): ViewMode {
         val name = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_VIEW_MODE, ViewMode.GRID.name)
-        // Default GRID on fresh install / unset (Hizvoice);
-        // a persisted user choice still wins.
         return ViewMode.entries.firstOrNull { it.name == name } ?: ViewMode.GRID
     }
 
+    /**
+     * V1.4.3: the remembered mode for one [ViewContexts] key.
+     * Resolution: this context's saved choice, else the old
+     * global choice if the user ever made one (so upgrading
+     * keeps their layout until they toggle a context), else
+     * the context's own [default] on a fresh install.
+     */
+    fun viewMode(context: Context, key: String, default: ViewMode): ViewMode {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val saved = prefs.getString(KEY_VIEW_MODE_PREFIX + key, null)
+        ViewMode.entries.firstOrNull { it.name == saved }?.let { return it }
+        if (prefs.contains(KEY_VIEW_MODE)) return viewMode(context)
+        return default
+    }
+
+    /** Write the old global mode only (apply-to-all target). */
     fun setViewMode(context: Context, mode: ViewMode) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_VIEW_MODE, mode.name)
+            .apply()
+    }
+
+    /**
+     * V1.4.3: persist a toggle for one context. Normally only
+     * that context's key is written; while "Apply view to all"
+     * is ticked the same mode is written to every context key
+     * plus the global fallback, so every screen follows.
+     */
+    fun setViewMode(context: Context, key: String, mode: ViewMode) {
+        val editor = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+        if (applyViewToAll(context)) {
+            editor.putString(KEY_VIEW_MODE, mode.name)
+            ViewContexts.ALL.forEach {
+                editor.putString(KEY_VIEW_MODE_PREFIX + it, mode.name)
+            }
+        }
+        editor.putString(KEY_VIEW_MODE_PREFIX + key, mode.name)
+        editor.apply()
+    }
+
+    /**
+     * V1.4.3: Browse ⋮ "Apply view to all" tick — OFF by
+     * default (per-context modes). Ticking it alone rewrites
+     * nothing; the next List/Grid toggle anywhere applies to
+     * every context (see [setViewMode] with a key).
+     */
+    fun applyViewToAll(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_APPLY_VIEW_TO_ALL, false)
+
+    fun setApplyViewToAll(context: Context, applyToAll: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_APPLY_VIEW_TO_ALL, applyToAll)
             .apply()
     }
 
