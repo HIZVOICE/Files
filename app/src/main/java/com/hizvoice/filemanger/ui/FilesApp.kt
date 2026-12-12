@@ -158,6 +158,9 @@ fun FilesApp(
     var openPayloadFile by remember { mutableStateOf<File?>(null) }
     var installSplitFile by remember { mutableStateOf<File?>(null) }
     var openArchiveFile by remember { mutableStateOf<File?>(null) }
+    // V1.5.2 archive back stack: APK "browse contents" parent, so
+    // Back from the archive returns to the APK viewer, not home.
+    var archiveParentApk by remember { mutableStateOf<File?>(null) }
     var browseJumpDir by remember { mutableStateOf<File?>(null) }
     var browseJumpFile by remember { mutableStateOf<File?>(null) }
     var openImage by remember { mutableStateOf<Pair<List<File>, File>?>(null) }
@@ -179,7 +182,7 @@ fun FilesApp(
         onMedia = { file, queue -> openMedia = queue to file },
         onPayload = { openPayloadFile = it },
         onInstallSplit = { installSplitFile = it },
-        onArchive = { openArchiveFile = it },
+        onArchive = { archiveParentApk = null; openArchiveFile = it },
         onImage = { file, queue -> openImage = queue to file },
         onStructured = { openStructuredFile = it },
         onHex = { openHexFile = it },
@@ -263,7 +266,7 @@ fun FilesApp(
         // Leave any open sub-screen so the shortcut lands visibly.
         openTextFile = null; openPdfFile = null; openMedia = null
         openPayloadFile = null; installSplitFile = null
-        openArchiveFile = null; openImage = null
+        openArchiveFile = null; archiveParentApk = null; openImage = null
         openStructuredFile = null; openHexFile = null; openDiff = null
         openApkFile = null; openDbFile = null; openDevFile = null
         openDexFile = null; openApkEditFile = null
@@ -397,12 +400,31 @@ fun FilesApp(
 
     val archiveFile = openArchiveFile
     if (archiveFile != null) {
-        BackHandler { openArchiveFile = null }
+        // V1.5.2: this early return disposes Browse, so a plain
+        // close landed on fresh Home/categories (phone video).
+        // Close = jump Browse/Root to the archive's containing
+        // folder with the zip highlighted; APK-contents parent
+        // reopens the APK viewer. Nested archive folders step
+        // back inside ArchiveScreen before this fires.
+        fun closeArchive() {
+            val parentApk = archiveParentApk
+            openArchiveFile = null
+            archiveParentApk = null
+            if (parentApk != null) {
+                openApkFile = parentApk
+            } else {
+                if (tab != Tab.ROOT) tab = Tab.BROWSE
+                barVisible = true
+                browseJumpFile = archiveFile
+            }
+        }
+        BackHandler { closeArchive() }
         ArchiveScreen(
             archiveFile = archiveFile,
-            onBack = { openArchiveFile = null },
+            onBack = { closeArchive() },
             onOpenFolder = { dir ->
                 openArchiveFile = null
+                archiveParentApk = null
                 tab = Tab.BROWSE
                 browseJumpDir = dir
             }
@@ -420,7 +442,10 @@ fun FilesApp(
             onEditApk = { openApkFile = null; openApkEditFile = it },
             onOpenDex = { openApkFile = null; openDexFile = it },
             // TASK-C: browse APK as archive (.xml -> AXML decode).
-            onBrowseContents = { openApkFile = null; openArchiveFile = it }
+            onBrowseContents = {
+                archiveParentApk = apkFile
+                openApkFile = null; openArchiveFile = it
+            }
         )
         return
     }
@@ -437,9 +462,18 @@ fun FilesApp(
 
     val devFile = openDevFile
     if (devFile != null) {
-        BackHandler { openDevFile = null }
+        // V1.5.2: same back-stack fix as archive — recovery/
+        // module zip info sheet returns to its containing
+        // folder, not Home/categories.
+        fun closeDev() {
+            openDevFile = null
+            if (tab != Tab.ROOT) tab = Tab.BROWSE
+            barVisible = true
+            browseJumpFile = devFile
+        }
+        BackHandler { closeDev() }
         com.hizvoice.filemanger.ui.heavy.DevFormatScreen(
-            file = devFile, onBack = { openDevFile = null }
+            file = devFile, onBack = { closeDev() }
         )
         return
     }
@@ -647,6 +681,8 @@ fun FilesApp(
                     onOpenSettings = { showSettings = true },
                     onOpenSystem = { systemPage = it },
                     retapBackNonce = rootRetapNonce,
+                    jumpFile = browseJumpFile,
+                    onJumpFileConsumed = { browseJumpFile = null },
                     onOpenTools = {
                         if (toolsTabPinned) tab = Tab.TOOLS
                         else showTools = true
