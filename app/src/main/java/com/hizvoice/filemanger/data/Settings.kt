@@ -20,6 +20,7 @@ object Settings {
     private const val KEY_SHOW_HIDDEN = "show_hidden"
     private const val KEY_CATEGORY_COUNTS = "category_counts_cache"
     private const val KEY_ROOT_ENABLED = "root_enabled"
+    private const val KEY_BACKGROUND_VIDEO = "background_video"
 
     fun themeMode(context: Context): ThemeMode {
         val name = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -78,6 +79,23 @@ object Settings {
     fun rootEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getBoolean(KEY_ROOT_ENABLED, false)
+
+    /**
+     * V1.0.5: background video playback — OFF by default (video
+     * pauses when leaving the player/app). ON keeps the video's
+     * audio playing via the media session service + notification,
+     * like audio; returning reattaches the video surface.
+     */
+    fun backgroundVideo(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_BACKGROUND_VIDEO, false)
+
+    fun setBackgroundVideo(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_BACKGROUND_VIDEO, enabled)
+            .apply()
+    }
 
     fun setRootEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

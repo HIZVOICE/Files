@@ -1,6 +1,8 @@
 package com.hizvoice.filemanger.ui.settings
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -55,6 +57,8 @@ fun SettingsScreen(
     var rootEnabled by remember { mutableStateOf(Settings.rootEnabled(context)) }
     var rootChecking by remember { mutableStateOf(false) }
     var rootMessage by remember { mutableStateOf<String?>(null) }
+    // V1.0.5: background video playback toggle (default off).
+    var backgroundVideo by remember { mutableStateOf(Settings.backgroundVideo(context)) }
 
     fun setRoot(enabled: Boolean) {
         if (rootChecking) return
@@ -86,6 +90,7 @@ fun SettingsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -185,6 +190,38 @@ fun SettingsScreen(
         }
 
         Spacer(modifier = Modifier.height(16.dp))
+        Text("Playback", style = MaterialTheme.typography.titleMedium)
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        backgroundVideo = !backgroundVideo
+                        Settings.setBackgroundVideo(context, backgroundVideo)
+                    }
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Background video playback", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "Keep videos playing (audio + notification controls) when you leave the player or the app, like audio. Off: video pauses when you leave.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Switch(
+                    checked = backgroundVideo,
+                    onCheckedChange = {
+                        backgroundVideo = it
+                        Settings.setBackgroundVideo(context, it)
+                    }
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
         Text("Root", style = MaterialTheme.typography.titleMedium)
         Spacer(modifier = Modifier.height(8.dp))
 
@@ -227,7 +264,7 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(8.dp))
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp)) {
-                Text("Files 1.0.4", style = MaterialTheme.typography.bodyLarge)
+                Text("Files 1.0.5", style = MaterialTheme.typography.bodyLarge)
                 Text(
                     "com.hizvoice.filemanger — open-source file manager by Hizvoice",
                     style = MaterialTheme.typography.bodySmall

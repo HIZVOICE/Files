@@ -106,6 +106,9 @@ fun RecentScreen(
     var pasteProgress by remember { mutableStateOf<PasteProgress?>(null) }
     var pasteJob by remember { mutableStateOf<Job?>(null) }
 
+    // V1.0.5: floating pill menu + full chip sheet (see Browse).
+    var pillEntry by remember { mutableStateOf<FileEntry?>(null) }
+    var sheetEntry by remember { mutableStateOf<FileEntry?>(null) }
     var renameTarget by remember { mutableStateOf<FileEntry?>(null) }
     var deleteTargets by remember { mutableStateOf<List<File>?>(null) }
     var propertiesTarget by remember { mutableStateOf<FileEntry?>(null) }
@@ -144,7 +147,9 @@ fun RecentScreen(
         loadedKey = entriesKey
     }
 
-    BackHandler(enabled = selected.isNotEmpty()) { selected.clear() }
+    BackHandler(enabled = pillEntry != null || selected.isNotEmpty()) {
+        if (pillEntry != null) pillEntry = null else selected.clear()
+    }
 
     // Auto-hide bottom bar on scroll (same behavior as Browse).
     val listState = rememberLazyListState()
@@ -153,6 +158,7 @@ fun RecentScreen(
         var lastOffset = 0
         snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
             .collect { (index, offset) ->
+                if (listState.isScrollInProgress) pillEntry = null
                 when {
                     index == 0 && offset == 0 -> onBarVisibilityChange(true)
                     index > lastIndex || (index == lastIndex && offset > lastOffset) ->
@@ -336,7 +342,8 @@ fun RecentScreen(
                             if (selected.contains(entry.file)) selected.remove(entry.file)
                             else selected.add(entry.file)
                         },
-                        actions = rowActions(entry)
+                        actions = rowActions(entry),
+                        onPill = { pillEntry = it }
                     )
                 }
             }
@@ -346,7 +353,7 @@ fun RecentScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(16.dp)
-                    .padding(bottom = if (selected.isNotEmpty()) 76.dp else 0.dp)
+                    .padding(bottom = if (selected.isNotEmpty() || pillEntry != null) 76.dp else 0.dp)
             )
 
             // V1.0.2: floating selection bar pinned at the bottom,
@@ -376,7 +383,24 @@ fun RecentScreen(
                         .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
                 )
             }
+
+            // V1.0.5: floating pill menu (Share/Copy/Move/Delete/More).
+            PillMenuOverlay(
+                pillEntry = pillEntry,
+                actionsFor = { rowActions(it) },
+                onMore = { sheetEntry = it; pillEntry = null },
+                onDismiss = { pillEntry = null },
+                modifier = Modifier.fillMaxSize()
+            )
         }
+    }
+
+    sheetEntry?.let { entry ->
+        ActionChipSheet(
+            entry = entry,
+            actions = rowActions(entry),
+            onDismiss = { sheetEntry = null }
+        )
     }
 
     // ---- Dialogs --------------------------------------------------------

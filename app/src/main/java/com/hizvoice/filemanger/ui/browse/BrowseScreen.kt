@@ -4,6 +4,11 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.webkit.MimeTypeMap
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -87,6 +92,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -188,6 +194,10 @@ fun BrowseScreen(
     var pasteJob by remember { mutableStateOf<Job?>(null) }
 
     var renameTarget by remember { mutableStateOf<FileEntry?>(null) }
+    // V1.0.5: floating pill menu target (⋮ tap) + full chip sheet
+    // target (pill's More). Long-press still starts multi-select.
+    var pillEntry by remember { mutableStateOf<FileEntry?>(null) }
+    var sheetEntry by remember { mutableStateOf<FileEntry?>(null) }
     var deleteTargets by remember { mutableStateOf<List<File>?>(null) }
     // V1.0.3: root-path items that could not move to the Recycle
     // Bin (e.g. /sys pseudo-files) wait here for the explicit
@@ -295,10 +305,11 @@ fun BrowseScreen(
     }
 
     // ---- Back-gesture ladder -------------------------------------------
-    val canGoBack = searchExpanded || selected.isNotEmpty() ||
+    val canGoBack = pillEntry != null || searchExpanded || selected.isNotEmpty() ||
         categoryFilter != null || query.isNotBlank() || !atHome
     BackHandler(enabled = canGoBack) {
         when {
+            pillEntry != null -> pillEntry = null
             searchExpanded -> searchExpanded = false
             selected.isNotEmpty() -> selected.clear()
             categoryFilter != null -> categoryFilter = null
@@ -325,6 +336,8 @@ fun BrowseScreen(
         var lastOffset = 0
         snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
             .collect { (index, offset) ->
+                // V1.0.5: scrolling dismisses the floating pill menu.
+                if (listState.isScrollInProgress) pillEntry = null
                 when {
                     index == 0 && offset == 0 -> onBarVisibilityChange(true)
                     index > lastIndex || (index == lastIndex && offset > lastOffset) ->
@@ -652,7 +665,8 @@ fun BrowseScreen(
                                         actions = rowActions(entry).copy(onOpen = {
                                             searchExpanded = false
                                             openEntry(entry)
-                                        })
+                                        }),
+                                        onPill = { pillEntry = it }
                                     )
                                 }
                             }
@@ -683,6 +697,13 @@ fun BrowseScreen(
                                         .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
                                 )
                             }
+                            PillMenuOverlay(
+                                pillEntry = pillEntry,
+                                actionsFor = { rowActions(it) },
+                                onMore = { sheetEntry = it; pillEntry = null },
+                                onDismiss = { pillEntry = null },
+                                modifier = Modifier.fillMaxSize()
+                            )
                         }
                     }
                 }
@@ -868,7 +889,8 @@ fun BrowseScreen(
                         if (selected.contains(entry.file)) selected.remove(entry.file)
                         else selected.add(entry.file)
                     },
-                    actions = rowActions(entry)
+                    actions = rowActions(entry),
+                    onPill = { pillEntry = it }
                 )
             }
         }
@@ -878,7 +900,7 @@ fun BrowseScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(16.dp)
-                .padding(bottom = if (selected.isNotEmpty()) 76.dp else 0.dp)
+                .padding(bottom = if (selected.isNotEmpty() || pillEntry != null) 76.dp else 0.dp)
         )
 
         // V1.0.2: floating selection bar pinned at the bottom,
@@ -910,7 +932,27 @@ fun BrowseScreen(
                     .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
             )
         }
+
+        // V1.0.5: floating pill menu (Share/Copy/Move/Delete/More)
+        // above the tab bar. ⋮ only shows outside selection mode, so
+        // it never collides with the floating selection bar.
+        PillMenuOverlay(
+            pillEntry = pillEntry,
+            actionsFor = { rowActions(it) },
+            onMore = { sheetEntry = it; pillEntry = null },
+            onDismiss = { pillEntry = null },
+            modifier = Modifier.fillMaxSize()
+        )
         }
+    }
+
+    // V1.0.5: pill's More opens the full chip sheet.
+    sheetEntry?.let { entry ->
+        ActionChipSheet(
+            entry = entry,
+            actions = rowActions(entry),
+            onDismiss = { sheetEntry = null }
+        )
     }
 
     // ---- Dialogs --------------------------------------------------------
@@ -1428,7 +1470,11 @@ internal fun FileRow(
     isSelected: Boolean,
     actions: RowActions,
     selectionMode: Boolean = false,
-    onToggleSelect: () -> Unit = {}
+    onToggleSelect: () -> Unit = {},
+    // V1.0.5: when set, ⋮ opens the parent's floating pill menu
+    // instead of this row's own chip sheet (More reopens the sheet
+    // via the parent). Long-press multi-select is untouched.
+    onPill: ((FileEntry) -> Unit)? = null
 ) {
     var showActions by remember { mutableStateOf(false) }
     Card(
@@ -1464,7 +1510,9 @@ internal fun FileRow(
             // Rows show only the ⋮ button (hidden in selection mode);
             // actions live in the sheet below.
             if (!selectionMode) {
-                IconButton(onClick = { showActions = true }) {
+                IconButton(onClick = {
+                    if (onPill != null) onPill(entry) else showActions = true
+                }) {
                     Icon(Icons.Filled.MoreVert, contentDescription = "More options for ${entry.name}")
                 }
             }
@@ -1532,6 +1580,164 @@ internal fun FileRow(
                 }
                 Spacer(modifier = Modifier.height(24.dp))
             }
+        }
+    }
+}
+
+
+/**
+ * V1.0.5: floating pill menu overlay (Hizvoice's reference: Share,
+ * Copy, Move, Delete, More — icon + label in a pill above the tab
+ * bar). Shown on ⋮ tap; long-press still starts multi-select.
+ * Share is files-only (existing rule), so folders show four items.
+ * More opens the full chip sheet. Dismiss: outside tap (transparent
+ * layer), back (parent ladder), scroll (parent), or any action.
+ * Animated slide+fade; themed via surfaceContainerHigh so dark and
+ * pure-black modes stay correct. The last entry is retained during
+ * the exit animation so the pill doesn't blank while sliding out.
+ */
+@Composable
+internal fun PillMenuOverlay(
+    pillEntry: FileEntry?,
+    actionsFor: (FileEntry) -> RowActions,
+    onMore: (FileEntry) -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var lastEntry by remember { mutableStateOf<FileEntry?>(null) }
+    if (pillEntry != null) lastEntry = pillEntry
+    val entry = pillEntry ?: lastEntry
+    if (entry == null) return
+    val actions = actionsFor(entry)
+    Box(modifier = modifier.fillMaxSize()) {
+        if (pillEntry != null) {
+            // Outside-tap dismiss layer. It sits above the list but
+            // below the pill; the pill's own clicks consume first.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember {
+                            androidx.compose.foundation.interaction.MutableInteractionSource()
+                        },
+                        indication = null
+                    ) { onDismiss() }
+            )
+        }
+        AnimatedVisibility(
+            visible = pillEntry != null,
+            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(36.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = 3.dp,
+                shadowElevation = 10.dp
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                ) {
+                    if (!entry.isDirectory) {
+                        PillItem(Icons.Filled.Share, "Share") {
+                            onDismiss(); actions.onShare()
+                        }
+                    }
+                    PillItem(Icons.Filled.ContentCopy, "Copy") {
+                        onDismiss(); actions.onCopy()
+                    }
+                    PillItem(Icons.Filled.DriveFileMove, "Move") {
+                        onDismiss(); actions.onMove()
+                    }
+                    PillItem(Icons.Filled.Delete, "Delete", destructive = true) {
+                        onDismiss(); actions.onDelete()
+                    }
+                    PillItem(Icons.Filled.MoreVert, "More") {
+                        onMore(entry)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PillItem(
+    icon: ImageVector,
+    label: String,
+    destructive: Boolean = false,
+    onClick: () -> Unit
+) {
+    val tint = if (destructive) {
+        MaterialTheme.colorScheme.error
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+    ) {
+        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(24.dp))
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(label, style = MaterialTheme.typography.labelMedium, color = tint)
+    }
+}
+
+/**
+ * Full action chip sheet (V0.1.5), extracted in V1.0.5 so the pill's
+ * More can open it from the parent. Same actions/semantics; folders
+ * have no Share/Open-with.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+internal fun ActionChipSheet(
+    entry: FileEntry,
+    actions: RowActions,
+    onDismiss: () -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 8.dp)
+        ) {
+            Text(entry.name, style = MaterialTheme.typography.titleMedium, maxLines = 2)
+            Text(
+                if (entry.isDirectory) entry.dateText
+                else "${entry.sizeText} • ${entry.dateText}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (!entry.isDirectory) {
+                    ActionChip("Open with") { onDismiss(); actions.onOpenWith() }
+                }
+                ActionChip("Copy") { onDismiss(); actions.onCopy() }
+                ActionChip("Move") { onDismiss(); actions.onMove() }
+                ActionChip("Select") { onDismiss(); actions.onSelect() }
+                if (!entry.isDirectory) {
+                    ActionChip("Share") { onDismiss(); actions.onShare() }
+                }
+                ActionChip("Rename") { onDismiss(); actions.onRename() }
+                ActionChip("Delete", destructive = true) { onDismiss(); actions.onDelete() }
+                ActionChip("Properties") { onDismiss(); actions.onProperties() }
+            }
+            Spacer(modifier = Modifier.height(24.dp))
         }
     }
 }

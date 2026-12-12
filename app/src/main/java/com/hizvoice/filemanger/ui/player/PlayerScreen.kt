@@ -7,6 +7,7 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.media.MediaMetadataRetriever
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -51,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,6 +74,7 @@ import androidx.media3.common.Timeline
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.media3.ui.PlayerView
+import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.media.PlaybackPositions
 import com.hizvoice.filemanger.media.PlaybackService
 import java.io.File
@@ -140,9 +143,20 @@ private fun buildMediaItem(file: File, withArtwork: Boolean): MediaItem {
  * positions are saved and resumed (the service saves them too).
  *
  * Audio keeps playing when the user leaves this screen or the app,
- * controlled from the media notification. Video keeps foreground
- * behavior: it pauses when the screen is left or the app goes to
- * background.
+ * controlled from the media notification. Video pauses on leave by
+ * default; V1.0.5's Settings toggle "Background video playback"
+ * keeps it playing (audio + notification) like audio instead.
+ *
+ * V1.0.5 fullscreen fix: the reported fullscreen "crash" (drop to
+ * Browse home) was activity recreation — MainActivity had no
+ * android:configChanges, so forcing sensor-landscape destroyed and
+ * recreated it, resetting remember-state navigation to Browse and
+ * disposing this screen (which also paused the video). The manifest
+ * now declares configChanges for orientation/screenSize/etc. (the
+ * standard Media3 fullscreen arrangement), fullscreen state is
+ * rememberSaveable, back exits fullscreen first, and PlayerViews
+ * detach their player on release so surfaces hand over cleanly
+ * between inline/fullscreen/background.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -187,7 +201,15 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
     var controller by remember { mutableStateOf<MediaController?>(null) }
     DisposableEffect(controllerFuture) {
         controllerFuture.addListener(
-            { controller = controllerFuture.get() },
+            {
+                // A failed service connection must not crash the
+                // screen; it simply stays on "Starting player…".
+                controller = try {
+                    controllerFuture.get()
+                } catch (_: Exception) {
+                    null
+                }
+            },
             ContextCompat.getMainExecutor(context)
         )
         onDispose { MediaController.releaseFuture(controllerFuture) }
@@ -199,7 +221,9 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
     var isPlaying by remember { mutableStateOf(true) }
     var shuffle by remember { mutableStateOf(false) }
     var repeatMode by remember { mutableIntStateOf(Player.REPEAT_MODE_OFF) }
-    var fullscreen by remember { mutableStateOf(false) }
+    var fullscreen by rememberSaveable { mutableStateOf(false) }
+    // V1.0.5: background video playback (Settings, default off).
+    val backgroundVideo = remember { Settings.backgroundVideo(context) }
     var durations by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var timelineVersion by remember { mutableIntStateOf(0) }
 
@@ -274,22 +298,30 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
         p.addListener(listener)
         onDispose {
             p.removeListener(listener)
-            // Video keeps foreground behavior: leaving the player
-            // screen pauses it. Audio keeps playing in background.
+            // Video pauses on leave unless background video playback
+            // is enabled; audio always keeps playing. With the
+            // toggle on, the service player + notification carry the
+            // video's audio and returning reattaches the surface.
             val path = p.currentMediaItem?.mediaId
-            if (path != null && isVideoFile(File(path))) {
+            if (!backgroundVideo && path != null && isVideoFile(File(path))) {
                 p.pause()
             }
         }
     }
 
-    // App to background (Home / recents) also pauses video.
+    // App to background (Home / recents) also pauses video,
+    // unless background video playback is enabled (V1.0.5).
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
         val path = player?.currentMediaItem?.mediaId
-        if (player != null && path != null && isVideoFile(File(path))) {
+        if (!backgroundVideo && player != null && path != null &&
+            isVideoFile(File(path))
+        ) {
             player.pause()
         }
     }
+
+    // Back exits fullscreen before leaving the player (V1.0.5).
+    BackHandler(enabled = fullscreen) { fullscreen = false }
 
     // Durations for the Up next list, read off the main thread.
     LaunchedEffect(queuePaths) {
@@ -408,6 +440,9 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
                     }
                 },
                 update = { view -> view.player = player },
+                // Detach on release so the surface hands over cleanly
+                // to the inline view / background playback.
+                onRelease = { view -> view.player = null },
                 modifier = Modifier.fillMaxSize()
             )
             IconButton(
@@ -455,6 +490,7 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
                         }
                     },
                     update = { view -> view.player = player },
+                    onRelease = { view -> view.player = null },
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(16f / 9f)
@@ -484,6 +520,7 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
                         }
                     },
                     update = { view -> view.player = player },
+                    onRelease = { view -> view.player = null },
                     modifier = Modifier.fillMaxWidth().height(120.dp)
                 )
             }
@@ -569,7 +606,15 @@ fun PlayerScreen(queue: List<File>, startFile: File, onBack: () -> Unit) {
                 Text(
                     "Track ${currentIndex + 1} of ${effectiveQueue.size}. " +
                         "Audio keeps playing in the background — control it " +
-                        "from the notification. Video pauses when you leave. " +
+                        "from the notification. " +
+                        if (backgroundVideo) {
+                            "Video also keeps playing in the background " +
+                                "(Settings toggle). "
+                        } else {
+                            "Video pauses when you leave — enable " +
+                                "Background video playback in Settings to " +
+                                "keep it playing. "
+                        } +
                         "Position is saved per file. " +
                         "Use ⋮ → Open with for another player.",
                     style = MaterialTheme.typography.bodySmall,

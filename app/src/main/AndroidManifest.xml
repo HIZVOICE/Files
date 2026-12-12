@@ -33,9 +33,16 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
+        <!-- V1.0.5 fullscreen fix: configChanges keeps the activity
+             (and Compose navigation state) alive across rotation.
+             Without it, entering fullscreen landscape recreated the
+             activity, remember-state navigation reset to Browse, and
+             the player vanished — the reported "crash". Compose
+             handles the resize itself. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"
             android:theme="@android:style/Theme.Material.NoActionBar">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
