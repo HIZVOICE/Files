@@ -103,7 +103,7 @@ fun FilesApp(
         }
     }
 
-    // V1.0: purge Recycle Bin entries older than 30 days on app start.
+    // V1.0: purge Trash entries older than 30 days on app start.
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) { TrashRepository.purgeExpired() }
     }

@@ -4,7 +4,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 
-/** One item sitting in the Recycle Bin. */
+/** One item sitting in the Trash. */
 data class TrashItem(
     val id: String,
     val trashedFile: File,
@@ -24,7 +24,7 @@ data class TrashItem(
 }
 
 /**
- * Recycle Bin (V1.0): Delete moves items here instead of destroying
+ * Trash (V1.0): Delete moves items here instead of destroying
  * them. Items keep their original path + delete time in a small TSV
  * metadata file and auto-purge after 30 days.
  *

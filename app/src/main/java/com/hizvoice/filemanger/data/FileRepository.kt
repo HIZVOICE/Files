@@ -17,7 +17,7 @@ import java.util.Locale
  * V1.0 hidden-file rule (verified at every surface): dot files and dot
  * folders are excluded by default from Browse lists, Recent, Search,
  * category lists and category counts. Settings → "Show hidden files"
- * (Settings.showHidden) reveals them. The Recycle Bin folder
+ * (Settings.showHidden) reveals them. The Trash folder
  * (.FilesTrash) is always excluded from Recent/Search/categories so
  * deleted files never resurface as if they were live.
  */

@@ -48,8 +48,8 @@ import com.hizvoice.filemanger.data.TrashRepository
 
 /**
  * Clean tab (V1.0): storage summary + four tools.
- * Junk scan, Duplicates and Recycle Bin are real (CleanToolsScreens);
- * every removal goes to the Recycle Bin, never straight to permanent
+ * Junk scan, Duplicates and Trash are real (CleanToolsScreens);
+ * every removal goes to the Trash, never straight to permanent
  * delete. Group files remains an honest placeholder for a later
  * update — it will always preview before moving anything.
  */

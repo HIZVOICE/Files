@@ -2,6 +2,13 @@ package com.hizvoice.filemanger.ui.clean
 
 import com.hizvoice.filemanger.ui.components.PillShape
 import com.hizvoice.filemanger.ui.components.PillHeight
+import com.hizvoice.filemanger.ui.components.PillButton
+import com.hizvoice.filemanger.data.Settings
+import com.hizvoice.filemanger.data.ViewMode
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -419,6 +426,17 @@ private fun TrashGridCell(
     }
 }
 
+
+@Composable
+private fun ViewModePills(viewMode: ViewMode, onChange: (ViewMode) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        PillButton("List", onClick = { onChange(ViewMode.LIST) },
+            filled = viewMode == ViewMode.LIST)
+        PillButton("Grid", onClick = { onChange(ViewMode.GRID) },
+            filled = viewMode == ViewMode.GRID)
+    }
+}
+
 // ---- Junk scan --------------------------------------------------------
 
 @Composable
@@ -430,6 +448,7 @@ fun JunkScreen(onBack: () -> Unit) {
     var items by remember { mutableStateOf<List<JunkItem>>(emptyList()) }
     val checked = remember { mutableStateListOf<File>() }
     var message by remember { mutableStateOf<String?>(null) }
+    var viewMode by remember { mutableStateOf(Settings.viewMode(context)) }
 
     LaunchedEffect(Unit) {
         val roots = FileRepository.storageVolumes(context).map { it.root }
@@ -453,7 +472,7 @@ fun JunkScreen(onBack: () -> Unit) {
             } else {
                 val selectedSize = items.filter { checked.contains(it.file) }.sumOf { it.sizeBytes }
                 Text(
-                    "Selected: ${FileEntry.formatSize(selectedSize)} · cleaned items go to the Recycle Bin (30 days).",
+                    "Selected: ${FileEntry.formatSize(selectedSize)} · cleaned items go to the Trash (30 days).",
                     style = MaterialTheme.typography.bodyMedium
                 )
                 message?.let {
@@ -461,8 +480,66 @@ fun JunkScreen(onBack: () -> Unit) {
                     Text(it, color = MaterialTheme.colorScheme.primary)
                 }
                 Spacer(modifier = Modifier.height(12.dp))
+                ViewModePills(viewMode) { mode ->
+                    viewMode = mode; Settings.setViewMode(context, mode)
+                }
+                Spacer(modifier = Modifier.height(12.dp))
                 if (items.isEmpty()) {
                     Text("No junk found. Storage is clean.", style = MaterialTheme.typography.bodyMedium)
+                } else if (viewMode == ViewMode.GRID) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(2),
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        JunkGroup.values().forEach { group ->
+                            val groupItems = items.filter { it.group == group }
+                            if (groupItems.isEmpty()) return@forEach
+                            item(span = { GridItemSpan(2) }) {
+                                Text(
+                                    "${group.label} · ${FileEntry.formatSize(groupItems.sumOf { it.sizeBytes })}",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                            }
+                            gridItems(groupItems) { junk ->
+                                val isChecked = checked.contains(junk.file)
+                                Card(modifier = Modifier.fillMaxWidth().clickable {
+                                    if (isChecked) checked.remove(junk.file)
+                                    else checked.add(junk.file)
+                                }) {
+                                    Column(modifier = Modifier.padding(8.dp)) {
+                                        RoundCheckbox(checked = isChecked,
+                                            onCheckedChange = { v ->
+                                                if (v) checked.add(junk.file)
+                                                else checked.remove(junk.file)
+                                            })
+                                        Text(junk.file.name, maxLines = 2,
+                                            style = MaterialTheme.typography.bodyMedium)
+                                        Text(junk.sizeText,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                val targets = checked.toList()
+                                val done = withContext(Dispatchers.IO) {
+                                    TrashRepository.moveToTrash(targets)
+                                }
+                                items = items.filter { !targets.contains(it.file) }
+                                checked.clear()
+                                message = "Moved $done item(s) to the Trash"
+                            }
+                        },
+                        enabled = checked.isNotEmpty(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Clean selected (${FileEntry.formatSize(selectedSize)})") }
                 } else {
                     LazyColumn(
                         modifier = Modifier.weight(1f),
@@ -520,7 +597,7 @@ fun JunkScreen(onBack: () -> Unit) {
                                 }
                                 items = items.filter { !targets.contains(it.file) }
                                 checked.clear()
-                                message = "Moved $done item(s) to the Recycle Bin"
+                                message = "Moved $done item(s) to the Trash"
                             }
                         },
                         enabled = checked.isNotEmpty(),
@@ -543,6 +620,7 @@ fun DuplicatesScreen(onBack: () -> Unit) {
     var groups by remember { mutableStateOf<List<DuplicateGroup>>(emptyList()) }
     val checked = remember { mutableStateListOf<File>() }
     var message by remember { mutableStateOf<String?>(null) }
+    var viewMode by remember { mutableStateOf(Settings.viewMode(context)) }
 
     LaunchedEffect(Unit) {
         val roots = FileRepository.storageVolumes(context).map { it.root }
@@ -570,7 +648,7 @@ fun DuplicatesScreen(onBack: () -> Unit) {
                     .sumOf { it.length() }
                 Text(
                     "Identical files (same size + SHA-256). The newest copy is kept by default; " +
-                        "removed copies go to the Recycle Bin.",
+                        "removed copies go to the Trash.",
                     style = MaterialTheme.typography.bodyMedium
                 )
                 message?.let {
@@ -578,8 +656,69 @@ fun DuplicatesScreen(onBack: () -> Unit) {
                     Text(it, color = MaterialTheme.colorScheme.primary)
                 }
                 Spacer(modifier = Modifier.height(12.dp))
+                ViewModePills(viewMode) { mode ->
+                    viewMode = mode; Settings.setViewMode(context, mode)
+                }
+                Spacer(modifier = Modifier.height(12.dp))
                 if (groups.isEmpty()) {
                     Text("No duplicates found.", style = MaterialTheme.typography.bodyMedium)
+                } else if (viewMode == ViewMode.GRID) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(2),
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        groups.forEachIndexed { index, group ->
+                            item(span = { GridItemSpan(2) }) {
+                                Text(
+                                    "Group ${index + 1} · ${group.files.size} copies · " +
+                                        "wasted ${FileEntry.formatSize(group.wastedBytes)}",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                            }
+                            gridItems(group.files) { file ->
+                                val isChecked = checked.contains(file)
+                                Card(modifier = Modifier.fillMaxWidth().clickable {
+                                    if (isChecked) checked.remove(file)
+                                    else checked.add(file)
+                                }) {
+                                    Column(modifier = Modifier.padding(8.dp)) {
+                                        RoundCheckbox(checked = isChecked,
+                                            onCheckedChange = { v ->
+                                                if (v) checked.add(file)
+                                                else checked.remove(file)
+                                            })
+                                        Text(file.name, maxLines = 2,
+                                            style = MaterialTheme.typography.bodyMedium)
+                                        Text(
+                                            if (isChecked) file.parentFile?.name ?: ""
+                                            else "Keep · ${file.parentFile?.name ?: ""}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                val targets = checked.toList()
+                                val done = withContext(Dispatchers.IO) {
+                                    TrashRepository.moveToTrash(targets)
+                                }
+                                groups = groups.map { group ->
+                                    group.copy(files = group.files.filter { !targets.contains(it) })
+                                }.filter { it.files.size > 1 }
+                                checked.clear()
+                                message = "Moved $done duplicate(s) to the Trash"
+                            }
+                        },
+                        enabled = checked.isNotEmpty(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Remove selected (${FileEntry.formatSize(selectedSize)})") }
                 } else {
                     LazyColumn(
                         modifier = Modifier.weight(1f),
@@ -644,7 +783,7 @@ fun DuplicatesScreen(onBack: () -> Unit) {
                                     group.copy(files = group.files.filter { !targets.contains(it) })
                                 }.filter { it.files.size > 1 }
                                 checked.clear()
-                                message = "Moved $done duplicate(s) to the Recycle Bin"
+                                message = "Moved $done duplicate(s) to the Trash"
                             }
                         },
                         enabled = checked.isNotEmpty(),
@@ -660,6 +799,8 @@ fun DuplicatesScreen(onBack: () -> Unit) {
 
 @Composable
 fun GroupFilesScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    var viewMode by remember { mutableStateOf(Settings.viewMode(context)) }
     val scope = rememberCoroutineScope()
     val root = remember { FileRepository.internalStorageRoot() }
     var candidates by remember {
@@ -699,13 +840,66 @@ fun GroupFilesScreen(onBack: () -> Unit) {
                 style = MaterialTheme.typography.bodyMedium
             )
             Spacer(modifier = Modifier.height(12.dp))
+            ViewModePills(viewMode) { mode ->
+                viewMode = mode; Settings.setViewMode(context, mode)
+            }
+            Spacer(modifier = Modifier.height(12.dp))
             when {
                 current == null -> CircularProgressIndicator()
                 current.isEmpty() -> Text(
                     "Nothing scattered — everything is already grouped."
                 )
                 else -> {
-                    LazyColumn(modifier = Modifier.weight(1f)) {
+                    if (viewMode == ViewMode.GRID) {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(2),
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            com.hizvoice.filemanger.tools.DevTools.FileGroup
+                                .entries.forEach { group ->
+                                    val items = current.filter { it.group == group }
+                                    if (items.isEmpty()) return@forEach
+                                    item(span = { GridItemSpan(2) }) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.fillMaxWidth().clickable {
+                                                if (group in checkedGroups) {
+                                                    checkedGroups.remove(group)
+                                                } else checkedGroups.add(group)
+                                            }.padding(vertical = 8.dp)
+                                        ) {
+                                            RoundCheckbox(
+                                                checked = group in checkedGroups,
+                                                onCheckedChange = {
+                                                    if (group in checkedGroups) {
+                                                        checkedGroups.remove(group)
+                                                    } else checkedGroups.add(group)
+                                                })
+                                            Text(
+                                                "${group.folderName} · ${items.size} file(s)",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                modifier = Modifier.padding(start = 12.dp))
+                                        }
+                                    }
+                                    gridItems(items, key = {
+                                        it.file.absolutePath
+                                    }) { candidate ->
+                                        Card(modifier = Modifier.fillMaxWidth()) {
+                                            Column(modifier = Modifier.padding(8.dp)) {
+                                                Text(candidate.file.name, maxLines = 2,
+                                                    style = MaterialTheme.typography.bodyMedium)
+                                                Text("→ ${group.folderName}/",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme
+                                                        .onSurfaceVariant)
+                                            }
+                                        }
+                                    }
+                                }
+                        }
+                    } else LazyColumn(modifier = Modifier.weight(1f)) {
                         com.hizvoice.filemanger.tools.DevTools.FileGroup
                             .entries.forEach { group ->
                                 val items = current.filter {

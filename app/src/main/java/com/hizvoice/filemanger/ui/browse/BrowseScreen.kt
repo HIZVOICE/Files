@@ -1315,13 +1315,13 @@ fun BrowseScreen(
         }
         AlertDialog(
             onDismissRequest = { deleteTargets = null },
-            title = { Text("Move to Recycle Bin?") },
+            title = { Text("Move to Trash?") },
             text = {
                 Text(
                     buildString {
                         append(
-                            if (targets.size == 1) "\"${targets.first().name}\" will move to the Recycle Bin and stay there for 30 days."
-                            else "${targets.size} items will move to the Recycle Bin and stay there for 30 days."
+                            if (targets.size == 1) "\"${targets.first().name}\" will move to the Trash and stay there for 30 days."
+                            else "${targets.size} items will move to the Trash and stay there for 30 days."
                         )
                         if (rootTargets.isNotEmpty()) {
                             append(
@@ -1345,9 +1345,9 @@ fun BrowseScreen(
                         selected.clear()
                         refresh()
                         if (failedRoot.isEmpty()) {
-                            showMessage("Moved $trashed item(s) to Recycle Bin")
+                            showMessage("Moved $trashed item(s) to Trash")
                         } else {
-                            showMessage("Moved $trashed item(s) to Recycle Bin")
+                            showMessage("Moved $trashed item(s) to Trash")
                             permanentDeleteTargets = failedRoot
                         }
                     }
@@ -1360,14 +1360,14 @@ fun BrowseScreen(
     }
 
     // V1.0.3: explicit permanent-delete confirmation for root-path
-    // items the Recycle Bin move could not handle.
+    // items the Trash move could not handle.
     permanentDeleteTargets?.let { targets ->
         AlertDialog(
             onDismissRequest = { permanentDeleteTargets = null },
             title = { Text("Delete permanently (root path)?") },
             text = {
                 Text(
-                    "${targets.size} root-path item(s) could not move to the Recycle Bin:\n" +
+                    "${targets.size} root-path item(s) could not move to the Trash:\n" +
                         targets.joinToString("\n") { it.absolutePath } +
                         "\n\nDeleting with root is permanent and cannot be undone."
                 )
@@ -2347,7 +2347,7 @@ internal fun ActionChipSheet(
 /**
  * Floating selection bar (V1.0.2): pinned at the bottom above the
  * tab bar, always visible while scrolling/selecting. Carries the
- * count, Select all, Copy, Move, Share, Delete (to Recycle Bin)
+ * count, Select all, Copy, Move, Share, Delete (to Trash)
  * and Clear. Shared by Browse (incl. search results) and Recent.
  */
 @Composable

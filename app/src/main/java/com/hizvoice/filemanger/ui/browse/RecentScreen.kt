@@ -529,11 +529,11 @@ fun RecentScreen(
     deleteTargets?.let { targets ->
         AlertDialog(
             onDismissRequest = { deleteTargets = null },
-            title = { Text("Move to Recycle Bin?") },
+            title = { Text("Move to Trash?") },
             text = {
                 Text(
-                    if (targets.size == 1) "\"${targets.first().name}\" will move to the Recycle Bin and stay there for 30 days."
-                    else "${targets.size} items will move to the Recycle Bin and stay there for 30 days."
+                    if (targets.size == 1) "\"${targets.first().name}\" will move to the Trash and stay there for 30 days."
+                    else "${targets.size} items will move to the Trash and stay there for 30 days."
                 )
             },
             confirmButton = {
@@ -545,7 +545,7 @@ fun RecentScreen(
                         }
                         selected.clear()
                         refresh()
-                        showMessage("Moved $trashed item(s) to Recycle Bin")
+                        showMessage("Moved $trashed item(s) to Trash")
                     }
                 }) { Text("Move") }
             },

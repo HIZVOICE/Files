@@ -33,9 +33,9 @@ data class DuplicateGroup(
  * Clean scans (V1.0): real junk scan + hash-based duplicate finder.
  *
  * Safety rules: only user storage is scanned (internal + SD roots from
- * FileRepository.storageVolumes), the Recycle Bin is never a junk
+ * FileRepository.storageVolumes), the Trash is never a junk
  * source, nothing is deleted by the scan itself — the UI sends chosen
- * items to the Recycle Bin, so every clean is reversible for 30 days.
+ * items to the Trash, so every clean is reversible for 30 days.
  * Walks are capped so a huge library cannot hang the scan forever.
  */
 object CleanRepository {

@@ -215,8 +215,8 @@ fun ImageViewerScreen(
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
-            title = { Text("Move to Recycle Bin?") },
-            text = { Text("\"${current.name}\" will move to the Recycle Bin.") },
+            title = { Text("Move to Trash?") },
+            text = { Text("\"${current.name}\" will move to the Trash.") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false
