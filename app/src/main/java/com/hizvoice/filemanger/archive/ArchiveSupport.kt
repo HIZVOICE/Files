@@ -217,7 +217,7 @@ object ArchiveSupport {
                     if (!included(path)) {
                         // Solid archives: decode skipped entries to a
                         // sink so later entries stay in sync.
-                        rar.extractFile(header, java.io.OutputStream.nullOutputStream())
+                        rar.extractFile(header, java.io.ByteArrayOutputStream())
                         continue
                     }
                     // junrar writes whole entries; stage via temp
@@ -471,7 +471,7 @@ object ArchiveSupport {
                     if (!included(path)) {
                         // Solid archives: decode skipped entries to a
                         // sink so later entries stay in sync.
-                        rar.extractFile(header, java.io.OutputStream.nullOutputStream())
+                        rar.extractFile(header, java.io.ByteArrayOutputStream())
                         continue
                     }
                     // junrar writes whole entries; stage via temp
