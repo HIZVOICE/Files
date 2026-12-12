@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Icon
@@ -70,9 +71,13 @@ import java.io.File
 
 private enum class Tab(val label: String, val icon: ImageVector) {
     BROWSE("Browse", Icons.Filled.Folder),
+    // V1.5.1: Root joins the bottom bar only while root mode is
+    // on (Settings.rootEnabled); content is BrowseScreen rooted
+    // at "/". TOOLS keeps its internal name; the label is Dev.
+    ROOT("Root", Icons.Filled.AdminPanelSettings),
     RECENT("Recent", Icons.Filled.Schedule),
     CLEAN("Clean", Icons.Filled.CleaningServices),
-    TOOLS("Tools", Icons.Filled.Build)
+    TOOLS("Dev", Icons.Filled.Build)
 }
 
 /**
@@ -192,19 +197,23 @@ fun FilesApp(
     // connections, WiFi share, FTP, downloads) instead of the old
     // FTP-only screen. Callback name onOpenFtp kept in BrowseScreen.
     var showNetwork by remember { mutableStateOf(false) }
-    // V1.4.1: Tools tab -> Browse request ("root"; V1.5.0
-    // removed the bookmarks/remount requests).
+    // V1.4.1: Dev tab -> Browse request (legacy "root"; V1.5.1
+    // root browsing is the Root tab, so nothing sends it now —
+    // the wiring stays as a harmless fallback).
     var browseRequest by remember { mutableStateOf<String?>(null) }
     // V1.5.0 bottom-tab re-tap: Browse nonce = one Back step
     // (up one folder); Recent/Clean nonces key their screens so
     // a re-tap recomposes them at their tab root (scroll,
     // selection, search and Clean's open tool all reset).
     var browseRetapNonce by remember { mutableIntStateOf(0) }
+    // V1.5.1: Root re-tap = one Back step in the Root instance,
+    // with its own nonce so it never fires in Browse (or back).
+    var rootRetapNonce by remember { mutableIntStateOf(0) }
     var recentResetNonce by remember { mutableIntStateOf(0) }
     var cleanResetNonce by remember { mutableIntStateOf(0) }
-    // V1.4.3: Tools tab is opt-in (default off). Unpinned, Tools is
+    // V1.4.3: Dev tab is opt-in (default off). Unpinned, Dev is
     // a full-screen route opened from the Browse top ⋮ menu
-    // (showTools); pinned, it is the fourth bottom tab. Back from
+    // (showTools); pinned, it is a bottom tab. Back from
     // the unpinned route returns to Browse; Back from the pinned
     // tab returns to Browse via the tab BackHandler below.
     var toolsTabPinned by remember {
@@ -212,10 +221,25 @@ fun FilesApp(
     }
     var showTools by remember { mutableStateOf(false) }
 
+    // V1.5.1: root turned off (in Settings) while the Root tab
+    // is selected -> fall back to Browse. rootEnabledPref is
+    // re-read on every recompose, and closing Settings (or the
+    // player above it) recomposes this body, so the flip lands
+    // as soon as the user returns. effectiveTab below also
+    // guards the one composition before this effect runs.
+    LaunchedEffect(rootEnabledPref) {
+        if (!rootEnabledPref && tab == Tab.ROOT) {
+            tab = Tab.BROWSE
+            barVisible = true
+        }
+    }
+    val effectiveTab =
+        if (tab == Tab.ROOT && !rootEnabledPref) Tab.BROWSE else tab
+
     // Single place pin changes land (Browse ⋮ toggle, and re-sync
     // after Settings, which writes the pref itself). Pinning while
-    // the unpinned Tools route is open converts it to the tab;
-    // unpinning while on the Tools tab keeps Tools open as the
+    // the unpinned Dev route is open converts it to the tab;
+    // unpinning while on the Dev tab keeps Dev open as the
     // unpinned route instead of yanking the user to Browse.
     fun applyToolsTabPinned(pinned: Boolean) {
         toolsTabPinned = pinned
@@ -535,7 +559,7 @@ fun FilesApp(
         return
     }
 
-    // Unpinned Tools route: sits below system/Network/Settings
+    // Unpinned Dev route: sits below system/Network/Settings
     // above, so leaving those returns here; Back returns to
     // Browse (the tab it was opened from).
     if (showTools) {
@@ -553,7 +577,7 @@ fun FilesApp(
         return
     }
 
-    BackHandler(enabled = tab != Tab.BROWSE) {
+    BackHandler(enabled = effectiveTab != Tab.BROWSE) {
         tab = Tab.BROWSE
         barVisible = true
     }
@@ -566,16 +590,18 @@ fun FilesApp(
                 exit = slideOutVertically(targetOffsetY = { it })
             ) {
                 SlimTabBar(
-                    selected = tab,
+                    selected = effectiveTab,
                     toolsTabPinned = toolsTabPinned,
+                    rootEnabled = rootEnabledPref,
                     onSelect = { selected ->
                         if (selected == tab) {
-                            // V1.5.0 re-tap: Browse = Back up one
-                            // folder (one ladder step), Recent /
-                            // Clean = back to the tab root. Tools
+                            // V1.5.0 re-tap: Browse/Root = Back up
+                            // one folder (one ladder step), Recent /
+                            // Clean = back to the tab root. Dev
                             // re-tap is a no-op.
                             when (selected) {
                                 Tab.BROWSE -> browseRetapNonce++
+                                Tab.ROOT -> rootRetapNonce++
                                 Tab.RECENT -> recentResetNonce++
                                 Tab.CLEAN -> cleanResetNonce++
                                 Tab.TOOLS -> Unit
@@ -590,7 +616,7 @@ fun FilesApp(
         }
     ) { padding ->
         Box(modifier = Modifier.padding(padding)) {
-            when (tab) {
+            when (effectiveTab) {
                 Tab.BROWSE -> BrowseScreen(
                     handlers = handlers,
                     onBarVisibilityChange = { barVisible = it },
@@ -609,6 +635,25 @@ fun FilesApp(
                     },
                     toolsTabPinned = toolsTabPinned,
                     onToolsTabPinnedChange = { applyToolsTabPinned(it) }
+                )
+                // V1.5.1 Root tab: the same BrowseScreen starting
+                // at "/" (no categories home, no jumps). Only
+                // reachable while root mode is on — the bar hides
+                // the tab otherwise and effectiveTab falls back
+                // to Browse if root was just turned off.
+                Tab.ROOT -> BrowseScreen(
+                    handlers = handlers,
+                    onBarVisibilityChange = { barVisible = it },
+                    onOpenSettings = { showSettings = true },
+                    onOpenSystem = { systemPage = it },
+                    retapBackNonce = rootRetapNonce,
+                    onOpenTools = {
+                        if (toolsTabPinned) tab = Tab.TOOLS
+                        else showTools = true
+                    },
+                    toolsTabPinned = toolsTabPinned,
+                    onToolsTabPinnedChange = { applyToolsTabPinned(it) },
+                    startAtRoot = true
                 )
                 // key(nonce): a Recent/Clean re-tap bumps the
                 // nonce and the screen recomposes fresh at its
@@ -670,6 +715,7 @@ fun FilesApp(
 private fun SlimTabBar(
     selected: Tab,
     toolsTabPinned: Boolean,
+    rootEnabled: Boolean,
     onSelect: (Tab) -> Unit
 ) {
     Surface(
@@ -682,9 +728,11 @@ private fun SlimTabBar(
                 .height(56.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // V1.4.3: Tools only joins the bar when pinned.
+            // V1.4.3: Dev only joins the bar when pinned.
+            // V1.5.1: Root only joins while root mode is on.
             Tab.values()
                 .filter { it != Tab.TOOLS || toolsTabPinned }
+                .filter { it != Tab.ROOT || rootEnabled }
                 .forEach { tab ->
                 val isSelected = tab == selected
                 Column(

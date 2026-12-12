@@ -13,7 +13,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Extension
@@ -32,10 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.hizvoice.filemanger.data.Settings
-import com.hizvoice.filemanger.data.ViewMode
 
 private data class ToolTile(
     val label: String,
@@ -45,9 +41,10 @@ private data class ToolTile(
 )
 
 /**
- * Tools tab (V1.4.1): every power tool as a grid tile with icon —
- * previously buried in the Browse ⋮ menu list. ⋮ now keeps only
- * Sort / View / Settings.
+ * Dev tab (V1.4.1 as Tools, renamed Dev in V1.5.1): every power
+ * tool as a grid tile with icon — previously buried in the
+ * Browse ⋮ menu list. ⋮ now keeps only Sort / View / Settings.
+ * Internal names (ToolsScreen, pin pref) are unchanged.
  */
 @Composable
 fun ToolsScreen(
@@ -56,13 +53,13 @@ fun ToolsScreen(
     onBrowseRequest: (String) -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    val context = LocalContext.current
-    val rootEnabled = Settings.rootEnabled(context)
-
     // V1.5.0: App manager lives in Browse -> Categories -> APKs
     // (Installed apps tab), Bookmarks lives in Categories, and
     // remounting is automatic with root mode — none of the three
-    // is a Tools tile any more.
+    // is a Dev tile any more. V1.5.1: the Root tile is gone too —
+    // root browsing is the Root bottom tab (shown while root
+    // mode is on), so onBrowseRequest/onOpenSettings are kept
+    // only as wired-but-unused callbacks.
     val tiles = listOf(
         ToolTile("Dual pane", "Two folders, copy between", Icons.Filled.Dashboard) {
             onOpenSystem("dual")
@@ -81,13 +78,6 @@ fun ToolsScreen(
         },
         ToolTile("FTP / WiFi share", "Share over local network", Icons.Filled.FolderShared) {
             onOpenNetwork()
-        },
-        ToolTile(
-            "Root",
-            if (rootEnabled) "Browse / as root" else "Off — enable in Settings",
-            Icons.Filled.AdminPanelSettings
-        ) {
-            if (rootEnabled) onBrowseRequest("root") else onOpenSettings()
         }
     )
 
@@ -97,13 +87,13 @@ fun ToolsScreen(
             modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
         ) {
             Text(
-                "Tools",
+                "Dev",
                 style = MaterialTheme.typography.headlineSmall,
                 modifier = Modifier.weight(1f)
             )
         }
         LazyVerticalGrid(
-            columns = GridCells.Fixed(2), // V1.4.3: Tools tiles always grid
+            columns = GridCells.Fixed(2), // V1.4.3: Dev tiles always grid
             contentPadding = PaddingValues(16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),

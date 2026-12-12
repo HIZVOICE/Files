@@ -79,7 +79,7 @@ fun SettingsScreen(
             if (check.granted) {
                 rootEnabled = true
                 Settings.setRootEnabled(context, true)
-                rootMessage = "Root granted (${check.detail}). The Root chip is now in Browse → Categories."
+                rootMessage = "Root granted (${check.detail}). The Root tab is now in the bottom bar."
             } else {
                 rootEnabled = false
                 Settings.setRootEnabled(context, false)
@@ -224,9 +224,9 @@ fun SettingsScreen(
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Pin Tools tab", style = MaterialTheme.typography.bodyLarge)
+                    Text("Pin Dev tab", style = MaterialTheme.typography.bodyLarge)
                     Text(
-                        "Show Tools as a fourth bottom tab. Off: the bar is Browse / Recent / Clean and Tools opens from the Browse ⋮ menu.",
+                        "Show Dev in the bottom bar. Off: Dev opens from the Browse ⋮ menu.",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
@@ -257,7 +257,7 @@ fun SettingsScreen(
                         Text("Root access", style = MaterialTheme.typography.bodyLarge)
                         Text(
                             "Browse protected paths (/, /sys/fs/pstore, /data/adb) with su. " +
-                                "Off by default; root can read and delete system files — use for pstore copies and debugging.",
+                                "Off by default; enabling adds a Root tab to the bottom bar. Root can read and delete system files — use for pstore copies and debugging.",
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
@@ -283,7 +283,7 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(8.dp))
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp)) {
-                Text("Files 1.4.3", style = MaterialTheme.typography.bodyLarge)
+                Text("Files 1.5.1", style = MaterialTheme.typography.bodyLarge)
                 Text(
                     "com.hizvoice.filemanger — open-source file manager by Hizvoice",
                     style = MaterialTheme.typography.bodySmall

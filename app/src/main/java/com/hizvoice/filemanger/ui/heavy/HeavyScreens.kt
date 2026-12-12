@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -68,6 +69,7 @@ import com.hizvoice.filemanger.heavy.Vault
 import com.hizvoice.filemanger.heavy.copyRange
 import com.hizvoice.filemanger.heavy.createModuleZip
 import com.hizvoice.filemanger.heavy.detectKind
+import com.hizvoice.filemanger.heavy.dtbInfo
 import com.hizvoice.filemanger.heavy.dtboInfo
 import com.hizvoice.filemanger.heavy.extractSuperPartition
 import com.hizvoice.filemanger.heavy.f2fsInfo
@@ -108,13 +110,19 @@ private fun HeavyTopBar(title: String, onBack: () -> Unit) {
 
 @Composable
 private fun Line(key: String, value: String) {
+    // Fixed-width key column + weighted value: a long value (e.g. the
+    // kernel version string) wraps inside its own column instead of
+    // overlapping the lines below it.
     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
         Text(
             key, style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(end = 12.dp)
+            modifier = Modifier.width(128.dp).padding(end = 12.dp)
         )
-        Text(value, style = MaterialTheme.typography.bodyMedium)
+        Text(
+            value, style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f)
+        )
     }
 }
 
@@ -137,6 +145,13 @@ private fun copyUriToCache(context: android.content.Context, uri: Uri): File? {
 
 // -------------------------------------------------------- dev format view
 
+/**
+ * Read-only guarantee: opening an image here NEVER writes, extracts,
+ * converts, repacks or duplicates anything. The LaunchedEffects below
+ * only detect/parse and fill UI state. Every file write in this
+ * screen (extract part/partition/file, repack, sparse conversion,
+ * picker cache copy) runs solely from an explicit user tap.
+ */
 @Composable
 fun DevFormatScreen(file: File, onBack: () -> Unit) {
     val context = LocalContext.current
@@ -200,6 +215,7 @@ fun DevFormatScreen(file: File, onBack: () -> Unit) {
                     ImgKind.DTBO -> {
                         val (l, p) = dtboInfo(file); resultLines += l; resultParts += p
                     }
+                    ImgKind.DTB -> resultLines += dtbInfo(file)
                     ImgKind.VBMETA -> resultLines += vbmetaInfo(file)
                     ImgKind.SUPER -> resultLines += parseSuper(file).lines
                     ImgKind.SPARSE -> resultLines += sparseInfo(file)

@@ -38,7 +38,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
-import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.AudioFile
@@ -107,6 +106,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -171,6 +171,14 @@ import kotlin.coroutines.coroutineContext
  *   apps permission routes to its system settings page first.
  * - Back-gesture ladder; bottom bar hides on scroll down, returns on up
  */
+/** V1.5.1 navigation-history entry: the exact Browse state
+ * (folder + category + search query) Back should return to. */
+private data class BrowseNavState(
+    val dir: File,
+    val category: FileCategory?,
+    val query: String
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BrowseScreen(
@@ -183,20 +191,23 @@ fun BrowseScreen(
     // V1.4.2 Open file location: jump to parent + highlight file.
     jumpFile: File? = null,
     onJumpFileConsumed: () -> Unit = {},
-    // V1.4.1 Tools tab request: "root" (V1.5.0: bookmarks and
-    // remount requests are gone — Bookmarks lives in Categories,
-    // remounting is automatic with root mode).
+    // V1.4.1 Dev tab request: legacy "root" (V1.5.1 root
+    // browsing is the Root bottom tab; nothing sends this now,
+    // kept as a harmless fallback).
     openRequest: String? = null,
     onOpenRequestConsumed: () -> Unit = {},
     // V1.5.0: Browse bottom-tab re-tap. FilesApp bumps this
     // nonce; each bump is one Back step (up one folder, or the
     // equivalent ladder step in category/search/selection).
     retapBackNonce: Int = 0,
-    // V1.4.3: Tools is opt-in as a bottom tab (default off); the
+    // V1.4.3: Dev is opt-in as a bottom tab (default off); the
     // top ⋮ sheet opens it and carries the pin toggle.
     onOpenTools: () -> Unit = {},
     toolsTabPinned: Boolean = false,
-    onToolsTabPinnedChange: (Boolean) -> Unit = {}
+    onToolsTabPinnedChange: (Boolean) -> Unit = {},
+    // V1.5.1 Root tab: start at "/" with no categories home;
+    // Back at "/" falls through to FilesApp (back to Browse).
+    startAtRoot: Boolean = false
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -207,7 +218,9 @@ fun BrowseScreen(
     val internalRoot = volumes.firstOrNull()?.root ?: FileRepository.internalStorageRoot()
     val roots = remember(volumes) { volumes.map { it.root } }
 
-    var currentDir by remember { mutableStateOf(internalRoot) }
+    var currentDir by remember {
+        mutableStateOf(if (startAtRoot) File("/") else internalRoot)
+    }
     var query by remember { mutableStateOf("") }
     var searchExpanded by remember { mutableStateOf(false) }
     var categoryFilter by remember { mutableStateOf<FileCategory?>(null) }
@@ -216,9 +229,33 @@ fun BrowseScreen(
     // meaningful while categoryFilter == APKS; reset below when
     // the category changes so re-entering APKs starts on files.
     var apkInstalledTab by remember { mutableStateOf(false) }
+    // V1.5.1 navigation history: opening a folder from a
+    // category/search/home (or selecting a category) pushes the
+    // previous state, so Back returns to that category/search/
+    // home instead of the folder's parent. Jump entries
+    // (jumpDir/jumpFile/openRequest) clear the stack — they land
+    // from outside Browse and own no history.
+    val navHistory = remember { mutableStateListOf<BrowseNavState>() }
+    fun pushHistory() {
+        val state = BrowseNavState(currentDir, categoryFilter, query)
+        if (navHistory.lastOrNull() == state) return
+        while (navHistory.size >= 50) navHistory.removeAt(0)
+        navHistory.add(state)
+    }
+    // After an explicit clear (category/query X), drop a history
+    // top that now equals the current state, so Back at home
+    // exits instead of popping a no-visible-change entry.
+    fun pruneHistoryTopIfCurrent() {
+        if (navHistory.lastOrNull() ==
+            BrowseNavState(currentDir, categoryFilter, query)
+        ) {
+            navHistory.removeAt(navHistory.lastIndex)
+        }
+    }
     // V1.0.8: extract "Open" jumps Browse to the extracted folder.
     LaunchedEffect(jumpDir?.absolutePath) {
         if (jumpDir != null) {
+            navHistory.clear()
             currentDir = jumpDir
             onJumpConsumed()
         }
@@ -226,6 +263,7 @@ fun BrowseScreen(
     var highlightPath by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(jumpFile?.absolutePath) {
         if (jumpFile != null) {
+            navHistory.clear()
             categoryFilter = null
             query = ""
             searchExpanded = false
@@ -344,7 +382,9 @@ fun BrowseScreen(
     LaunchedEffect(openRequest) {
         when (openRequest) {
             "root" -> {
+                navHistory.clear()
                 categoryFilter = null; query = ""
+                searchExpanded = false
                 currentDir = File("/")
                 onOpenRequestConsumed()
             }
@@ -398,7 +438,10 @@ fun BrowseScreen(
     // (the ON_RESUME observer below re-checks). entriesKey carries
     // hasAccess, so flipping it also reloads the entry list.
     var hasAccess by remember { mutableStateOf(Permissions.hasAllFilesAccess()) }
-    val atHome = query.isBlank() && categoryFilter == null &&
+    // Root tab has no home: categories/storage cards never show
+    // there, even if the user navigates to internal storage.
+    val atHome = !startAtRoot && query.isBlank() &&
+        categoryFilter == null &&
         roots.any { it.absolutePath == currentDir.absolutePath }
 
     // One key captures every input the entries load depends on, so
@@ -587,34 +630,65 @@ fun BrowseScreen(
     // ---- Back-gesture ladder -------------------------------------------
     // One Back step, shared by the Back gesture and the V1.5.0
     // Browse-tab re-tap: pill -> Installed apps tab -> search ->
-    // selection -> category -> query -> up one folder. At home
-    // every branch is false, so re-tap there is a no-op and can
-    // never exit the app.
+    // selection -> query -> navigation history -> category -> up
+    // one folder. (V1.5.1: query clears before history so a
+    // search typed inside a folder unwinds to that folder first;
+    // history pops before category/folder-up so category ->
+    // folder -> Back returns to the category, not the parent.)
+    // At home every branch is false, so re-tap there is a no-op
+    // and can never exit the app. On the Root tab at "/" the
+    // same holds, so Back falls through to FilesApp -> Browse.
+    fun navigateUp() {
+        val parent = currentDir.parentFile
+        currentDir = when {
+            parent == null ->
+                if (startAtRoot) File("/") else internalRoot
+            // Root browsing walks up through /sys, /data, … to "/".
+            rootEnabled -> parent
+            roots.none { currentDir.absolutePath.startsWith(it.absolutePath) } ->
+                internalRoot
+            else -> parent
+        }
+        // The up-arrow path: if history's top is exactly where
+        // we just landed, it is spent — drop it so the next Back
+        // does not pop a no-visible-change entry.
+        pruneHistoryTopIfCurrent()
+    }
     fun goBackOne() {
         when {
             pillEntry != null -> pillEntry = null
             apkInstalledTab -> apkInstalledTab = false
             searchExpanded -> searchExpanded = false
             selected.isNotEmpty() -> selected.clear()
-            categoryFilter != null -> categoryFilter = null
             query.isNotBlank() -> query = ""
-            !atHome -> {
-                val parent = currentDir.parentFile
-                currentDir = when {
-                    parent == null -> internalRoot
-                    // Root browsing walks up through /sys, /data, …
-                    // to "/" (whose parent is null -> home next press).
-                    rootEnabled -> parent
-                    roots.none { currentDir.absolutePath.startsWith(it.absolutePath) } ->
-                        internalRoot
-                    else -> parent
+            navHistory.isNotEmpty() -> {
+                // Pop to the previous state, skipping entries
+                // that already equal the current one.
+                while (navHistory.isNotEmpty()) {
+                    val prev = navHistory.removeAt(navHistory.lastIndex)
+                    if (prev != BrowseNavState(
+                            currentDir, categoryFilter, query
+                        )
+                    ) {
+                        currentDir = prev.dir
+                        categoryFilter = prev.category
+                        query = prev.query
+                        searchExpanded = false
+                        break
+                    }
                 }
             }
+            categoryFilter != null -> categoryFilter = null
+            !atHome &&
+                !(startAtRoot && currentDir.absolutePath == "/") ->
+                navigateUp()
         }
     }
     val canGoBack = pillEntry != null || apkInstalledTab ||
         searchExpanded || selected.isNotEmpty() ||
-        categoryFilter != null || query.isNotBlank() || !atHome
+        categoryFilter != null || query.isNotBlank() ||
+        navHistory.isNotEmpty() ||
+        (!atHome && !(startAtRoot && currentDir.absolutePath == "/"))
     BackHandler(enabled = canGoBack) { goBackOne() }
     // V1.5.0: Browse tab re-tap = one Back step (up one folder
     // in folder browsing). The nonce lives in FilesApp and
@@ -666,8 +740,14 @@ fun BrowseScreen(
 
     fun openEntry(entry: FileEntry) {
         if (entry.isDirectory) {
+            // Push the category/search/home we came from, then
+            // land in the folder itself (query cleared, or the
+            // search results would keep winning over the folder).
+            pushHistory()
             currentDir = entry.file
             categoryFilter = null
+            query = ""
+            searchExpanded = false
         } else if (rootEnabled && RootFiles.needsRoot(entry.file, roots)) {
             // Protected file: copy to cache with root first, then
             // open the readable copy (built-in viewers read Files
@@ -846,6 +926,7 @@ fun BrowseScreen(
             showMessage(HomeShortcuts.requestPin(context, entry.file))
         },
         onOpenLocation = {
+            pushHistory()
             categoryFilter = null
             query = ""
             searchExpanded = false
@@ -986,7 +1067,7 @@ fun BrowseScreen(
             modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp)
         ) {
             Text(
-                "Files",
+                if (startAtRoot) "Root" else "Files",
                 style = MaterialTheme.typography.headlineSmall,
                 modifier = Modifier.weight(1f)
             )
@@ -1023,8 +1104,8 @@ fun BrowseScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 24.dp, vertical = 8.dp)
                 ) {
-                    // V1.4.3: Sort / View / Tools / Settings
-                    // (Tools tab is opt-in, default off — this
+                    // V1.4.3: Sort / View / Dev / Settings
+                    // (Dev tab is opt-in, default off — this
                     // sheet is its unpinned entry point).
                     Text("Sort by", style = MaterialTheme.typography.titleMedium)
                     Spacer(modifier = Modifier.height(12.dp))
@@ -1068,7 +1149,7 @@ fun BrowseScreen(
                         // any screen applies to every context;
                         // unticked, each context remembers its
                         // own. Sheet stays open so the tick state
-                        // is visible, like Pin Tools tab below.
+                        // is visible, like Pin Dev tab below.
                         SortChip("Apply view to all", applyViewToAll) {
                             applyViewToAll = !applyViewToAll
                             Settings.setApplyViewToAll(
@@ -1077,16 +1158,16 @@ fun BrowseScreen(
                         }
                     }
                     Spacer(modifier = Modifier.height(16.dp))
-                    Text("Tools", style = MaterialTheme.typography.titleMedium)
+                    Text("Dev", style = MaterialTheme.typography.titleMedium)
                     Spacer(modifier = Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SortChip("Tools", false) {
+                        SortChip("Dev", false) {
                             showTopSheet = false; onOpenTools()
                         }
                         // Toggle: sheet stays open so the check
-                        // state (and the 4th tab appearing or
+                        // state (and the Dev tab appearing or
                         // disappearing behind it) is visible.
-                        SortChip("Pin Tools tab", toolsTabPinned) {
+                        SortChip("Pin Dev tab", toolsTabPinned) {
                             onToolsTabPinnedChange(!toolsTabPinned)
                         }
                     }
@@ -1147,7 +1228,10 @@ fun BrowseScreen(
                             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                             trailingIcon = {
                                 if (query.isNotEmpty()) {
-                                    IconButton(onClick = { query = "" }) {
+                                    IconButton(onClick = {
+                                    query = ""
+                                    pruneHistoryTopIfCurrent()
+                                }) {
                                         Icon(Icons.Filled.Close, contentDescription = "Clear search")
                                     }
                                 }
@@ -1256,6 +1340,7 @@ fun BrowseScreen(
                             }
                             if (selectionBarOffset < 96.dp) {
                                 FloatingSelectionBar(
+                                    showCountBadge = false,
                                     count = selected.size,
                                     onSelectAll = {
                                         shownEntries.forEach {
@@ -1283,6 +1368,17 @@ fun BrowseScreen(
                                         .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
                                 )
                             }
+                            // V1.5.1: count badge above the
+                            // selection bar's right side (the New
+                            // folder FAB is hidden in search).
+                            if (selected.isNotEmpty()) {
+                                SelectionCountBadge(
+                                    count = selected.size,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(end = 16.dp, bottom = 72.dp)
+                                )
+                            }
                             PillMenuOverlay(
                                 pillEntry = pillEntry,
                                 actionsFor = { rowActions(it) },
@@ -1304,6 +1400,7 @@ fun BrowseScreen(
                     item { Text("Storage", style = MaterialTheme.typography.titleMedium) }
                     items(removableVolumes) { volume ->
                         StorageCard(volume) {
+                            pushHistory()
                             currentDir = volume.root
                             categoryFilter = null
                         }
@@ -1316,16 +1413,12 @@ fun BrowseScreen(
                         sizes = categorySizes,
                         countsLoaded = countsLoaded,
                         onCategory = { category ->
+                            pushHistory()
                             categoryFilter = if (categoryFilter == category) null else category
                         },
                         onVault = { onOpenSystem("vault") },
                         bookmarkCount = Settings.bookmarks(context).size,
-                        onBookmarks = { showBookmarks = true },
-                        rootEnabled = rootEnabled,
-                        onRoot = {
-                            currentDir = File("/")
-                            categoryFilter = null
-                        }
+                        onBookmarks = { showBookmarks = true }
                     )
                 }
             }
@@ -1339,13 +1432,16 @@ fun BrowseScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(category.label, style = MaterialTheme.typography.labelLarge)
-                        IconButton(onClick = { categoryFilter = null }) {
+                        IconButton(onClick = {
+                            categoryFilter = null
+                            pruneHistoryTopIfCurrent()
+                        }) {
                             Icon(Icons.Filled.Close, contentDescription = "Clear category")
                         }
                     }
                 }
                 // V1.5.0: APKs gains APK files / Installed apps
-                // tabs (App manager moved here from Tools).
+                // tabs (App manager moved here from Dev).
                 if (category == FileCategory.APKS) {
                     item { ApkCategoryTabs() }
                 }
@@ -1392,10 +1488,10 @@ fun BrowseScreen(
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PillButton(label = "pstore", onClick = { currentDir = File("/sys/fs/pstore") })
-                            PillButton(label = "/data/adb", onClick = { currentDir = File("/data/adb") })
-                            PillButton(label = "/", onClick = { currentDir = File("/") })
-                            PillButton(label = "Internal", onClick = { currentDir = internalRoot })
+                            PillButton(label = "pstore", onClick = { pushHistory(); currentDir = File("/sys/fs/pstore") })
+                            PillButton(label = "/data/adb", onClick = { pushHistory(); currentDir = File("/data/adb") })
+                            PillButton(label = "/", onClick = { pushHistory(); currentDir = File("/") })
+                            PillButton(label = "Internal", onClick = { pushHistory(); currentDir = internalRoot })
                         }
                         var pathInput by remember(currentDir.absolutePath) {
                             mutableStateOf(currentDir.absolutePath)
@@ -1418,6 +1514,7 @@ fun BrowseScreen(
                                         RootFiles.smartIsDirectory(target, roots, rootEnabled)
                                     }
                                     if (isDir) {
+                                        pushHistory()
                                         currentDir = target
                                         categoryFilter = null
                                     } else {
@@ -1433,9 +1530,7 @@ fun BrowseScreen(
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (!atHome && categoryFilter == null && query.isBlank()) {
-                        IconButton(onClick = {
-                            currentDir = currentDir.parentFile ?: internalRoot
-                        }) {
+                        IconButton(onClick = { navigateUp() }) {
                             Icon(Icons.Filled.ArrowBack, contentDescription = "Up")
                         }
                     }
@@ -1566,6 +1661,7 @@ fun BrowseScreen(
         // sits above the tab bar; tab-bar auto-hide never hides it.
         if (selectionBarOffset < 96.dp) {
             FloatingSelectionBar(
+                showCountBadge = false,
                 count = selected.size,
                 onSelectAll = {
                     shownEntries.forEach { if (!selected.contains(it.file)) selected.add(it.file) }
@@ -1583,6 +1679,7 @@ fun BrowseScreen(
                 onShare = { shareSmart(selected.toList()) },
                 onDelete = { deleteTargets = selected.toList() },
                 onClear = { selected.clear() },
+                onTools = { showSelectionTools = true },
                 onBookmark = { bookmarkSelected() },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -1640,6 +1737,29 @@ fun BrowseScreen(
             ) {
                 Text("New folder")
             }
+        }
+        // V1.5.1: selection count badge, bottom-end. In a folder
+        // it sits above the New folder FAB (FAB bottom 92dp while
+        // selecting + ~56dp FAB height + 8dp gap); in a category
+        // (FAB hidden) it sits above the selection bar's right
+        // side. Search-expanded renders its own badge inside the
+        // search overlay, so this one hides then.
+        if (selected.isNotEmpty() && !searchExpanded) {
+            SelectionCountBadge(
+                count = selected.size,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(
+                        end = 16.dp,
+                        bottom = if (categoryFilter == null &&
+                            query.isBlank()
+                        ) {
+                            156.dp
+                        } else {
+                            72.dp
+                        }
+                    )
+            )
         }
         }
     }
@@ -1908,6 +2028,7 @@ fun BrowseScreen(
             onOpenFolder = { dir ->
                 extractTarget = null
                 refresh()
+                pushHistory()
                 currentDir = dir
             },
             onDone = { message ->
@@ -1986,6 +2107,7 @@ fun BrowseScreen(
             onBack = { showBookmarks = false },
             onOpenFolder = { target ->
                 showBookmarks = false
+                pushHistory()
                 categoryFilter = null
                 query = ""
                 searchExpanded = false
@@ -1993,6 +2115,7 @@ fun BrowseScreen(
             },
             onOpenLocation = { target ->
                 showBookmarks = false
+                pushHistory()
                 categoryFilter = null
                 query = ""
                 searchExpanded = false
@@ -2021,7 +2144,7 @@ fun BrowseScreen(
     if (showSelectionTools) {
         AlertDialog(
             onDismissRequest = { showSelectionTools = false },
-            title = { Text("Tools (${selected.size} selected)") },
+            title = { Text("Dev (${selected.size} selected)") },
             text = {
                 Column {
                     TextButton(onClick = {
@@ -2243,10 +2366,12 @@ private fun CategoryGrid(
     onCategory: (FileCategory) -> Unit,
     onVault: () -> Unit,
     bookmarkCount: Int = 0,
-    onBookmarks: () -> Unit = {},
-    rootEnabled: Boolean = false,
-    onRoot: () -> Unit = {}
+    onBookmarks: () -> Unit = {}
 ) {
+    // V1.5.1: fixed-height tiles (104dp) with single-line
+    // ellipsised title/subtitle, so tiles in a row can never
+    // overlap or clip each other whatever the label lengths.
+    // The Root card is gone — root is the Root bottom tab.
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // V1.0.9 (Hizvoice): no Downloads tile — the Download
         // folder is right there in the folder list below.
@@ -2256,12 +2381,18 @@ private fun CategoryGrid(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 rowCategories.forEach { category ->
                     Card(
-                        modifier = Modifier.weight(1f).clickable { onCategory(category) }
+                        modifier = Modifier.weight(1f).height(104.dp)
+                            .clickable { onCategory(category) }
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
                             Icon(categoryIcon(category), contentDescription = null, modifier = Modifier.size(24.dp))
                             Spacer(modifier = Modifier.height(6.dp))
-                            Text(category.label, style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                category.label,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                             Text(
                                 // Never present "0 files" as a loading
                                 // state: before the first count lands
@@ -2270,22 +2401,32 @@ private fun CategoryGrid(
                                     "${counts[category] ?: 0} files • " +
                                         FileEntry.formatSize(sizes[category] ?: 0L)
                                 } else "…",
-                                style = MaterialTheme.typography.bodySmall
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                 }
                 if (rowCategories.size == 1) {
                     Card(
-                        modifier = Modifier.weight(1f).clickable { onVault() }
+                        modifier = Modifier.weight(1f).height(104.dp)
+                            .clickable { onVault() }
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
                             Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(24.dp))
                             Spacer(modifier = Modifier.height(6.dp))
-                            Text("Vault", style = MaterialTheme.typography.titleSmall)
                             Text(
-"Encrypted private folder",
-                                style = MaterialTheme.typography.bodySmall
+                                "Vault",
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                "Encrypted private folder",
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -2293,61 +2434,53 @@ private fun CategoryGrid(
             }
         }
         // Vault + Bookmarks tiles (V1.4.2: Vault in Categories,
-        // Network moved to Tools). Bookmarks fills the space freed
+        // Network moved to Dev). Bookmarks fills the space freed
         // by removing Downloads (V1.1.0, Hizvoice).
         if (gridCategories.size % 2 == 0) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Card(
-                    modifier = Modifier.weight(1f).clickable { onVault() }
+                    modifier = Modifier.weight(1f).height(104.dp)
+                        .clickable { onVault() }
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(24.dp))
                         Spacer(modifier = Modifier.height(6.dp))
-                        Text("Vault", style = MaterialTheme.typography.titleSmall)
                         Text(
-"Encrypted private folder",
-                            style = MaterialTheme.typography.bodySmall
+                            "Vault",
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            "Encrypted private folder",
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
                 Card(
-                    modifier = Modifier.weight(1f).clickable { onBookmarks() }
+                    modifier = Modifier.weight(1f).height(104.dp)
+                        .clickable { onBookmarks() }
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Icon(Icons.Filled.Bookmark, contentDescription = null, modifier = Modifier.size(24.dp))
                         Spacer(modifier = Modifier.height(6.dp))
-                        Text("Bookmarks", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Bookmarks",
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         Text(
                             if (bookmarkCount == 1) "1 pinned item"
                             else "$bookmarkCount pinned items",
-                            style = MaterialTheme.typography.bodySmall
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-            }
-        }
-        // V1.0.3: Root chip (only while root mode is on) opens "/".
-        if (rootEnabled) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Card(
-                    modifier = Modifier.weight(1f).clickable { onRoot() }
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Icon(
-                            Icons.Filled.AdminPanelSettings,
-                            contentDescription = null,
-                            modifier = Modifier.size(24.dp),
-                            tint = MaterialTheme.colorScheme.error
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text("Root", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            "Browse / — pstore, /data/adb…",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.weight(1f))
             }
         }
     }
@@ -2412,7 +2545,9 @@ internal fun openFile(
         // V1.3.0: Android dev formats by magic bytes (.img is
         // everything; module/recovery zips before generic archive).
         entry.extension == "dex" -> handlers.onDex(entry.file)
-        entry.extension in setOf("img", "bin") ||
+        // V1.5.1: raw DTB/DTBO go to the Dev format viewer
+        // (DevFormats detects the FDT magic).
+        entry.extension in setOf("img", "bin", "dtb", "dtbo") ||
             entry.name.contains("scatter", ignoreCase = true) ->
             handlers.onDev(entry.file)
         entry.extension == "zip" &&
@@ -2452,10 +2587,24 @@ internal fun openFile(
             onInfo("${entry.name} — legacy binary Office format; use ⋮ → Open with.")
         entry.extension in setOf("json", "xml") ->
             handlers.onStructured(entry.file)
+        // V1.5.1: text-like extensions open the code editor
+        // (.bat/.cmd/.ps1 scripts, more source languages,
+        // subtitles, systemd units, …), plus the common
+        // extensionless/dotfile names. .xml stays structured
+        // above; .log/.conf were already here.
         entry.extension in setOf(
             "txt", "md", "log", "sh", "prop", "ini",
             "cfg", "conf", "csv", "yml", "yaml", "toml", "kt", "java",
-            "c", "h", "cpp", "py", "js", "html", "css", "rc", "fstab"
+            "c", "h", "cpp", "py", "js", "html", "css", "rc", "fstab",
+            "bat", "cmd", "ps1", "psm1", "fish", "zsh", "bash",
+            "hpp", "hh", "cc", "cxx", "cs", "go", "rs", "php", "rb",
+            "pl", "lua", "sql", "gradle", "properties", "env",
+            "gitignore", "dockerfile", "makefile", "cmake",
+            "srt", "vtt", "ass", "reg", "inf", "desktop",
+            "service", "timer", "mount"
+        ) || entry.name.lowercase() in setOf(
+            "dockerfile", "makefile", ".gitignore", ".env",
+            ".dockerignore"
         ) -> handlers.onText(entry.file)
         else -> onInfo("${entry.name} — no built-in viewer for this type yet. Use ⋮ → Open with.")
     }
@@ -2796,11 +2945,44 @@ internal fun ActionChipSheet(
 }
 
 /**
+ * V1.5.1 selection count badge: a floating pill reading
+ * "N selected", rendered above the New folder FAB in Browse
+ * folders, above the selection bar's right side in category/
+ * search, and (via FloatingSelectionBar's wrapper) above the
+ * bar in Recent.
+ */
+@Composable
+internal fun SelectionCountBadge(
+    count: Int,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.primaryContainer,
+        tonalElevation = 3.dp,
+        shadowElevation = 8.dp
+    ) {
+        Text(
+            "$count selected",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+        )
+    }
+}
+
+/**
  * Floating selection bar (V1.0.2): pinned at the bottom above the
- * tab bar, always visible while scrolling/selecting. Carries the
- * count, Select all, Copy, Move, Share, Bookmark (files and
- * folders), Delete (to Trash), Tools and Clear. Shared by
- * Browse (incl. search results) and Recent.
+ * tab bar, always visible while scrolling/selecting. Carries
+ * Select all, Copy, Move, Share, Bookmark (files and folders),
+ * Delete (to Trash), Dev and Clear — actions only; the count
+ * lives in SelectionCountBadge (V1.5.1). Shared by Browse
+ * (incl. search results) and Recent. Browse passes
+ * showCountBadge = false and places the badge itself (above
+ * the New folder FAB); Recent keeps the default wrapper badge
+ * above the bar's right side.
  */
 @Composable
 internal fun FloatingSelectionBar(
@@ -2813,40 +2995,44 @@ internal fun FloatingSelectionBar(
     onClear: () -> Unit,
     onTools: () -> Unit = {},
     onBookmark: () -> Unit = {},
+    showCountBadge: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    // V1.0.6 (Hizvoice correction): words only, no icons, matching
-    // the pill menu. Horizontally scrollable so count + Select all
-    // + Copy/Cut/Share/Delete/Close fit small widths.
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(28.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 3.dp,
-        shadowElevation = 8.dp
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.End
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .horizontalScroll(
-                    androidx.compose.foundation.rememberScrollState()
-                )
-                .padding(horizontal = 8.dp, vertical = 4.dp)
+        if (showCountBadge && count > 0) {
+            SelectionCountBadge(count = count)
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+        // V1.0.6 (Hizvoice correction): words only, no icons, matching
+        // the pill menu. Horizontally scrollable so Select all +
+        // Copy/Cut/Share/Delete/Close fit small widths.
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 3.dp,
+            shadowElevation = 8.dp
         ) {
-            Text(
-                "$count selected",
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                modifier = Modifier.padding(start = 8.dp, end = 4.dp)
-            )
-            PillItem("Select all") { onSelectAll() }
-            PillItem("Copy") { onCopy() }
-            PillItem("Cut") { onMove() }
-            PillItem("Share") { onShare() }
-            PillItem("Bookmark") { onBookmark() }
-            PillItem("Delete", destructive = true) { onDelete() }
-            PillItem("Tools") { onTools() }
-            PillItem("Close") { onClear() }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .horizontalScroll(
+                        androidx.compose.foundation.rememberScrollState()
+                    )
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                PillItem("Select all") { onSelectAll() }
+                PillItem("Copy") { onCopy() }
+                PillItem("Cut") { onMove() }
+                PillItem("Share") { onShare() }
+                PillItem("Bookmark") { onBookmark() }
+                PillItem("Delete", destructive = true) { onDelete() }
+                PillItem("Dev") { onTools() }
+                PillItem("Close") { onClear() }
+            }
         }
     }
 }

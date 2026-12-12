@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import coil3.compose.AsyncImage
 import com.hizvoice.filemanger.data.FileEntry
+import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.data.TrashRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -94,6 +95,11 @@ fun ImageViewerScreen(
     var confirmDelete by remember { mutableStateOf(false) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
     var showTools by remember { mutableStateOf(false) }
+    // V1.5.1 bookmark toggle: keyed on the current image's path
+    // so it reflects the image after swiping.
+    var bookmarked by remember(current.absolutePath) {
+        mutableStateOf(current.absolutePath in Settings.bookmarks(context))
+    }
 
     Scaffold(
         topBar = {
@@ -146,6 +152,17 @@ fun ImageViewerScreen(
                         infoMessage = "Share failed: ${e.message}"
                     }
                 })
+                // Label + filled state are the feedback (no
+                // dialog to dismiss while browsing photos).
+                PillButton(
+                    label = if (bookmarked) "Bookmarked" else "Bookmark",
+                    filled = bookmarked,
+                    onClick = {
+                        bookmarked = Settings.toggleBookmark(
+                            context, current.absolutePath
+                        )
+                    }
+                )
                 PillButton(
                     label = "Delete",
                     destructive = true,

@@ -22,6 +22,7 @@ enum class ImgKind(val label: String) {
     BOOT("Boot / recovery image"),
     VENDOR_BOOT("Vendor boot image"),
     DTBO("DTBO image"),
+    DTB("DTB (device tree)"),
     VBMETA("VBMeta image"),
     SUPER("Super (dynamic partitions)"),
     SPARSE("Sparse image"),
@@ -117,6 +118,10 @@ fun detectKind(file: File): ImgKind {
         head.size >= 4 && le.u32(0) == 0xED26FF3AL -> return ImgKind.SPARSE
         head.size >= 4 && (le.u8(0) == 0xD7 && le.u8(1) == 0xB7 &&
             le.u8(2) == 0xAB && le.u8(3) == 0x1E) -> return ImgKind.DTBO
+        // Raw FDT/DTB (e.g. an extracted dtbo_0.img): magic
+        // 0xD00DFEED stored big-endian, so bytes D0 0D FE ED.
+        head.size >= 4 && (le.u8(0) == 0xD0 && le.u8(1) == 0x0D &&
+            le.u8(2) == 0xFE && le.u8(3) == 0xED) -> return ImgKind.DTB
     }
     // Filesystem magics live at offset 1024.
     if (file.length() > 2048) {
@@ -566,6 +571,51 @@ fun dtboInfo(file: File): Pair<List<InfoLine>, List<BootPart>> {
         if (size > 0) parts += BootPart("dtbo_$i", offset, size)
     }
     return lines to parts
+}
+
+// ------------------------------------------------------------------ dtb
+
+/**
+ * Raw flattened device tree (FDT) info. All header fields are
+ * big-endian u32 (devicetree spec, fdt_header): magic, totalsize,
+ * off_dt_struct, off_dt_strings, off_mem_rsvmap, version,
+ * last_comp_version, boot_cpuid_phys, size_dt_strings,
+ * size_dt_struct. Read-only: parses header + model strings only.
+ */
+fun dtbInfo(file: File): List<InfoLine> {
+    val head = readAt(file, 0, 40)
+    require(head.size >= 40) { "truncated DTB header" }
+    fun be32(o: Int): Long =
+        ((head[o].toInt() and 0xFF).toLong() shl 24) or
+            ((head[o + 1].toInt() and 0xFF).toLong() shl 16) or
+            ((head[o + 2].toInt() and 0xFF).toLong() shl 8) or
+            (head[o + 3].toInt() and 0xFF).toLong()
+    require(be32(0) == 0xD00DFEEDL) { "not a DTB (bad FDT magic)" }
+    val totalSize = be32(4)
+    val structOff = be32(8)
+    val stringsOff = be32(12)
+    val memRsvOff = be32(16)
+    val version = be32(20)
+    val lastCompVersion = be32(24)
+    val bootCpuid = be32(28)
+    val stringsSize = be32(32)
+    val structSize = be32(36)
+    val lines = mutableListOf(
+        InfoLine("Total size", "$totalSize bytes"),
+        InfoLine("Version", version.toString()),
+        InfoLine("Last compatible version", lastCompVersion.toString()),
+        InfoLine("Boot CPU ID", "$bootCpuid (0x${bootCpuid.toString(16)})"),
+        InfoLine("Structure block", "offset $structOff, $structSize bytes"),
+        InfoLine("Strings block", "offset $stringsOff, $stringsSize bytes"),
+        InfoLine("Memory reserve map", "offset $memRsvOff")
+    )
+    if (totalSize != file.length()) {
+        lines += InfoLine("File size", "${file.length()} bytes (header total differs)")
+    }
+    dtbModelString(file, 0, file.length())?.let {
+        lines += InfoLine("Model / compatible", it)
+    }
+    return lines
 }
 
 // --------------------------------------------------------------- vbmeta

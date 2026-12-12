@@ -194,6 +194,45 @@ class HeavyFormatsTest {
     }
 
     @Test
+    fun rawDtbDetectAndInfo() {
+        // Synthetic FDT header (all fields big-endian u32), named like
+        // an extracted DTBO entry: it must open as DTB, not unknown.
+        val dtb = File(tmp.root, "dtbo_0.img")
+        val img = ByteArray(256)
+        fun be(o: Int, v: Long) {
+            img[o] = (v shr 24).toByte(); img[o + 1] = (v shr 16).toByte()
+            img[o + 2] = (v shr 8).toByte(); img[o + 3] = v.toByte()
+        }
+        be(0, 0xD00DFEED) // FDT magic
+        be(4, 256) // totalsize
+        be(8, 56) // off_dt_struct
+        be(12, 128) // off_dt_strings
+        be(16, 40) // off_mem_rsvmap
+        be(20, 17) // version
+        be(24, 16) // last_comp_version
+        be(28, 0) // boot_cpuid_phys
+        be(32, 64) // size_dt_strings
+        be(36, 72) // size_dt_struct
+        "MT6833, camellia".toByteArray().copyInto(img, 64)
+        "mediatek,mt6833".toByteArray().copyInto(img, 96)
+        dtb.writeBytes(img)
+        assertEquals(ImgKind.DTB, detectKind(dtb))
+        val lines = dtbInfo(dtb)
+        assertTrue(lines.any { it.key == "Total size" && it.value == "256 bytes" })
+        assertTrue(lines.any { it.key == "Version" && it.value == "17" })
+        assertTrue(lines.any { it.key == "Boot CPU ID" && it.value.startsWith("0") })
+        assertTrue(lines.any {
+            it.key == "Structure block" && it.value == "offset 56, 72 bytes"
+        })
+        assertTrue(lines.any {
+            it.key == "Strings block" && it.value == "offset 128, 64 bytes"
+        })
+        assertTrue(lines.any {
+            it.key == "Model / compatible" && it.value.contains("mt6833")
+        })
+    }
+
+    @Test
     fun ext4BrowseAndExtract() {
         // 1K blocks: block0 boot, block1 sb, block2 gdt, block3 inode
         // table, block10 root dir, block11 file data.

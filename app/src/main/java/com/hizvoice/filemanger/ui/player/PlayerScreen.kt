@@ -29,20 +29,22 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueueMusic
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.Button
@@ -199,8 +201,12 @@ private fun ToggleMenuItem(
  * controls (they auto-hide while playing). Up next is hidden
  * behind swipe-up or the queue button (bottom sheet). Shuffle,
  * Repeat, PiP, Fullscreen, Background play, Continue play and
- * Resume position live in the ⋮ menu beside the Settings gear
- * (gear shown when [onOpenSettings] is wired by the caller).
+ * Resume position live in the ⋮ menu in the bottom-right
+ * cluster beside bookmark + queue (V1.5.1; no Settings gear
+ * in the player — [onOpenSettings] is kept only for caller
+ * compatibility and is unused). Top row is back only, inset
+ * below the status bar; bottom block is inset above the
+ * navigation bar.
  *
  * Background play defaults ON for video and audio (see Settings
  * migration); turning it off pauses on leave/app-background.
@@ -217,6 +223,7 @@ fun PlayerScreen(
     queue: List<File>,
     startFile: File,
     onBack: () -> Unit,
+    // Kept for caller compatibility (V1.5.1 removed the gear).
     onOpenSettings: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -314,6 +321,18 @@ fun PlayerScreen(
 
     val currentFile = effectiveQueue.getOrElse(currentIndex) { startFile }
     val isVideo = remember(currentFile) { isVideoFile(currentFile) }
+    // V1.5.1 bookmark toggle: keyed on the current track's path
+    // so it reflects the track after next/previous/auto-advance.
+    var bookmarked by remember(currentFile.absolutePath) {
+        mutableStateOf(currentFile.absolutePath in Settings.bookmarks(context))
+    }
+    var bookmarkFeedback by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(bookmarkFeedback) {
+        if (bookmarkFeedback != null) {
+            delay(2000)
+            bookmarkFeedback = null
+        }
+    }
 
     // Latest toggle value for dispose/lifecycle callbacks, which
     // are registered once and would otherwise capture a stale one.
@@ -542,7 +561,8 @@ fun PlayerScreen(
         Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
             IconButton(
                 onClick = onBack,
-                modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
+                modifier = Modifier.align(Alignment.TopStart)
+                    .statusBarsPadding().padding(8.dp)
             ) {
                 Icon(Icons.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
             }
@@ -666,7 +686,13 @@ fun PlayerScreen(
             modifier = Modifier.fillMaxSize()
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Top row: back | queue, ⋮ menu, Settings gear.
+                // Top row (V1.5.1): back button ONLY, inset
+                // below the status bar so it never overlaps it
+                // (audio + video; in fullscreen the bars are
+                // hidden and the inset is 0). Queue / ⋮ /
+                // bookmark live bottom-right near the transport,
+                // the Settings gear is gone, and fullscreen exit
+                // is the ⋮ Fullscreen toggle (or back).
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -676,112 +702,11 @@ fun PlayerScreen(
                                 listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent)
                             )
                         )
+                        .statusBarsPadding()
                         .padding(horizontal = 4.dp, vertical = 8.dp)
                 ) {
                     IconButton(onClick = onBack) {
                         Icon(Icons.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
-                    }
-                    Spacer(modifier = Modifier.weight(1f))
-                    if (fullscreen) {
-                        IconButton(onClick = { fullscreen = false }) {
-                            Icon(
-                                Icons.Filled.FullscreenExit,
-                                contentDescription = "Exit fullscreen",
-                                tint = Color.White
-                            )
-                        }
-                    }
-                    IconButton(onClick = { showQueue = true }) {
-                        Icon(
-                            Icons.Filled.QueueMusic,
-                            contentDescription = "Up next",
-                            tint = Color.White
-                        )
-                    }
-                    Box {
-                        IconButton(onClick = { menuExpanded = true }) {
-                            Icon(
-                                Icons.Filled.MoreVert,
-                                contentDescription = "Player options",
-                                tint = Color.White
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = menuExpanded,
-                            onDismissRequest = { menuExpanded = false }
-                        ) {
-                            ToggleMenuItem("Shuffle", shuffle) {
-                                shuffle = !shuffle
-                                player.shuffleModeEnabled = shuffle
-                            }
-                            DropdownMenuItem(
-                                text = { Text("Repeat") },
-                                trailingIcon = {
-                                    Text(
-                                        when (repeatMode) {
-                                            Player.REPEAT_MODE_ALL -> "All"
-                                            Player.REPEAT_MODE_ONE -> "One"
-                                            else -> "Off"
-                                        },
-                                        style = MaterialTheme.typography.labelMedium
-                                    )
-                                },
-                                onClick = {
-                                    repeatMode = when (repeatMode) {
-                                        Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
-                                        Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
-                                        else -> Player.REPEAT_MODE_OFF
-                                    }
-                                    player.repeatMode = repeatMode
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Picture-in-picture") },
-                                enabled = isVideo,
-                                onClick = {
-                                    menuExpanded = false
-                                    try {
-                                        activity?.enterPictureInPictureMode(
-                                            PictureInPictureParams.Builder()
-                                                .setAspectRatio(Rational(16, 9))
-                                                .build()
-                                        )
-                                    } catch (_: Exception) {
-                                        // PiP unsupported (the activity
-                                        // must declare
-                                        // supportsPictureInPicture in
-                                        // the manifest); stay in the
-                                        // full-screen player.
-                                    }
-                                }
-                            )
-                            ToggleMenuItem("Fullscreen", fullscreen, enabled = isVideo) {
-                                fullscreen = !fullscreen
-                                menuExpanded = false
-                            }
-                            HorizontalDivider()
-                            ToggleMenuItem("Background play", backgroundPlay) {
-                                backgroundPlay = !backgroundPlay
-                                Settings.setBackgroundPlay(context, backgroundPlay)
-                            }
-                            ToggleMenuItem("Continue play", continuePlay) {
-                                continuePlay = !continuePlay
-                                Settings.setContinuePlay(context, continuePlay)
-                            }
-                            ToggleMenuItem("Resume position", resumePosition) {
-                                resumePosition = !resumePosition
-                                Settings.setResumePosition(context, resumePosition)
-                            }
-                        }
-                    }
-                    if (onOpenSettings != null) {
-                        IconButton(onClick = onOpenSettings) {
-                            Icon(
-                                Icons.Filled.Settings,
-                                contentDescription = "Settings",
-                                tint = Color.White
-                            )
-                        }
                     }
                 }
 
@@ -796,6 +721,7 @@ fun PlayerScreen(
                                 listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f))
                             )
                         )
+                        .navigationBarsPadding()
                         .padding(horizontal = 20.dp, vertical = 12.dp)
                 ) {
                     playbackError?.let { message ->
@@ -937,6 +863,123 @@ fun PlayerScreen(
                             )
                         }
                         Spacer(modifier = Modifier.weight(1f))
+                    }
+
+                    // Bottom-right cluster (V1.5.1) near the
+                    // transport: bookmark current track, queue,
+                    // ⋮ menu (moved intact from the old top row).
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            bookmarkFeedback ?: "",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = {
+                            bookmarked = Settings.toggleBookmark(
+                                context, currentFile.absolutePath
+                            )
+                            bookmarkFeedback =
+                                if (bookmarked) "Bookmarked" else "Bookmark removed"
+                        }) {
+                            Icon(
+                                if (bookmarked) {
+                                    Icons.Filled.Bookmark
+                                } else {
+                                    Icons.Filled.BookmarkBorder
+                                },
+                                contentDescription =
+                                    if (bookmarked) "Remove bookmark" else "Bookmark",
+                                tint = Color.White
+                            )
+                        }
+                        IconButton(onClick = { showQueue = true }) {
+                            Icon(
+                                Icons.Filled.QueueMusic,
+                                contentDescription = "Up next",
+                                tint = Color.White
+                            )
+                        }
+                        Box {
+                            IconButton(onClick = { menuExpanded = true }) {
+                                Icon(
+                                    Icons.Filled.MoreVert,
+                                    contentDescription = "Player options",
+                                    tint = Color.White
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = menuExpanded,
+                                onDismissRequest = { menuExpanded = false }
+                            ) {
+                                ToggleMenuItem("Shuffle", shuffle) {
+                                    shuffle = !shuffle
+                                    player.shuffleModeEnabled = shuffle
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("Repeat") },
+                                    trailingIcon = {
+                                        Text(
+                                            when (repeatMode) {
+                                                Player.REPEAT_MODE_ALL -> "All"
+                                                Player.REPEAT_MODE_ONE -> "One"
+                                                else -> "Off"
+                                            },
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                    },
+                                    onClick = {
+                                        repeatMode = when (repeatMode) {
+                                            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                                            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                                            else -> Player.REPEAT_MODE_OFF
+                                        }
+                                        player.repeatMode = repeatMode
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Picture-in-picture") },
+                                    enabled = isVideo,
+                                    onClick = {
+                                        menuExpanded = false
+                                        try {
+                                            activity?.enterPictureInPictureMode(
+                                                PictureInPictureParams.Builder()
+                                                    .setAspectRatio(Rational(16, 9))
+                                                    .build()
+                                            )
+                                        } catch (_: Exception) {
+                                            // PiP unsupported (the activity
+                                            // must declare
+                                            // supportsPictureInPicture in
+                                            // the manifest); stay in the
+                                            // full-screen player.
+                                        }
+                                    }
+                                )
+                                ToggleMenuItem("Fullscreen", fullscreen, enabled = isVideo) {
+                                    fullscreen = !fullscreen
+                                    menuExpanded = false
+                                }
+                                HorizontalDivider()
+                                ToggleMenuItem("Background play", backgroundPlay) {
+                                    backgroundPlay = !backgroundPlay
+                                    Settings.setBackgroundPlay(context, backgroundPlay)
+                                }
+                                ToggleMenuItem("Continue play", continuePlay) {
+                                    continuePlay = !continuePlay
+                                    Settings.setContinuePlay(context, continuePlay)
+                                }
+                                ToggleMenuItem("Resume position", resumePosition) {
+                                    resumePosition = !resumePosition
+                                    Settings.setResumePosition(context, resumePosition)
+                                }
+                            }
+                        }
                     }
                 }
             }
