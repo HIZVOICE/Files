@@ -281,7 +281,8 @@ fun PayloadScreen(file: File, onBack: () -> Unit) {
                                 Text("Format version: ${loaded.formatVersion}")
                                 Text(
                                     "Type: " + if (loaded.isDelta) {
-                                        "Delta (some partitions need source images)"
+                                        "Delta (minor version ${loaded.minorVersion}) — " +
+                                            "partitions needing source images are skipped"
                                     } else {
                                         "Full payload"
                                     }
@@ -321,6 +322,14 @@ fun PayloadScreen(file: File, onBack: () -> Unit) {
                             Spacer(modifier = Modifier.height(12.dp))
                             Text(summary, style = MaterialTheme.typography.bodyMedium)
                         }
+                        if (loaded.partitions.isEmpty()) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                "No partitions found in this manifest.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
                         Spacer(modifier = Modifier.height(16.dp))
                         Text("Partitions", style = MaterialTheme.typography.titleMedium)
                         Spacer(modifier = Modifier.height(8.dp))
@@ -349,9 +358,13 @@ fun PayloadScreen(file: File, onBack: () -> Unit) {
                             }
                             if (!partition.isExtractable) {
                                 Text(
-                                    "Needs delta operations " +
-                                        "(${partition.unsupportedOps.joinToString()}) — " +
-                                        "extraction needs the source partition.",
+                                    if (partition.unsupportedOps.isNotEmpty()) {
+                                        "Needs delta operations " +
+                                            "(${partition.unsupportedOps.joinToString()}) — " +
+                                            "extraction needs the source partition."
+                                    } else {
+                                        "No operations in the manifest — nothing to extract."
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.error
                                 )

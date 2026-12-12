@@ -60,13 +60,29 @@ data class PayloadInfo(
  * Parses the AOSP OTA payload header ("CrAU" magic, format version,
  * manifest size, metadata signature size) and walks the
  * DeltaArchiveManifest protobuf with a minimal field reader (no
- * codegen): block size (field 1), minor version (field 4; > 0 means
- * delta payload), partitions (field 5: name 1, new-partition info 7,
- * operations 8). InstallOperation fields: type 1, data_offset 2,
- * data_length 3, dst_extents 6 (Extent: start_block 1, num_blocks 2).
- * Field numbers and operation semantics cross-checked against AOSP
- * system/update_engine update_metadata.proto and the payload-dumper-go
- * (ssut) / payload_dumper (vm03) implementations on GitHub.
+ * codegen). Manifest fields (update_metadata.proto): block_size 3
+ * (proto default 4096 — real generators often omit it, so absent
+ * must mean 4096, never 0), signatures_offset 4, signatures_size 5,
+ * minor_version 12 (default 0 = full payload, > 0 = delta),
+ * partitions 13, max_timestamp 14, dynamic_partition_metadata 15,
+ * partial_update 16, apex_info 17, security_patch_level 18.
+ * (Fields 4/5 are the payload signature location, NOT minor version
+ * or partitions — reading them as such yields Block size 0 /
+ * Partitions 0 on every real payload.) PartitionUpdate fields:
+ * partition_name 1, old_partition_info 6, new_partition_info 7
+ * (PartitionInfo: size 1, hash 2), operations 8; the rest
+ * (postinstall 2-4, signatures 5, hash-tree/FEC 10-16, version 17,
+ * merge_operations 18, estimate_cow_size 19,
+ * estimate_op_count_max 20) are skipped. InstallOperation fields:
+ * type 1, data_offset 2, data_length 3, src_extents 4, src_length 5,
+ * dst_extents 6 (Extent: start_block 1, num_blocks 2), dst_length 7,
+ * data_sha256_hash 8, src_sha256_hash 9. Unknown fields of every
+ * wire type (varint, fixed32/64, length-delimited incl. packed
+ * repeated numerics, groups) are skipped by length, so newer
+ * manifest fields never truncate the partition list. Field numbers
+ * verified against AOSP system/update_engine update_metadata.proto
+ * and ssut/payload-dumper-go's generated chromeos_update_engine
+ * types (incl. ZSTD = 14).
  *
  * Extraction applies the full-payload operation family — REPLACE,
  * REPLACE_BZ (bzip2), REPLACE_XZ (xz), ZERO, DISCARD — streaming from
@@ -77,6 +93,9 @@ data class PayloadInfo(
  * unsupported instead of producing a corrupt image.
  */
 object PayloadBin {
+
+    /** DeltaArchiveManifest.block_size proto default (field 3). */
+    const val DEFAULT_BLOCK_SIZE = 4096L
 
     // InstallOperation.Type values (update_metadata.proto).
     const val OP_REPLACE = 0
@@ -102,6 +121,7 @@ object PayloadBin {
         11 -> "ZUCCHINI"
         12 -> "LZ4DIFF_BSDIFF"
         13 -> "LZ4DIFF_PUFFDIFF"
+        14 -> "ZSTD"
         else -> "UNKNOWN($type)"
     }
 
@@ -131,48 +151,94 @@ object PayloadBin {
         return value
     }
 
-    /** Minimal protobuf field walker over a byte range. */
+    /**
+     * Minimal protobuf field walker over a byte range. Malformed
+     * input (truncated/overlong varint, length past the end, field
+     * number 0, wire types 6/7, stray end-group) throws IOException,
+     * which parse() turns into null — never a silently truncated
+     * partition list.
+     */
     private class ProtoReader(private val bytes: ByteArray, start: Int, private val end: Int) {
         var pos: Int = start
 
         fun readVarint(): Long {
             var result = 0L
-            var shift = 0
-            while (pos < end) {
+            for (i in 0 until 10) {
+                if (pos >= end) throw IOException("Truncated protobuf varint")
                 val b = bytes[pos++].toInt()
-                result = result or ((b and 0x7F).toLong() shl shift)
+                // i == 9 shifts by 63: only the low bit survives,
+                // matching protobuf uint64 overflow semantics.
+                result = result or ((b and 0x7F).toLong() shl (i * 7))
                 if (b and 0x80 == 0) return result
-                shift += 7
-                if (shift > 63) break
             }
-            return result
+            throw IOException("Protobuf varint longer than 10 bytes")
         }
 
         /** Next field number + wire type, or null at end. */
         fun nextField(): Pair<Int, Int>? {
             if (pos >= end) return null
             val tag = readVarint()
-            return (tag ushr 3).toInt() to (tag and 0x7).toInt()
+            val field = tag ushr 3
+            val wire = (tag and 0x7).toInt()
+            // Max legal field number is 2^29 - 1; 6/7 are not wire types.
+            if (field <= 0 || field > 0x1FFFFFFF || wire == 6 || wire == 7) {
+                throw IOException("Invalid protobuf tag (field $field, wire $wire)")
+            }
+            return field.toInt() to wire
         }
 
         fun readLengthDelimited(): ByteArray {
-            val length = readVarint().toInt()
+            val length = readVarint()
+            if (length < 0 || length > (end - pos).toLong()) {
+                throw IOException("Protobuf length $length past end of message")
+            }
             val from = pos
-            pos += length
-            return bytes.copyOfRange(from, minOf(pos, end))
+            pos += length.toInt()
+            return bytes.copyOfRange(from, pos)
         }
 
-        fun skip(wireType: Int) {
+        /**
+         * Skips one field value of any wire type. Length-delimited
+         * covers strings, bytes, embedded messages and packed
+         * repeated numerics alike (all skipped by length — none of
+         * the fields this parser reads is packed). Groups (wire 3)
+         * are skipped to their matching end-group tag (wire 4).
+         */
+        fun skip(field: Int, wireType: Int, depth: Int = 0) {
+            if (depth > 100) throw IOException("Protobuf nesting too deep")
             when (wireType) {
                 0 -> readVarint()
-                1 -> pos += 8
+                1 -> requireBytes(8)
                 2 -> {
-                    val length = readVarint().toInt()
-                    pos += length
+                    val length = readVarint()
+                    if (length < 0 || length > (end - pos).toLong()) {
+                        throw IOException("Protobuf length $length past end of message")
+                    }
+                    pos += length.toInt()
                 }
-                5 -> pos += 4
-                else -> pos = end
+                3 -> {
+                    while (true) {
+                        val (innerField, innerWire) = nextField()
+                            ?: throw IOException("Unterminated protobuf group $field")
+                        if (innerWire == 4) {
+                            if (innerField != field) {
+                                throw IOException(
+                                    "Protobuf end-group $innerField inside group $field"
+                                )
+                            }
+                            return
+                        }
+                        skip(innerField, innerWire, depth + 1)
+                    }
+                }
+                5 -> requireBytes(4)
+                else -> throw IOException("Invalid protobuf wire type $wireType")
             }
+        }
+
+        private fun requireBytes(count: Int) {
+            if (end - pos < count) throw IOException("Truncated protobuf fixed-width field")
+            pos += count
         }
     }
 
@@ -185,7 +251,7 @@ object PayloadBin {
             when {
                 field == 1 && wire == 0 -> startBlock = reader.readVarint()
                 field == 2 && wire == 0 -> numBlocks = reader.readVarint()
-                else -> reader.skip(wire)
+                else -> reader.skip(field, wire)
             }
         }
         return PayloadExtent(startBlock, numBlocks)
@@ -204,7 +270,7 @@ object PayloadBin {
                 field == 2 && wire == 0 -> dataOffset = reader.readVarint()
                 field == 3 && wire == 0 -> dataLength = reader.readVarint()
                 field == 6 && wire == 2 -> dstExtents += parseExtent(reader.readLengthDelimited())
-                else -> reader.skip(wire)
+                else -> reader.skip(field, wire)
             }
         }
         return PayloadOperation(type, dataOffset, dataLength, dstExtents)
@@ -231,12 +297,12 @@ object PayloadBin {
                             infoField == 2 && infoWire == 2 ->
                                 hash = infoReader.readLengthDelimited()
                                     .joinToString("") { "%02x".format(it) }
-                            else -> infoReader.skip(infoWire)
+                            else -> infoReader.skip(infoField, infoWire)
                         }
                     }
                 }
                 field == 8 && wire == 2 -> operations += parseOperation(reader.readLengthDelimited())
-                else -> reader.skip(wire)
+                else -> reader.skip(field, wire)
             }
         }
         return if (name.isEmpty()) null else PayloadPartition(name, size, hash, operations)
@@ -245,12 +311,28 @@ object PayloadBin {
     /** Parses [file]; returns null when it is not a readable payload.bin. */
     fun parse(file: File): PayloadInfo? = try {
         FileInputStream(file).use { input ->
+            // Header: magic 4 + format version u64be + manifest size
+            // u64be + (version >= 2) metadata signature size u32be.
             val header = ByteArray(24)
-            if (input.read(header) < 24) return null
+            var headerRead = 0
+            while (headerRead < 20) {
+                val n = input.read(header, headerRead, 20 - headerRead)
+                if (n < 0) return null
+                headerRead += n
+            }
             if (!header.copyOfRange(0, 4).contentEquals(MAGIC)) return null
             val version = readU64BE(header, 4)
             val manifestSize = readU64BE(header, 12)
-            val signatureSize = if (version >= 2) readU32BE(header, 20) else 0L
+            // Major version 1 has no partitions field (deprecated
+            // install_operations only); every Android OTA payload is
+            // version 2. Anything else is not a payload we can list.
+            if (version != 2L) return null
+            while (headerRead < 24) {
+                val n = input.read(header, headerRead, 24 - headerRead)
+                if (n < 0) return null
+                headerRead += n
+            }
+            val signatureSize = readU32BE(header, 20)
             if (manifestSize <= 0 || manifestSize > 64L * 1024 * 1024) return null
             val manifest = ByteArray(manifestSize.toInt())
             var read = 0
@@ -261,18 +343,28 @@ object PayloadBin {
             }
             if (read < manifest.size) return null
             val reader = ProtoReader(manifest, 0, manifest.size)
-            var blockSize = 0L
+            // block_size (3) and minor_version (12) carry proto
+            // defaults; absent means 4096 / 0 (full), not 0 / delta.
+            var blockSize = DEFAULT_BLOCK_SIZE
             var minorVersion = 0L
             val partitions = mutableListOf<PayloadPartition>()
             while (true) {
                 val (field, wire) = reader.nextField() ?: break
                 when {
-                    field == 1 && wire == 0 -> blockSize = reader.readVarint()
-                    field == 4 && wire == 0 -> minorVersion = reader.readVarint()
-                    field == 5 && wire == 2 -> {
-                        parsePartition(reader.readLengthDelimited())?.let { partitions += it }
+                    field == 3 && wire == 0 -> {
+                        val value = reader.readVarint() and 0xFFFFFFFFL
+                        if (value <= 0 || value > 16L * 1024 * 1024) return null
+                        blockSize = value
                     }
-                    else -> reader.skip(wire)
+                    field == 12 && wire == 0 ->
+                        minorVersion = reader.readVarint() and 0xFFFFFFFFL
+                    field == 13 && wire == 2 ->
+                        parsePartition(reader.readLengthDelimited())?.let { partitions += it }
+                    // 4/5 signatures_offset/size, 14 max_timestamp,
+                    // 15 dynamic_partition_metadata, 16 partial_update,
+                    // 17 apex_info, 18 security_patch_level, and any
+                    // future field: skipped by wire type.
+                    else -> reader.skip(field, wire)
                 }
             }
             // Operation data blobs start after header + manifest +
@@ -322,7 +414,23 @@ object PayloadExtractor {
                     "the source partitions — not supported."
             )
         }
-        val blockSize = if (info.blockSize > 0) info.blockSize else 4096L
+        val blockSize = if (info.blockSize > 0) info.blockSize else PayloadBin.DEFAULT_BLOCK_SIZE
+        for (op in partition.operations) {
+            if (op.dataOffset < 0 || op.dataLength < 0) {
+                throw IOException("${partition.name}: ${op.typeName} has a negative data range")
+            }
+            for (extent in op.dstExtents) {
+                // start_block -1 (uint64 max) is the proto sparse-hole
+                // sentinel; any other negative or overflowing extent
+                // is a corrupt manifest.
+                if (extent.numBlocks < 0 ||
+                    extent.numBlocks > Long.MAX_VALUE / blockSize ||
+                    (extent.startBlock < 0 && extent.startBlock != -1L)
+                ) {
+                    throw IOException("${partition.name}: ${op.typeName} has an invalid extent")
+                }
+            }
+        }
         val extentBytes = partition.operations.sumOf { op ->
             op.dstExtents.sumOf { it.numBlocks * blockSize }
         }
@@ -372,12 +480,17 @@ object PayloadExtractor {
                         var opWritten = 0L
                         for (extent in op.dstExtents) {
                             var extentRemaining = extent.numBlocks * blockSize
-                            out.seek(extent.startBlock * blockSize)
+                            // Sparse-hole extent: consume its share of
+                            // the data stream (keeping later extents
+                            // aligned) but write nothing — the
+                            // pre-sized image already reads as zeros.
+                            val sparseHole = extent.startBlock == -1L
+                            if (!sparseHole) out.seek(extent.startBlock * blockSize)
                             while (extentRemaining > 0) {
                                 if (isCancelled()) throw CancelledException()
                                 val chunk = minOf(BUFFER.toLong(), extentRemaining).toInt()
                                 if (dataStream == null) {
-                                    out.write(zeroBuffer, 0, chunk)
+                                    if (!sparseHole) out.write(zeroBuffer, 0, chunk)
                                     extentRemaining -= chunk
                                     opWritten += chunk
                                 } else {
@@ -385,11 +498,11 @@ object PayloadExtractor {
                                     if (n < 0) {
                                         // Data shorter than extents: zero-pad
                                         // to block size (update_engine rule).
-                                        out.write(zeroBuffer, 0, chunk)
+                                        if (!sparseHole) out.write(zeroBuffer, 0, chunk)
                                         extentRemaining -= chunk
                                         opWritten += chunk
                                     } else if (n > 0) {
-                                        out.write(buffer, 0, n)
+                                        if (!sparseHole) out.write(buffer, 0, n)
                                         extentRemaining -= n
                                         opWritten += n
                                     }
@@ -408,6 +521,10 @@ object PayloadExtractor {
                         written += opWritten
                         onProgress(written, extentBytes)
                     }
+                    // Partition size need not be a block multiple:
+                    // drop the zero padding written past it so the
+                    // image (and its SHA-256) matches the manifest.
+                    out.setLength(imageSize)
                 }
             }
             if (isCancelled()) throw CancelledException()
