@@ -48,7 +48,6 @@ import com.hizvoice.filemanger.data.FileRepository
 import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.data.TrashRepository
 import com.hizvoice.filemanger.data.ViewMode
-import com.hizvoice.filemanger.ui.components.ViewModeToggle
 import java.io.File
 
 /**
@@ -83,7 +82,6 @@ fun CleanScreen(
 ) {
     val context = LocalContext.current
     var openTool by remember { mutableStateOf<CleanToolKind?>(null) }
-    var viewMode by remember { mutableStateOf(Settings.viewMode(context)) }
     val storage = remember {
         FileRepository.storageVolumes(context).firstOrNull()
     }
@@ -161,7 +159,6 @@ fun CleanScreen(
                 style = MaterialTheme.typography.headlineMedium,
                 modifier = Modifier.weight(1f)
             )
-            ViewModeToggle(viewMode) { viewMode = it }
         }
 
         Spacer(Modifier.height(12.dp))
@@ -209,7 +206,7 @@ fun CleanScreen(
         Spacer(Modifier.height(16.dp))
 
         // Compact 2-column tile grid — all four tools in about half the screen.
-        cleanTools.chunked(if (viewMode == ViewMode.GRID) 2 else 1).forEach { rowTools ->
+        cleanTools.chunked(2) // V1.4.3: Clean tiles always grid.forEach { rowTools ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)

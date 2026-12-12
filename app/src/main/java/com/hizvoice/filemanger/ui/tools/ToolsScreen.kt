@@ -39,7 +39,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.data.ViewMode
-import com.hizvoice.filemanger.ui.components.ViewModeToggle
 
 private data class ToolTile(
     val label: String,
@@ -63,7 +62,6 @@ fun ToolsScreen(
     val context = LocalContext.current
     val rootEnabled = Settings.rootEnabled(context)
     val bookmarkCount = Settings.bookmarks(context).size
-    var viewMode by remember { mutableStateOf(Settings.viewMode(context)) }
 
     val tiles = listOf(
         ToolTile("App manager", "Backup, disable, clear", Icons.Filled.Apps) {
@@ -118,10 +116,9 @@ fun ToolsScreen(
                 style = MaterialTheme.typography.headlineSmall,
                 modifier = Modifier.weight(1f)
             )
-            ViewModeToggle(viewMode) { viewMode = it }
         }
         LazyVerticalGrid(
-            columns = GridCells.Fixed(if (viewMode == ViewMode.GRID) 2 else 1),
+            columns = GridCells.Fixed(2), // V1.4.3: Tools tiles always grid
             contentPadding = PaddingValues(16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
