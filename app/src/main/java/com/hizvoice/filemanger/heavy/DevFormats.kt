@@ -1,6 +1,8 @@
 package com.hizvoice.filemanger.heavy
 
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
@@ -87,21 +89,156 @@ internal fun readAt(file: File, offset: Long, len: Int): ByteArray {
     }
 }
 
+/** Stream-copy [size] bytes of [src] at [offset] to [out] (1 MiB chunks). */
+internal fun copyRangeTo(src: File, offset: Long, size: Long, out: OutputStream) {
+    if (size <= 0) return
+    RandomAccessFile(src, "r").use { raf ->
+        raf.seek(offset)
+        var left = size
+        val buf = ByteArray(1 shl 20)
+        while (left > 0) {
+            val n = raf.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+            if (n < 0) break
+            out.write(buf, 0, n)
+            left -= n
+        }
+    }
+}
+
 internal fun copyRange(src: File, offset: Long, size: Long, dest: File) {
     dest.parentFile?.mkdirs()
-    RandomAccessFile(src, "r").use { raf ->
-        dest.outputStream().use { out ->
-            raf.seek(offset)
-            var left = size
-            val buf = ByteArray(1 shl 20)
-            while (left > 0) {
-                val n = raf.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
-                if (n < 0) break
+    dest.outputStream().use { out -> copyRangeTo(src, offset, size, out) }
+}
+
+/** Write [count] zero bytes in chunks (sparse/hole data). */
+internal fun writeZeros(out: OutputStream, count: Long) {
+    var left = count
+    val zeros = ByteArray(64 * 1024)
+    while (left > 0) {
+        val n = minOf(left, zeros.size.toLong()).toInt()
+        out.write(zeros, 0, n)
+        left -= n
+    }
+}
+
+/**
+ * V1.5.4 OOM fix: read a stream fully ONLY up to [maxBytes]; throws a
+ * clear [IllegalArgumentException] past the cap instead of allocating
+ * the whole file/entry (TWRP .img crash: 89 MB allocation, 256 MB heap).
+ * Use for previews/parsers that genuinely need a byte array; anything
+ * larger must stream to a file instead.
+ */
+fun InputStream.readBytesCapped(
+    maxBytes: Int,
+    what: String = "File",
+    hint: String = ""
+): ByteArray {
+    require(maxBytes >= 0) { "maxBytes must be >= 0" }
+    val out = java.io.ByteArrayOutputStream(minOf(maxBytes, 64 * 1024))
+    val buf = ByteArray(64 * 1024)
+    var zeroReads = 0
+    while (true) {
+        val want = minOf(buf.size, maxBytes - out.size() + 1)
+        val n = read(buf, 0, want)
+        when {
+            n < 0 -> return out.toByteArray()
+            n == 0 -> if (++zeroReads > 1000) {
+                throw java.io.IOException("stream made no progress reading $what")
+            }
+            else -> {
+                zeroReads = 0
+                if (out.size() + n > maxBytes) {
+                    throw IllegalArgumentException(
+                        "$what is larger than ${maxBytes / (1024 * 1024)} MB" +
+                            if (hint.isNotEmpty()) " — $hint" else ""
+                    )
+                }
                 out.write(buf, 0, n)
-                left -= n
             }
         }
     }
+}
+
+/** Read exactly [len] bytes unless EOF hits first; returns bytes read. */
+internal fun InputStream.readFullyCompat(
+    buf: ByteArray, off: Int = 0, len: Int = buf.size - off
+): Int {
+    var total = 0
+    var zeroReads = 0
+    while (total < len) {
+        val n = read(buf, off + total, len - total)
+        when {
+            n < 0 -> break
+            n == 0 -> if (++zeroReads > 1000) break
+            else -> { zeroReads = 0; total += n }
+        }
+    }
+    return total
+}
+
+/** Skip exactly [count] bytes (decompressing as needed); false on EOF. */
+internal fun InputStream.skipFullyCompat(count: Long): Boolean {
+    var left = count
+    val scratch = ByteArray(64 * 1024)
+    while (left > 0) {
+        val skipped = skip(left)
+        if (skipped > 0) {
+            left -= skipped
+            continue
+        }
+        // skip() may refuse (e.g. some decompression streams): read-discard.
+        val n = read(scratch, 0, minOf(scratch.size.toLong(), left).toInt())
+        if (n < 0) return false
+        if (n > 0) left -= n
+    }
+    return true
+}
+
+/**
+ * Bounded [InputStream] over a byte range of a file, so a part inside
+ * a large image (kernel/ramdisk/…) can be streamed or decompressed
+ * without loading the part — or the image — into RAM.
+ */
+internal class RangeInputStream(
+    file: File, offset: Long, size: Long
+) : InputStream() {
+    private val raf = RandomAccessFile(file, "r")
+    private var remaining: Long
+
+    init {
+        val fileLen = raf.length()
+        val start = offset.coerceIn(0, fileLen)
+        raf.seek(start)
+        remaining = minOf(size, fileLen - start).coerceAtLeast(0)
+    }
+
+    override fun read(): Int {
+        if (remaining <= 0) return -1
+        val b = raf.read()
+        if (b >= 0) remaining--
+        return b
+    }
+
+    override fun read(buf: ByteArray, off: Int, len: Int): Int {
+        if (len == 0) return 0
+        if (remaining <= 0) return -1
+        val n = raf.read(buf, off, minOf(len.toLong(), remaining).toInt())
+        if (n > 0) remaining -= n
+        return n
+    }
+
+    override fun skip(count: Long): Long {
+        val n = minOf(count, remaining).coerceAtLeast(0)
+        if (n > 0) {
+            raf.seek(raf.filePointer + n)
+            remaining -= n
+        }
+        return n
+    }
+
+    override fun available(): Int = minOf(remaining, Int.MAX_VALUE.toLong()).toInt()
+
+    override fun close() = raf.close()
 }
 
 /** Magic-byte detection. Zip kinds need a central-directory peek. */
@@ -277,80 +414,167 @@ fun parseBoot(file: File): BootInfo {
 }
 
 private fun scanKernelVersion(file: File, offset: Long, size: Long): String? {
-    // Kernel may be gzip/lz4 compressed; plain scan still finds the
-    // string in uncompressed or appended-DTB images. Try gzip too.
-    val needle = "Linux version ".toByteArray(Charsets.US_ASCII)
-    fun scan(bytes: ByteArray): String? {
-        outer@ for (i in 0..bytes.size - needle.size) {
-            for (j in needle.indices) if (bytes[i + j] != needle[j]) continue@outer
-            var end = i
-            while (end < bytes.size && bytes[end].toInt() !in intArrayOf(0, 10)) end++
-            return String(bytes, i, minOf(end - i, 160), Charsets.US_ASCII)
+    // V1.5.4: stream the kernel part in 64 KiB chunks — never load it
+    // (a TWRP recovery kernel+ramdisk OOM'd the 256 MB heap). Gzip
+    // kernels are scanned decompressed; other compression (lz4/xz)
+    // keeps the old behaviour of a raw scan that simply finds nothing.
+    // Scan is capped so a corrupt/huge part cannot spin forever.
+    val maxScan = 128L * 1024 * 1024
+    val head = readAt(file, offset, minOf(size, 2).toInt())
+    val isGzip = head.size == 2 &&
+        head[0] == 0x1F.toByte() && head[1] == 0x8B.toByte()
+    return try {
+        RangeInputStream(file, offset, size).use { raw ->
+            val input: InputStream =
+                if (isGzip) GZIPInputStream(raw) else raw
+            input.use { scanStreamForKernelVersion(it, maxScan) }
         }
-        return null
+    } catch (e: Exception) {
+        null
     }
-    val raw = readAt(file, offset, minOf(size, 64L * 1024 * 1024).toInt())
-    scan(raw)?.let { return it }
-    if (raw.size > 2 && raw[0] == 0x1F.toByte() && raw[1] == 0x8B.toByte()) {
-        return try {
-            GZIPInputStream(raw.inputStream()).use { gz ->
-                scan(gz.readNBytesCompat(64 * 1024 * 1024))
-            }
-        } catch (e: Exception) {
-            null
+}
+
+/** Chunked needle search; keeps only a needle-sized tail between chunks. */
+internal fun scanStreamForKernelVersion(
+    input: InputStream, maxScan: Long
+): String? {
+    val needle = "Linux version ".toByteArray(Charsets.US_ASCII)
+    val chunk = ByteArray(64 * 1024)
+    var tail = ByteArray(0)
+    var scanned = 0L
+    var zeroReads = 0
+    while (scanned < maxScan) {
+        val want = minOf(chunk.size.toLong(), maxScan - scanned).toInt()
+        val n = input.read(chunk, 0, want)
+        if (n < 0) return null
+        if (n == 0) {
+            if (++zeroReads > 1000) return null
+            continue
         }
+        zeroReads = 0
+        scanned += n
+        val buf = tail + chunk.copyOf(n)
+        var i = 0
+        search@ while (i + needle.size <= buf.size) {
+            for (j in needle.indices) {
+                if (buf[i + j] != needle[j]) { i++; continue@search }
+            }
+            // Found: capture to NUL/newline or 160 chars. If the line
+            // runs past this buffer, read a little more to finish it.
+            var end = i
+            while (end < buf.size && end - i < 160 &&
+                buf[end].toInt() != 0 && buf[end].toInt() != 10
+            ) end++
+            if (end == buf.size && end - i < 160) {
+                val more = ByteArray(160 - (end - i))
+                val got = input.readFullyCompat(more)
+                val joined = buf.copyOfRange(i, end) + more.copyOf(got)
+                var cut = joined.size
+                for (k in joined.indices) {
+                    if (joined[k].toInt() == 0 || joined[k].toInt() == 10) {
+                        cut = k; break
+                    }
+                }
+                return String(joined, 0, cut, Charsets.US_ASCII)
+            }
+            return String(buf, i, end - i, Charsets.US_ASCII)
+        }
+        // Keep the last needle-1 bytes so a match spanning chunks is seen.
+        tail = buf.copyOfRange(
+            maxOf(0, buf.size - (needle.size - 1)), buf.size
+        )
     }
     return null
 }
 
-internal fun java.io.InputStream.readNBytesCompat(max: Int): ByteArray {
-    val out = java.io.ByteArrayOutputStream()
-    val buf = ByteArray(65536)
-    while (out.size() < max) {
-        val n = read(buf, 0, minOf(buf.size, max - out.size()))
-        if (n < 0) break
-        out.write(buf, 0, n)
-    }
-    return out.toByteArray()
-}
-
-/** Ramdisk format + cpio (newc) file listing, gzip or raw. */
+/**
+ * Ramdisk format + cpio (newc) file listing, gzip or raw.
+ * V1.5.4: fully streaming — entries are walked by reading each
+ * 110-byte header + name and skipping file data (decompressing as
+ * needed), so a 90 MB+ recovery ramdisk lists in O(1) memory.
+ * Listing stops after 2000 names or [MAX_RAMDISK_SCAN] decompressed
+ * bytes; the format label gains "(truncated)"/"(partial)" then.
+ */
 fun ramdiskListing(file: File, offset: Long, size: Long): Pair<String, List<String>> {
     if (size <= 0) return "empty" to emptyList()
-    val raw = readAt(file, offset, minOf(size, 128L * 1024 * 1024).toInt())
-    val (format, cpio) = when {
-        raw.size > 2 && raw[0] == 0x1F.toByte() && raw[1] == 0x8B.toByte() -> try {
-            "gzip cpio" to GZIPInputStream(raw.inputStream())
-                .use { it.readNBytesCompat(256 * 1024 * 1024) }
-        } catch (e: Exception) {
-            "gzip (unreadable)" to ByteArray(0)
+    val head = readAt(file, offset, minOf(size, 16).toInt())
+    val isGzip = head.size > 2 &&
+        head[0] == 0x1F.toByte() && head[1] == 0x8B.toByte()
+    val isRawCpio = head.size > 6 &&
+        String(head, 0, 6, Charsets.US_ASCII) == "070701"
+    return when {
+        isGzip -> {
+            val names = mutableListOf<String>()
+            try {
+                var truncated = false
+                RangeInputStream(file, offset, size).use { raw ->
+                    GZIPInputStream(raw).use { gz ->
+                        truncated = walkCpio(gz, names)
+                    }
+                }
+                (if (truncated) "gzip cpio (truncated)" else "gzip cpio") to names
+            } catch (e: Exception) {
+                if (names.isEmpty()) "gzip (unreadable)" to emptyList()
+                else "gzip cpio (partial)" to names
+            }
         }
-        raw.size > 6 && String(raw, 0, 6, Charsets.US_ASCII) == "070701" ->
-            "raw cpio" to raw
-        raw.size > 4 && Le(raw).u32(0) == 0x184D2204L -> "lz4 cpio (listing deferred)" to ByteArray(0)
-        raw.size > 6 && raw[0] == 0xFD.toByte() && raw[1] == '7'.code.toByte() ->
-            "xz cpio (listing deferred)" to ByteArray(0)
-        else -> "unknown" to ByteArray(0)
+        isRawCpio -> {
+            val names = mutableListOf<String>()
+            val truncated = try {
+                RangeInputStream(file, offset, size).use { walkCpio(it, names) }
+            } catch (e: Exception) {
+                false
+            }
+            (if (truncated) "raw cpio (truncated)" else "raw cpio") to names
+        }
+        head.size > 4 && Le(head).u32(0) == 0x184D2204L ->
+            "lz4 cpio (listing deferred)" to emptyList()
+        head.size > 6 && head[0] == 0xFD.toByte() &&
+            head[1] == '7'.code.toByte() ->
+            "xz cpio (listing deferred)" to emptyList()
+        else -> "unknown" to emptyList()
     }
-    if (cpio.isEmpty()) return format to emptyList()
-    val names = mutableListOf<String>()
-    var pos = 0
-    while (pos + 110 <= cpio.size && names.size < 2000) {
-        if (String(cpio, pos, 6, Charsets.US_ASCII) != "070701") break
+}
+
+private const val MAX_RAMDISK_SCAN = 512L * 1024 * 1024
+private const val MAX_RAMDISK_NAMES = 2000
+
+/**
+ * Walk a newc cpio stream collecting names into [names].
+ * Returns true if listing stopped early (scan cap / name cap).
+ * File data is skipped, never buffered.
+ */
+internal fun walkCpio(input: InputStream, names: MutableList<String>): Boolean {
+    val header = ByteArray(110)
+    var scanned = 0L
+    while (names.size < MAX_RAMDISK_NAMES) {
+        if (scanned > MAX_RAMDISK_SCAN) return true
+        val got = input.readFullyCompat(header)
+        if (got < header.size) return false // EOF / short tail
+        scanned += got
+        if (String(header, 0, 6, Charsets.US_ASCII) != "070701") return false
         fun hex(o: Int, l: Int) =
-            String(cpio, pos + o, l, Charsets.US_ASCII).toLongOrNull(16) ?: 0
+            String(header, o, l, Charsets.US_ASCII).toLongOrNull(16) ?: -1
         val fileSize = hex(54, 8)
-        val nameSize = hex(94, 8).toInt()
-        if (nameSize <= 0 || pos + 110 + nameSize > cpio.size) break
-        val name = String(cpio, pos + 110, nameSize - 1, Charsets.UTF_8)
-        if (name == "TRAILER!!!") break
+        val nameSize = hex(94, 8)
+        // nameSize includes the trailing NUL; real paths are far
+        // below 4 KiB. Anything else is a corrupt header — stop.
+        if (fileSize < 0 || nameSize <= 0 || nameSize > 4096) return false
+        val nameBytes = ByteArray(nameSize.toInt())
+        if (input.readFullyCompat(nameBytes) < nameBytes.size) return false
+        scanned += nameBytes.size
+        val name = String(nameBytes, 0, nameBytes.size - 1, Charsets.UTF_8)
+        if (name == "TRAILER!!!") return false
         names += name
-        pos += 110 + nameSize
-        pos = (pos + 3) and 3.inv()
-        pos += fileSize.toInt()
-        pos = (pos + 3) and 3.inv()
+        // Header+name padded to 4, then data padded to 4.
+        val namePad = ((110 + nameSize + 3) and 3L.inv()) - (110 + nameSize)
+        val dataPad = ((fileSize + 3) and 3L.inv()) - fileSize
+        val skip = namePad + fileSize + dataPad
+        scanned += skip
+        if (scanned > MAX_RAMDISK_SCAN) return true
+        if (!input.skipFullyCompat(skip)) return false
     }
-    return format to names
+    return true
 }
 
 private fun dtbModelString(file: File, offset: Long, size: Long): String? {
@@ -365,6 +589,45 @@ private fun dtbModelString(file: File, offset: Long, size: Long): String? {
     return candidates.joinToString(" · ").ifBlank { null }
 }
 
+/** A boot part source: a whole file, or a range inside the source image. */
+private class PartSource(val size: Long, val open: () -> InputStream) {
+    fun copyTo(out: OutputStream) {
+        open().use { input ->
+            val buf = ByteArray(1 shl 20)
+            var left = size
+            while (left > 0) {
+                val n = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+                if (n < 0) break
+                out.write(buf, 0, n)
+                left -= n
+            }
+        }
+    }
+
+    fun feedDigest(md: MessageDigest) {
+        open().use { input ->
+            val buf = ByteArray(1 shl 20)
+            var left = size
+            while (left > 0) {
+                val n = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+                if (n < 0) break
+                md.update(buf, 0, n)
+                left -= n
+            }
+        }
+        val sz = ByteArray(4); putU32(sz, 0, size); md.update(sz)
+    }
+}
+
+private fun filePart(file: File) =
+    PartSource(file.length()) { file.inputStream().buffered() }
+
+private fun rangePart(src: File, part: BootPart) =
+    PartSource(part.size) { RangeInputStream(src, part.offset, part.size) }
+
+private fun emptyPart() =
+    PartSource(0) { java.io.ByteArrayInputStream(ByteArray(0)) }
+
 /**
  * Repack boot image replacing kernel and/or ramdisk bytes.
  * Header fields preserved; sizes + v0-v2 SHA-1 id recomputed;
@@ -375,98 +638,100 @@ fun repackBoot(
     src: File, dest: File,
     newKernel: File?, newRamdisk: File?
 ): Pair<String, String> {
+    // V1.5.4: parts stream file→file / range→file; kernel and
+    // ramdisk are never held as byte arrays (TWRP-size images).
     val info = parseBoot(src)
     val before = sha256Hex(src)
+    require(info.pageSize in 512L..65536L) {
+        "implausible boot page size ${info.pageSize}"
+    }
     val header = readAt(src, 0, info.pageSize.toInt().coerceAtLeast(4096))
-    val le = Le(header)
-    val kernelBytes = newKernel?.readBytes()
-        ?: readAt(src, info.parts.first { it.name == "kernel" }.offset,
-            info.kernelSize.toInt())
-    val ramdiskBytes = newRamdisk?.readBytes()
-        ?: readAt(src, info.parts.first { it.name == "ramdisk" }.offset,
-            info.ramdiskSize.toInt())
+    require(header.size >= 4096) { "truncated boot header" }
+    val kernel = newKernel?.let { filePart(it) }
+        ?: rangePart(src, info.parts.first { it.name == "kernel" })
+    val ramdisk = newRamdisk?.let { filePart(it) }
+        ?: rangePart(src, info.parts.first { it.name == "ramdisk" })
+    require(kernel.size <= 0xFFFFFFFFL && ramdisk.size <= 0xFFFFFFFFL) {
+        "kernel/ramdisk too large for boot header"
+    }
     dest.parentFile?.mkdirs()
-    dest.outputStream().use { out ->
-        fun writePadded(bytes: ByteArray, align: Long) {
-            out.write(bytes)
-            val pad = (alignUp(bytes.size.toLong(), align) - bytes.size).toInt()
-            if (pad > 0) out.write(ByteArray(pad))
+    dest.outputStream().buffered().use { out ->
+        fun writePadded(part: PartSource, align: Long) {
+            part.copyTo(out)
+            var pad = alignUp(part.size, align) - part.size
+            val zeros = ByteArray(8192)
+            while (pad > 0) {
+                val n = minOf(pad, zeros.size.toLong()).toInt()
+                out.write(zeros, 0, n)
+                pad -= n
+            }
         }
         if (info.headerVersion >= 3) {
-            putU32(header, 8, kernelBytes.size.toLong())
-            putU32(header, 12, ramdiskBytes.size.toLong())
+            putU32(header, 8, kernel.size)
+            putU32(header, 12, ramdisk.size)
             out.write(header, 0, 4096)
-            writePadded(kernelBytes, 4096)
-            writePadded(ramdiskBytes, 4096)
+            writePadded(kernel, 4096)
+            writePadded(ramdisk, 4096)
             info.parts.firstOrNull { it.name == "signature" }?.let { sig ->
-                out.write(readAt(src, sig.offset, sig.size.toInt()))
+                rangePart(src, sig).copyTo(out)
             }
         } else {
-            putU32(header, 8, kernelBytes.size.toLong())
-            putU32(header, 16, ramdiskBytes.size.toLong())
+            putU32(header, 8, kernel.size)
+            putU32(header, 16, ramdisk.size)
             // SHA-1 id: kernel+size, ramdisk+size, second+size
             // (+recovery_dtbo+size v1, +dtb+size v2), magiskboot style.
             val second = info.parts.firstOrNull { it.name == "second" }
-                ?.let { readAt(src, it.offset, it.size.toInt()) } ?: ByteArray(0)
+                ?.let { rangePart(src, it) } ?: emptyPart()
             val sha = MessageDigest.getInstance("SHA-1")
-            fun feed(b: ByteArray) {
-                sha.update(b)
-                val sz = ByteArray(4); putU32(sz, 0, b.size.toLong()); sha.update(sz)
-            }
-            feed(kernelBytes); feed(ramdiskBytes); feed(second)
-            var dtboOff = 0L
-            val extraParts = mutableListOf<Pair<String, ByteArray>>()
+            kernel.feedDigest(sha); ramdisk.feedDigest(sha)
+            second.feedDigest(sha)
+            val extraParts = mutableListOf<Pair<String, PartSource>>()
             if (info.headerVersion >= 1) {
                 val dtbo = info.parts.firstOrNull { it.name == "recovery_dtbo" }
-                    ?.let { readAt(src, it.offset, it.size.toInt()) } ?: ByteArray(0)
-                feed(dtbo)
-                if (dtbo.isNotEmpty()) extraParts += "recovery_dtbo" to dtbo
+                    ?.let { rangePart(src, it) } ?: emptyPart()
+                dtbo.feedDigest(sha)
+                if (dtbo.size > 0) extraParts += "recovery_dtbo" to dtbo
             }
             if (info.headerVersion >= 2) {
                 val dtb = info.parts.firstOrNull { it.name == "dtb" }
-                    ?.let { readAt(src, it.offset, it.size.toInt()) } ?: ByteArray(0)
-                feed(dtb)
-                if (dtb.isNotEmpty()) extraParts += "dtb" to dtb
+                    ?.let { rangePart(src, it) } ?: emptyPart()
+                dtb.feedDigest(sha)
+                if (dtb.size > 0) extraParts += "dtb" to dtb
             }
             val id = sha.digest()
             System.arraycopy(id, 0, header, 576, minOf(20, id.size))
             // recovery_dtbo_offset must point at its new location.
-            var off = info.pageSize + alignUp(kernelBytes.size.toLong(), info.pageSize) +
-                alignUp(ramdiskBytes.size.toLong(), info.pageSize) +
-                alignUp(second.size.toLong(), info.pageSize)
+            val off = info.pageSize + alignUp(kernel.size, info.pageSize) +
+                alignUp(ramdisk.size, info.pageSize) +
+                alignUp(second.size, info.pageSize)
             if (info.headerVersion >= 1) {
-                dtboOff = if (extraParts.any { it.first == "recovery_dtbo" }) off else 0
+                val dtboOff =
+                    if (extraParts.any { it.first == "recovery_dtbo" }) off else 0
                 putU64(header, 1636, dtboOff)
             }
             out.write(header, 0, info.pageSize.toInt())
-            writePadded(kernelBytes, info.pageSize)
-            writePadded(ramdiskBytes, info.pageSize)
-            if (second.isNotEmpty()) writePadded(second, info.pageSize)
+            writePadded(kernel, info.pageSize)
+            writePadded(ramdisk, info.pageSize)
+            if (second.size > 0) writePadded(second, info.pageSize)
             extraParts.forEach { writePadded(it.second, info.pageSize) }
         }
     }
-    // Carry AVB footer + vbmeta blob if present.
+    // Carry AVB footer + vbmeta blob if present (streamed).
     if (info.avbFooter) {
         val foot = readAt(src, src.length() - 64, 64)
         val fle = Le(foot)
         val vbmetaOff = fle.u64(20)
         val vbmetaSize = fle.u64(28)
         val dataEnd = dest.length()
-        if (vbmetaSize > 0 && vbmetaOff + vbmetaSize <= src.length() - 64) {
-            val blob = readAt(src, vbmetaOff, vbmetaSize.toInt())
-            RandomAccessFile(dest, "rw").use { raf ->
-                raf.seek(dataEnd)
-                raf.write(blob)
+        java.io.FileOutputStream(dest, true).buffered().use { out ->
+            if (vbmetaSize > 0 && vbmetaOff + vbmetaSize <= src.length() - 64) {
+                copyRangeTo(src, vbmetaOff, vbmetaSize, out)
                 putU64(foot, 12, dataEnd)
                 putU64(foot, 20, dataEnd)
-                raf.write(foot)
-            }
-        } else {
-            RandomAccessFile(dest, "rw").use { raf ->
-                raf.seek(raf.length())
+            } else {
                 putU64(foot, 12, dataEnd)
-                raf.write(foot)
             }
+            out.write(foot)
         }
     }
     return before to sha256Hex(dest)
@@ -511,11 +776,12 @@ fun vendorBootInfo(file: File): Pair<List<InfoLine>, List<BootPart>> {
         val bootconfigSize = le.u32(2128)
         lines += InfoLine("Ramdisk table", "$entryNum entries")
         lines += InfoLine("Bootconfig", "$bootconfigSize bytes")
-        if (tableSize > 0 && entrySize >= 108) {
+        if (tableSize in 1..(1L shl 20) && entrySize >= 108) {
             val table = Le(readAt(file, off, tableSize.toInt()))
             val rdBase = parts.firstOrNull { it.name == "vendor_ramdisk" }?.offset ?: 0
             for (i in 0 until entryNum) {
                 val e = i * entrySize
+                if (e + 44 > table.b.size) break
                 val size = table.u32(e)
                 val offset = table.u32(e + 4)
                 val type = table.u32(e + 8)
@@ -691,7 +957,7 @@ fun vbmetaInfo(file: File): List<InfoLine> {
                 }
                 else -> lines += InfoLine("Descriptor tag $tag", "$following bytes")
             }
-            if (following < 0) break
+            if (following < 0 || following > desc.b.size) break
             pos = body + following.toInt()
             pos = (pos + 7) and 7.inv() // descriptors are 8-byte aligned
         }
@@ -730,6 +996,9 @@ fun parseSuper(file: File): SuperInfo {
     val (extOff, extNum, extEntry) = tableDesc(60)
     val (grpOff, grpNum, grpEntry) = tableDesc(72)
     val (devOff, devNum, devEntry) = tableDesc(84)
+    require(tablesSize in 0..(4L shl 20)) {
+        "implausible super metadata tables size $tablesSize"
+    }
     val tables = Le(readAt(file, headerBase + headerSize, tablesSize.toInt()))
     data class Extent(val sectors: Long, val type: Long, val target: Long)
     val extents = (0 until extNum).map { i ->
@@ -820,6 +1089,7 @@ fun sparseToRaw(src: File, dest: File) {
         require(le.u32(0) == 0xED26FF3AL) { "not sparse" }
         val fileHdr = le.u16(8); val chunkHdr = le.u16(10)
         val blk = le.u32(12); val totalChunks = le.u32(20)
+        require(blk in 512..(1L shl 20)) { "implausible sparse block size $blk" }
         raf.seek(fileHdr.toLong())
         dest.parentFile?.mkdirs()
         dest.outputStream().use { out ->
@@ -957,78 +1227,104 @@ class Ext4Image(private val file: File) {
         )
     }
 
-    private fun inodeData(inode: Long, limit: Long = Long.MAX_VALUE): ByteArray {
+    /** Capped in-memory read (directory listing); see [writeInodeData]. */
+    private fun inodeData(inode: Long, limit: Long): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        writeInodeData(inode, out, limit)
+        return out.toByteArray()
+    }
+
+    /**
+     * V1.5.4: stream inode data to [out] in block-sized chunks —
+     * extracting a large file from an ext4 image no longer loads it
+     * whole. Writes at most [limit] bytes.
+     */
+    private fun writeInodeData(inode: Long, out: OutputStream, limit: Long) {
         val raw = inodeBytes(inode)
         val le = Le(raw)
         val sizeLo = le.u32(4)
         val sizeHi = if (inodeSize > 108) le.u32(108) else 0
         val size = minOf(sizeLo or (sizeHi shl 32), limit)
         val flags = le.u32(32)
-        val out = java.io.ByteArrayOutputStream()
         if (flags and 0x80000 != 0L) { // inline data in i_block
             out.write(raw, 40, minOf(size, 60).toInt())
-            return out.toByteArray()
+            return
         }
-        if (flags and 0x80000 == 0L && incompat and 0x40 != 0L) {
+        var written = 0L
+        fun writeBlock(blk: Long, count: Long) {
+            if (count <= 0) return
+            if (blk == 0L) writeZeros(out, count)
+            else copyRangeTo(file, blk * blockSize, count, out)
+            written += count
+        }
+        if (incompat and 0x40 != 0L) {
             // extent tree rooted in i_block (60 bytes)
-            collectExtents(Le(raw.copyOfRange(40, 100)), out, size)
+            collectExtents(
+                Le(raw.copyOfRange(40, 100)), size,
+                writtenSoFar = { written },
+                writeRun = { startBlk, count ->
+                    copyRangeTo(file, startBlk * blockSize, count, out)
+                    written += count
+                }
+            )
         } else {
             // direct + single indirect blocks
             var left = size
             for (i in 0 until 12) {
                 if (left <= 0) break
-                val blk = le.u32(40 + i * 4)
-                val n = minOf(blockSize, left).toInt()
-                if (blk == 0L) out.write(ByteArray(n))
-                else out.write(readAt(file, blk * blockSize, n))
+                val n = minOf(blockSize, left)
+                writeBlock(le.u32(40 + i * 4), n)
                 left -= n
             }
             val indirect = le.u32(40 + 48)
             if (left > 0 && indirect != 0L) {
-                val table = Le(readAt(file, indirect * blockSize, blockSize.toInt()))
+                val table = Le(readAt(
+                    file, indirect * blockSize,
+                    minOf(blockSize, 1L shl 20).toInt()
+                ))
                 var i = 0
-                while (left > 0 && i * 4 < blockSize) {
-                    val blk = table.u32(i * 4)
-                    val n = minOf(blockSize, left).toInt()
-                    if (blk == 0L) out.write(ByteArray(n))
-                    else out.write(readAt(file, blk * blockSize, n))
+                while (left > 0 && i * 4 + 4 <= table.b.size) {
+                    val n = minOf(blockSize, left)
+                    writeBlock(table.u32(i * 4), n)
                     left -= n; i++
                 }
             }
         }
-        return out.toByteArray().copyOf(minOf(size, out.size().toLong()).toInt())
     }
 
-    private fun collectExtents(node: Le, out: java.io.ByteArrayOutputStream, size: Long) {
+    private fun collectExtents(
+        node: Le, size: Long,
+        writtenSoFar: () -> Long,
+        writeRun: (startBlk: Long, count: Long) -> Unit
+    ) {
         if (node.u16(0) != 0xF30A) return
         val entries = node.u16(2)
         val depth = node.u16(6)
         for (i in 0 until entries) {
-            if (out.size() >= size) return
+            if (writtenSoFar() >= size) return
             val e = 12 + i * 12
             if (e + 12 > node.b.size) return
             if (depth == 0) {
                 val lenRaw = node.u16(e + 4)
                 val len = if (lenRaw > 32768) lenRaw - 32768 else lenRaw
                 val start = node.u32(e + 8) or (node.u16(e + 6).toLong() shl 32)
-                var left = minOf(len * blockSize, size - out.size())
-                var blk = start
-                while (left > 0) {
-                    val n = minOf(blockSize, left).toInt()
-                    out.write(readAt(file, blk * blockSize, n))
-                    left -= n; blk++
-                }
+                val count = minOf(len * blockSize, size - writtenSoFar())
+                if (count > 0) writeRun(start, count)
             } else {
                 val child = node.u32(e + 4) or (node.u16(e + 8).toLong() shl 32)
                 collectExtents(
-                    Le(readAt(file, child * blockSize, blockSize.toInt())), out, size
+                    Le(readAt(
+                        file, child * blockSize,
+                        minOf(blockSize, 1L shl 20).toInt()
+                    )),
+                    size, writtenSoFar, writeRun
                 )
             }
         }
     }
 
     fun listDir(inode: Long = 2): List<FsEntry> {
-        val data = Le(inodeData(inode, 64L * 1024 * 1024))
+        val data = Le(inodeData(inode, 16L * 1024 * 1024))
         val result = mutableListOf<FsEntry>()
         var pos = 0
         while (pos + 8 <= data.b.size) {
@@ -1056,7 +1352,9 @@ class Ext4Image(private val file: File) {
 
     fun extract(inode: Long, dest: File) {
         dest.parentFile?.mkdirs()
-        dest.writeBytes(inodeData(inode))
+        dest.outputStream().buffered().use { out ->
+            writeInodeData(inode, out, Long.MAX_VALUE)
+        }
     }
 }
 
@@ -1105,17 +1403,30 @@ class ErofsImage(private val file: File) {
         return Inode(mode, size, layout, raw, offset + headerSize + xattrSize, extended)
     }
 
-    private fun inodeData(nid: Long, limit: Long = Long.MAX_VALUE): ByteArray {
+    /** Capped in-memory read (directory listing); see [writeInodeData]. */
+    private fun inodeData(nid: Long, limit: Long): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        writeInodeData(nid, out, limit)
+        return out.toByteArray()
+    }
+
+    /**
+     * V1.5.4: stream inode data to [out]; extracting a large file
+     * from an EROFS image no longer loads it whole (and a corrupt
+     * size can no longer overflow an Int allocation). At most
+     * [limit] bytes are written.
+     */
+    private fun writeInodeData(nid: Long, out: OutputStream, limit: Long) {
         val ino = inode(nid)
-        val size = minOf(ino.size, limit)
-        return when (ino.layout) {
+        val size = minOf(ino.size, limit).coerceAtLeast(0)
+        when (ino.layout) {
             0 -> { // flat plain: data at block given by i_u raw_blkaddr
                 val le = Le(ino.raw)
                 val blk = if (ino.extended) le.u32(24) else le.u32(16)
-                if (blk == 0L) ByteArray(size.toInt())
-                else readAt(file, blk * blockSize, size.toInt())
+                if (blk == 0L) writeZeros(out, size)
+                else copyRangeTo(file, blk * blockSize, size, out)
             }
-            2 -> readAt(file, ino.dataOffset, size.toInt()) // flat inline
+            2 -> copyRangeTo(file, ino.dataOffset, size, out) // flat inline
             else -> throw IllegalStateException(
                 "EROFS compressed layout ${ino.layout} deferred"
             )
@@ -1162,7 +1473,9 @@ class ErofsImage(private val file: File) {
 
     fun extract(nid: Long, dest: File) {
         dest.parentFile?.mkdirs()
-        dest.writeBytes(inodeData(nid))
+        dest.outputStream().buffered().use { out ->
+            writeInodeData(nid, out, Long.MAX_VALUE)
+        }
     }
 }
 
@@ -1208,7 +1521,14 @@ fun inspectModuleZip(file: File): ModuleInfo {
         val names = entries.map { it.name }
         val props = mutableMapOf<String, String>()
         zip.getEntry("module.prop")?.let { entry ->
-            zip.getInputStream(entry).bufferedReader().forEachLine { line ->
+            val propText = try {
+                zip.getInputStream(entry)
+                    .readBytesCapped(256 * 1024, "module.prop")
+                    .toString(Charsets.UTF_8)
+            } catch (e: Exception) {
+                ""
+            }
+            propText.lineSequence().forEach { line ->
                 val eq = line.indexOf('=')
                 if (eq > 0) props[line.substring(0, eq).trim()] =
                     line.substring(eq + 1).trim()
@@ -1223,8 +1543,13 @@ fun inspectModuleZip(file: File): ModuleInfo {
         scriptNames.forEach { name ->
             val entry = zip.getEntry(name) ?: return@forEach
             if (entry.size > 2 * 1024 * 1024) return@forEach
-            val text = zip.getInputStream(entry).readBytes()
-                .toString(Charsets.UTF_8)
+            val text = try {
+                zip.getInputStream(entry)
+                    .readBytesCapped(2 * 1024 * 1024, name)
+                    .toString(Charsets.UTF_8)
+            } catch (e: Exception) {
+                return@forEach
+            }
             if (name.endsWith("updater-script")) updater = text.take(4000)
             DANGER_PATTERNS.forEach { (pattern, why) ->
                 if (text.contains(pattern)) danger += "$name: $why ($pattern)"

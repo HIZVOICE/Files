@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.hizvoice.filemanger.archive.Axml
+import com.hizvoice.filemanger.heavy.readBytesCapped
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -46,12 +47,14 @@ fun AxmlViewerScreen(file: File, onBack: () -> Unit) {
     LaunchedEffect(file.absolutePath) {
         try {
             text = withContext(Dispatchers.IO) {
-                if (file.length() > 16 * 1024 * 1024) {
-                    throw IllegalArgumentException(
-                        "File is larger than 16 MB — too large to decode here"
+                // Capped streaming read (V1.5.4): the cap is enforced
+                // while reading, not just by a length pre-check.
+                val bytes = file.inputStream().use { input ->
+                    input.readBytesCapped(
+                        16 * 1024 * 1024, "File", "too large to decode here"
                     )
                 }
-                Axml.decode(file.readBytes())
+                Axml.decode(bytes)
             }
         } catch (e: Exception) {
             error = "Could not decode binary XML: " +

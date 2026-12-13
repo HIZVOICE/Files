@@ -5,6 +5,9 @@ import com.hizvoice.filemanger.ui.components.PillButton
 import android.content.Intent
 import android.media.ExifInterface
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Box
@@ -16,6 +19,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -30,6 +39,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -42,7 +52,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -67,9 +83,18 @@ fun isImageFile(file: File): Boolean =
 
 /**
  * Full-screen image viewer (V1.0.8): Coil rendering, pinch zoom +
- * pan (double-tap resets via zoom back to 1), swipe between the
- * current list's images, Share/Delete/Properties word actions,
- * EXIF basics in Properties.
+ * pan, swipe between the current list's images, Share/Delete/
+ * Properties word actions, EXIF basics in Properties.
+ *
+ * V1.5.4 (phone verdict: filmstrip/title overlapped the action
+ * bar and the header underneath, no swipe): chrome is fully
+ * opaque black; layout is a strict column — top bar, pager
+ * (weight), filmstrip, action bar — so nothing can overlap.
+ * Swipe vs zoom: the pager's HorizontalPager owns horizontal
+ * drags while unzoomed (transformable canPan=false at scale 1);
+ * once pinch/double-tap zoomed, pan owns the drag. Filmstrip
+ * syncs + auto-scrolls to the current photo; Delete/Bookmark/
+ * Share/Properties/Tools all act on the current page.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -115,11 +140,18 @@ fun ImageViewerScreen(
     fun deleteCurrent() {
         val target = current
         val deletedIndex = pagerState.currentPage
-        val isLast = deletedIndex >= images.lastIndex
+        val wasOnly = images.size <= 1
+        val wasLast = deletedIndex >= images.lastIndex
         images = images.filterIndexed { index, _ -> index != deletedIndex }
-        if (isLast) onBack()
-        // Otherwise the pager keeps the same page index, which
-        // is now the next photo.
+        when {
+            wasOnly -> onBack()
+            // Deleting the last photo steps to the previous one
+            // (V1.5.3 exited the viewer here). Otherwise the pager
+            // keeps the same page index, now the next photo.
+            wasLast -> scope.launch {
+                pagerState.scrollToPage((deletedIndex - 1).coerceAtLeast(0))
+            }
+        }
         scope.launch {
             val trashed = withContext(Dispatchers.IO) {
                 TrashRepository.moveToTrashItem(target)
@@ -149,14 +181,38 @@ fun ImageViewerScreen(
         }
     }
 
+    // Filmstrip sync: keep the current thumb centred-ish as the
+    // pager settles (also after Delete/undo reshuffles the list).
+    val filmstripState = rememberLazyListState()
+    val filmstripCenterOffset = with(LocalDensity.current) {
+        (-160).dp.roundToPx()
+    }
+    LaunchedEffect(pagerState.currentPage, images.size) {
+        if (images.size > 1) {
+            filmstripState.animateScrollToItem(
+                pagerState.currentPage.coerceIn(0, images.lastIndex),
+                scrollOffset = filmstripCenterOffset
+            )
+        }
+    }
+
     Scaffold(
+        containerColor = Color.Black,
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = Color.Black,
+                    titleContentColor = Color.White,
+                    navigationIconContentColor = Color.White,
+                    actionIconContentColor = Color.White
+                ),
                 title = {
                     Text(
                         "${current.name}  " +
                             "(${pagerState.currentPage + 1}/${images.size})",
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 },
                 navigationIcon = {
@@ -170,12 +226,63 @@ fun ImageViewerScreen(
             )
         },
         bottomBar = {
+            // Strict column on opaque black: filmstrip sits ABOVE
+            // the action bar in layout flow — overlap impossible.
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color.Black)
+                    .navigationBarsPadding()
+            ) {
+                if (images.size > 1) {
+                    LazyRow(
+                        state = filmstripState,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        itemsIndexed(
+                            images,
+                            key = { index, file ->
+                                "$index-${file.absolutePath}"
+                            }
+                        ) { index, file ->
+                            val isCurrent = index == pagerState.currentPage
+                            AsyncImage(
+                                model = file,
+                                contentDescription = file.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .border(
+                                        width = if (isCurrent) 2.dp else 1.dp,
+                                        color = if (isCurrent) {
+                                            Color.White
+                                        } else {
+                                            Color.DarkGray
+                                        },
+                                        shape = RoundedCornerShape(6.dp)
+                                    )
+                                    .clickable {
+                                        scope.launch {
+                                            pagerState.animateScrollToPage(index)
+                                        }
+                                    }
+                            )
+                        }
+                    }
+                }
             // Scrollable intrinsic-width pills: labels never truncate
             // ("Properties" -> "Propert" on narrow screens, V1.2.0 fix).
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .background(
+                        MaterialTheme.colorScheme.surface.copy(alpha = 1f)
+                    )
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
@@ -225,6 +332,7 @@ fun ImageViewerScreen(
                     onClick = { showTools = true }
                 )
             }
+            }
         }
     ) { padding ->
         Box(
@@ -237,7 +345,14 @@ fun ImageViewerScreen(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize()
             ) { page ->
-                ZoomableImage(file = images[page])
+                // getOrNull: after Delete the page count shrinks
+                // under the pager for a frame — never index crash.
+                val file = images.getOrNull(page)
+                if (file != null) {
+                    ZoomableImage(file = file)
+                } else {
+                    Box(Modifier.fillMaxSize().background(Color.Black))
+                }
             }
         }
     }
@@ -299,12 +414,28 @@ private fun ZoomableImage(file: File) {
     var offset by remember(file.absolutePath) {
         mutableStateOf(Offset.Zero)
     }
+    var viewSize by remember(file.absolutePath) {
+        mutableStateOf(IntSize.Zero)
+    }
+    // canPan=false at scale 1 is the swipe/zoom treaty: single-
+    // finger horizontal drags fall through to the HorizontalPager
+    // (next/previous photo), pinch still zooms, and once zoomed
+    // pan owns the drag until zoom returns to 1.
     val transformState = rememberTransformableState { zoomChange, panChange, _ ->
         scale = (scale * zoomChange).coerceIn(1f, 8f)
-        offset = if (scale <= 1f) Offset.Zero else offset + panChange
+        offset = if (scale <= 1f) {
+            Offset.Zero
+        } else {
+            val maxX = (scale - 1f) * viewSize.width / 2f
+            val maxY = (scale - 1f) * viewSize.height / 2f
+            Offset(
+                (offset.x + panChange.x).coerceIn(-maxX, maxX),
+                (offset.y + panChange.y).coerceIn(-maxY, maxY)
+            )
+        }
     }
     Box(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().background(Color.Black),
         contentAlignment = Alignment.Center
     ) {
         AsyncImage(
@@ -313,13 +444,29 @@ private fun ZoomableImage(file: File) {
             contentScale = ContentScale.Fit,
             modifier = Modifier
                 .fillMaxSize()
+                .onSizeChanged { viewSize = it }
                 .graphicsLayer(
                     scaleX = scale,
                     scaleY = scale,
                     translationX = offset.x,
                     translationY = offset.y
                 )
-                .transformable(state = transformState)
+                .transformable(
+                    state = transformState,
+                    canPan = { scale > 1.01f }
+                )
+                .pointerInput(file.absolutePath) {
+                    detectTapGestures(
+                        onDoubleTap = {
+                            if (scale > 1.01f) {
+                                scale = 1f
+                                offset = Offset.Zero
+                            } else {
+                                scale = 2.5f
+                            }
+                        }
+                    )
+                }
         )
     }
 }

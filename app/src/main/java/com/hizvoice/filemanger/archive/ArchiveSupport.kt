@@ -12,6 +12,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import com.hizvoice.filemanger.heavy.readBytesCapped
 
 /**
  * Archive viewer/extractor engine (V1.0.5).
@@ -451,8 +452,14 @@ object ArchiveSupport {
                     }
                     if (!included(path)) {
                         // Solid archives: decode skipped entries to a
-                        // sink so later entries stay in sync.
-                        rar.extractFile(header, java.io.ByteArrayOutputStream())
+                        // discarding sink (V1.5.4: NOT a
+                        // ByteArrayOutputStream — that buffered the
+                        // whole skipped entry in RAM) so later
+                        // entries stay in sync.
+                        rar.extractFile(header, object : OutputStream() {
+                            override fun write(b: Int) {}
+                            override fun write(b: ByteArray, off: Int, len: Int) {}
+                        })
                         continue
                     }
                     // junrar writes whole entries; stage via temp
@@ -561,21 +568,11 @@ object ArchiveSupport {
         val target = normalize(entryPath)
         val kind = kindFor(file)
             ?: throw IllegalArgumentException("Not an archive: ${file.name}")
-        fun capped(input: InputStream): ByteArray {
-            val out = java.io.ByteArrayOutputStream()
-            val buffer = ByteArray(64 * 1024)
-            while (true) {
-                val read = input.read(buffer)
-                if (read <= 0) break
-                if (out.size() + read > maxBytes) {
-                    throw IllegalArgumentException(
-                        "Entry is larger than ${maxBytes / (1024 * 1024)} MB — extract it instead"
-                    )
-                }
-                out.write(buffer, 0, read)
-            }
-            return out.toByteArray()
-        }
+        // Already capped before V1.5.4; now via the shared helper,
+        // which also tolerates streams that return 0-byte reads
+        // instead of silently truncating the preview.
+        fun capped(input: InputStream): ByteArray =
+            input.readBytesCapped(maxBytes, "Entry", "extract it instead")
         when (kind) {
             ArchiveKind.ZIP -> ZipFile(resolved.file).use { zip ->
                 val entries = zip.entries

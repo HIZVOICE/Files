@@ -17,6 +17,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -103,6 +104,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -742,22 +747,65 @@ fun BrowseScreen(
         }
     }
     LaunchedEffect(listState) {
-        var lastIndex = 0
-        var lastOffset = 0
         snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
             .collect { (index, offset) ->
-                // V1.0.5: scrolling dismisses the floating pill menu.
-                if (listState.isScrollInProgress) pillEntry = null
-                when {
-                    index == 0 && offset == 0 -> onBarVisibilityChange(true)
-                    index > lastIndex || (index == lastIndex && offset > lastOffset) ->
-                        onBarVisibilityChange(false)
-                    index < lastIndex || (index == lastIndex && offset < lastOffset) ->
+                if (listState.isScrollInProgress) {
+                    // V1.0.5: scrolling dismisses the pill menu.
+                    pillEntry = null
+                    // Reached the very top by scrolling: the bar
+                    // belongs back (direction-consistent, and a
+                    // short list can never strand it hidden).
+                    if (index == 0 && offset == 0) {
                         onBarVisibilityChange(true)
+                    }
                 }
-                lastIndex = index
-                lastOffset = offset
             }
+    }
+    // Entering this tab always starts with the bar shown (it
+    // may have been hidden on the previous tab / a long list;
+    // a short list here might offer no scroll to bring it back).
+    LaunchedEffect(Unit) { onBarVisibilityChange(true) }
+    // V1.5.4 tab-bar show/hide, strictly by scroll direction.
+    // The old snapshotFlow compared firstVisibleItem index/offset,
+    // but hiding/showing the bar resizes this list's viewport
+    // (Scaffold bottomBar), which itself moves the first visible
+    // item -- so the bar could flip itself back, pop in at the
+    // end of the list and cover the last file. Nested-scroll
+    // deltas only come from the user's finger/fling, never from
+    // a layout resize, so the feedback loop cannot happen:
+    // content moving up (delta < 0, scrolling down) hides the
+    // bar, content moving down (delta > 0, scrolling up) shows
+    // it, and only after ~48px accumulated in one direction so
+    // jitter / end-of-list overscroll never toggles it. Nothing
+    // is consumed (Offset.Zero): the list scrolls exactly as
+    // before, drag-select included.
+    val tabBarScrollConnection = remember {
+        object : NestedScrollConnection {
+            private var accumulated = 0f
+            override fun onPreScroll(
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                val dy = available.y
+                if (dy != 0f) {
+                    if ((accumulated > 0f && dy < 0f) ||
+                        (accumulated < 0f && dy > 0f)
+                    ) accumulated = 0f
+                    accumulated += dy
+                    when {
+                        accumulated <= -48f -> {
+                            accumulated = 0f
+                            onBarVisibilityChange(false)
+                        }
+                        accumulated >= 48f -> {
+                            accumulated = 0f
+                            onBarVisibilityChange(true)
+                        }
+                    }
+                }
+                return Offset.Zero
+            }
+        }
     }
 
     fun openEntry(entry: FileEntry) {
@@ -1124,7 +1172,7 @@ fun BrowseScreen(
             ModalBottomSheet(
                 onDismissRequest = { showTopSheet = false },
                 sheetState = rememberModalBottomSheetState(),
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 1f)
             ) {
                 Column(
                     modifier = Modifier
@@ -1207,7 +1255,9 @@ fun BrowseScreen(
         Box(modifier = Modifier.weight(1f)) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().dragSelectList(
+            modifier = Modifier.fillMaxSize()
+                .nestedScroll(tabBarScrollConnection)
+                .dragSelectList(
                 state = listState,
                 totalCount = shownEntries.size,
                 columns = if (viewMode == ViewMode.GRID) 3 else 1,
@@ -1216,11 +1266,17 @@ fun BrowseScreen(
                 onDragStart = { _, _ -> dragSnapshot = selected.toList() },
                 onDragRange = onDragSelectRange
             ),
-            // Extra bottom padding in selection mode so the floating
-            // selection bar never covers the last row.
+            // V1.5.4: bottom padding >= the 56dp tab bar (+16)
+            // on folder list/grid AND categories (same list), so
+            // when the bar pops back in on scroll-up the last
+            // file can always scroll fully clear of it; selection
+            // mode keeps its larger clearance for the floating
+            // selection bar. (Scaffold already insets content by
+            // the bar while it is shown -- this padding is what
+            // survives the hide/show resize.)
             contentPadding = androidx.compose.foundation.layout.PaddingValues(
                 start = 16.dp, end = 16.dp, top = 16.dp,
-                bottom = if (selected.isNotEmpty()) 92.dp else 16.dp
+                bottom = if (selected.isNotEmpty()) 92.dp else 72.dp
             ),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -1267,6 +1323,15 @@ fun BrowseScreen(
                     },
                     expanded = searchExpanded,
                     onExpandedChange = { searchExpanded = it },
+                    // V1.5.4: expanded search is a full-screen
+                    // overlay; its default container is
+                    // surfaceContainerHigh, 94% alpha in Liquid
+                    // Glass, so the list underneath bled through.
+                    // Solid container, no alpha glass.
+                    colors = SearchBarDefaults.colors(
+                        containerColor = MaterialTheme.colorScheme
+                            .surfaceContainerHigh.copy(alpha = 1f)
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     if (query.isBlank()) {
@@ -1303,9 +1368,11 @@ fun BrowseScreen(
                                     },
                                     onDragRange = onDragSelectRange
                                 ),
+                                // V1.5.4: same >= tab-bar bottom
+                                // clearance as the main list.
                                 contentPadding = androidx.compose.foundation.layout.PaddingValues(
                                     start = 16.dp, end = 16.dp, top = 8.dp,
-                                    bottom = if (selected.isNotEmpty()) 92.dp else 16.dp
+                                    bottom = if (selected.isNotEmpty()) 92.dp else 72.dp
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
@@ -2736,7 +2803,7 @@ internal fun FileRow(
         ModalBottomSheet(
             onDismissRequest = { showActions = false },
             sheetState = rememberModalBottomSheetState(),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 1f)
         ) {
             Column(
                 modifier = Modifier
@@ -2881,8 +2948,17 @@ internal fun PillMenuOverlay(
                 .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
         ) {
             Surface(
+                // V1.5.4: full width like the selection bar, so
+                // the pinned More below always has room; the old
+                // wrap-content Row overflowed phone width with
+                // Share/Copy/Cut/Delete/Extract/Vault/More and
+                // clipped More to "M" (Vault cut too).
+                modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(36.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                // Solid, not 94% glass: floating bars sit over
+                // file names and must not let them bleed through.
+                color = MaterialTheme.colorScheme.surfaceContainerHigh
+                    .copy(alpha = 1f),
                 tonalElevation = 3.dp,
                 shadowElevation = 10.dp
             ) {
@@ -2890,31 +2966,49 @@ internal fun PillMenuOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
                 ) {
-                    if (!entry.isDirectory) {
-                        PillItem("Share") {
-                            onDismiss(); actions.onShare()
+                    // Actions scroll horizontally in the space
+                    // left of More; Vault sits before Extract so
+                    // it is fully visible without scrolling on
+                    // phone widths.
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState())
+                    ) {
+                        if (!entry.isDirectory) {
+                            PillItem("Share", horizontalPadding = 10.dp) {
+                                onDismiss(); actions.onShare()
+                            }
+                        }
+                        PillItem("Copy", horizontalPadding = 10.dp) {
+                            onDismiss(); actions.onCopy()
+                        }
+                        PillItem("Cut", horizontalPadding = 10.dp) {
+                            onDismiss(); actions.onMove()
+                        }
+                        PillItem(
+                            "Delete", destructive = true,
+                            horizontalPadding = 10.dp
+                        ) {
+                            onDismiss(); actions.onDelete()
+                        }
+                        if (!entry.isDirectory) {
+                            PillItem("Vault", horizontalPadding = 10.dp) {
+                                onDismiss(); actions.onMoveToVault()
+                            }
+                        }
+                        if (!entry.isDirectory &&
+                            ArchiveSupport.isArchive(entry.file)
+                        ) {
+                            PillItem("Extract", horizontalPadding = 10.dp) {
+                                onDismiss(); actions.onExtract()
+                            }
                         }
                     }
-                    PillItem("Copy") {
-                        onDismiss(); actions.onCopy()
-                    }
-                    PillItem("Cut") {
-                        onDismiss(); actions.onMove()
-                    }
-                    PillItem("Delete", destructive = true) {
-                        onDismiss(); actions.onDelete()
-                    }
-                    if (!entry.isDirectory && ArchiveSupport.isArchive(entry.file)) {
-                        PillItem("Extract") {
-                            onDismiss(); actions.onExtract()
-                        }
-                    }
-                    if (!entry.isDirectory) {
-                        PillItem("Vault") {
-                            onDismiss(); actions.onMoveToVault()
-                        }
-                    }
-                    PillItem("More") {
+                    // More is pinned OUTSIDE the scroll area:
+                    // always fully visible, never clipped.
+                    PillItem("More", horizontalPadding = 10.dp) {
                         onMore(entry)
                     }
                 }
@@ -2939,7 +3033,7 @@ internal fun ActionChipSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 1f)
     ) {
         Column(
             modifier = Modifier
@@ -3067,27 +3161,50 @@ internal fun FloatingSelectionBar(
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            // Solid, not 94% glass (see pill menu, V1.5.4).
+            color = MaterialTheme.colorScheme.surfaceContainerHigh
+                .copy(alpha = 1f),
             tonalElevation = 3.dp,
             shadowElevation = 8.dp
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .horizontalScroll(
-                        androidx.compose.foundation.rememberScrollState()
-                    )
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
             ) {
-                PillItem("Select all") { onSelectAll() }
-                PillItem("Copy") { onCopy() }
-                PillItem("Cut") { onMove() }
-                PillItem("Share") { onShare() }
-                PillItem("Bookmark") { onBookmark() }
-                PillItem("Vault") { onMoveToVault() }
-                PillItem("Delete", destructive = true) { onDelete() }
-                PillItem("Dev") { onTools() }
-                PillItem("Close") { onClear() }
+                // V1.5.4 overflow fix: actions scroll in the
+                // space left of the pinned Close, at denser
+                // 10dp padding, with Vault moved ahead of
+                // Share/Bookmark so it is fully visible without
+                // scrolling (it was cut at the edge before);
+                // the rest are one swipe away, never clipped
+                // mid-word at rest beyond the scroll edge.
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    PillItem("Select all", horizontalPadding = 10.dp) {
+                        onSelectAll()
+                    }
+                    PillItem("Copy", horizontalPadding = 10.dp) { onCopy() }
+                    PillItem("Cut", horizontalPadding = 10.dp) { onMove() }
+                    PillItem("Vault", horizontalPadding = 10.dp) {
+                        onMoveToVault()
+                    }
+                    PillItem("Share", horizontalPadding = 10.dp) { onShare() }
+                    PillItem("Bookmark", horizontalPadding = 10.dp) {
+                        onBookmark()
+                    }
+                    PillItem(
+                        "Delete", destructive = true,
+                        horizontalPadding = 10.dp
+                    ) { onDelete() }
+                    PillItem("Dev", horizontalPadding = 10.dp) { onTools() }
+                }
+                // Close pinned outside the scroll area: the way
+                // out of selection is always fully visible.
+                PillItem("Close", horizontalPadding = 10.dp) { onClear() }
             }
         }
     }
@@ -3108,7 +3225,8 @@ internal fun FloatingPastePill(
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(28.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh
+            .copy(alpha = 1f),
         tonalElevation = 3.dp,
         shadowElevation = 8.dp
     ) {

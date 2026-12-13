@@ -1,6 +1,8 @@
 package com.hizvoice.filemanger.ui.browse
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +28,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -150,9 +153,28 @@ fun BookmarksScreen(
         onOpenLocation = { onOpenLocation(entry.file) }
     )
 
+    // V1.5.4 overlay bleed-through fix: Bookmarks is composed
+    // ON TOP of the Browse list (BrowseScreen returns after it),
+    // and Liquid Glass makes colorScheme.background Transparent
+    // with 85-95% alpha surfaces, so the default Scaffold/TopAppBar
+    // containers let the Categories list bleed through. Solid
+    // containers (opaque surface in glass, theme background
+    // otherwise) + a tap-consuming modifier: nothing shows or
+    // taps through to Browse underneath.
+    val opaqueBackground = MaterialTheme.colorScheme.background
+        .takeIf { it.alpha >= 0.99f }
+        ?: MaterialTheme.colorScheme.surface.copy(alpha = 1f)
     Scaffold(
+        modifier = Modifier.fillMaxSize().clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null
+        ) { },
+        containerColor = opaqueBackground,
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = opaqueBackground
+                ),
                 title = { Text("Bookmarks") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -220,8 +242,14 @@ fun BookmarksScreen(
                     )
                 } else if (viewMode == ViewMode.GRID) {
                     LazyColumn(
+                        // V1.5.4: bottom padding >= 56dp tab bar
+                        // (+16) so the bar popping back in can
+                        // never cover the last bookmark.
                         contentPadding = androidx.compose.foundation.layout
-                            .PaddingValues(16.dp),
+                            .PaddingValues(
+                                start = 16.dp, end = 16.dp,
+                                top = 16.dp, bottom = 72.dp
+                            ),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
@@ -246,7 +274,10 @@ fun BookmarksScreen(
                 } else {
                     LazyColumn(
                         contentPadding = androidx.compose.foundation.layout
-                            .PaddingValues(16.dp),
+                            .PaddingValues(
+                                start = 16.dp, end = 16.dp,
+                                top = 16.dp, bottom = 72.dp
+                            ),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {

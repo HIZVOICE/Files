@@ -59,6 +59,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -259,21 +263,56 @@ fun RecentScreen(
     // Auto-hide bottom bar on scroll (same behavior as Browse).
     val listState = rememberLazyListState()
     LaunchedEffect(listState) {
-        var lastIndex = 0
-        var lastOffset = 0
         snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
             .collect { (index, offset) ->
-                if (listState.isScrollInProgress) pillEntry = null
-                when {
-                    index == 0 && offset == 0 -> onBarVisibilityChange(true)
-                    index > lastIndex || (index == lastIndex && offset > lastOffset) ->
-                        onBarVisibilityChange(false)
-                    index < lastIndex || (index == lastIndex && offset < lastOffset) ->
+                if (listState.isScrollInProgress) {
+                    pillEntry = null
+                    // Reached the very top by scrolling: the bar
+                    // belongs back (direction-consistent, and a
+                    // short list can never strand it hidden).
+                    if (index == 0 && offset == 0) {
                         onBarVisibilityChange(true)
+                    }
                 }
-                lastIndex = index
-                lastOffset = offset
             }
+    }
+    // Entering this tab always starts with the bar shown (it
+    // may have been hidden on the previous tab / a long list;
+    // a short list here might offer no scroll to bring it back).
+    LaunchedEffect(Unit) { onBarVisibilityChange(true) }
+    // V1.5.4: strictly scroll-direction show/hide via nested
+    // scroll (see BrowseScreen): finger/fling deltas only, so
+    // the bar hiding/showing and resizing this list can never
+    // flip the direction reading, pop the bar back in at the
+    // end of the list, or cover the last file. ~48px in one
+    // direction before toggling; nothing is consumed.
+    val tabBarScrollConnection = remember {
+        object : NestedScrollConnection {
+            private var accumulated = 0f
+            override fun onPreScroll(
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                val dy = available.y
+                if (dy != 0f) {
+                    if ((accumulated > 0f && dy < 0f) ||
+                        (accumulated < 0f && dy > 0f)
+                    ) accumulated = 0f
+                    accumulated += dy
+                    when {
+                        accumulated <= -48f -> {
+                            accumulated = 0f
+                            onBarVisibilityChange(false)
+                        }
+                        accumulated >= 48f -> {
+                            accumulated = 0f
+                            onBarVisibilityChange(true)
+                        }
+                    }
+                }
+                return Offset.Zero
+            }
+        }
     }
 
     fun openWith(entry: FileEntry) {
@@ -447,7 +486,9 @@ fun RecentScreen(
         Box(modifier = Modifier.weight(1f)) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize().dragSelectList(
+                modifier = Modifier.fillMaxSize()
+                    .nestedScroll(tabBarScrollConnection)
+                    .dragSelectList(
                     state = listState,
                     totalCount = shownEntries.size,
                     columns = if (viewMode == ViewMode.GRID) 3 else 1,
@@ -458,11 +499,13 @@ fun RecentScreen(
                     onDragStart = { _, _ -> dragSnapshot = selected.toList() },
                     onDragRange = onDragSelectRange
                 ),
-                // Extra bottom padding in selection mode so the
-                // floating selection bar never covers the last row.
+                // V1.5.4: bottom padding >= the 56dp tab bar
+                // (+16) so the bar popping back in on scroll-up
+                // can never cover the last file; selection mode
+                // keeps its larger floating-bar clearance.
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(
                     start = 16.dp, end = 16.dp, top = 16.dp,
-                    bottom = if (selected.isNotEmpty()) 92.dp else 16.dp
+                    bottom = if (selected.isNotEmpty()) 92.dp else 72.dp
                 ),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {

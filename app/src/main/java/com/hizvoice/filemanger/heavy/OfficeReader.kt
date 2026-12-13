@@ -55,9 +55,20 @@ private fun textRuns(xml: String, tags: Set<String>): String {
         .joinToString("") { xmlUnescape(it.groupValues[2].replace(Regex("<[^>]+>"), "")) }
 }
 
+/**
+ * V1.5.4: office XML parts are read capped — a zip-bomb/huge
+ * document.xml must error clearly, not OOM. 32 MiB of XML is far
+ * beyond a real document part; media parts are never read here.
+ */
+private const val MAX_OFFICE_XML_BYTES = 32 * 1024 * 1024
+
 private fun zipText(zip: ZipFile, name: String): String? =
-    zip.getEntry(name)?.let {
-        zip.getInputStream(it).readBytes().toString(Charsets.UTF_8)
+    zip.getEntry(name)?.let { entry ->
+        zip.getInputStream(entry).use { input ->
+            input.readBytesCapped(
+                MAX_OFFICE_XML_BYTES, name, "too large to preview here"
+            ).toString(Charsets.UTF_8)
+        }
     }
 
 fun readOffice(file: File): OfficeDoc {

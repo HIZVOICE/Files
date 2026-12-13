@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
@@ -83,6 +84,10 @@ fun PillButton(
 fun PillItem(
     label: String,
     destructive: Boolean = false,
+    // V1.5.4: dense action bars (selection bar, pill menu) pass
+    // a smaller padding so more actions fit before the row has
+    // to scroll; the default keeps every other bar unchanged.
+    horizontalPadding: Dp = 14.dp,
     onClick: () -> Unit
 ) {
     Box(
@@ -91,7 +96,7 @@ fun PillItem(
             .height(PillHeight)
             .clip(PillShape)
             .clickable { onClick() }
-            .padding(horizontal = 14.dp)
+            .padding(horizontal = horizontalPadding)
     ) {
         Text(
             label,
@@ -101,7 +106,10 @@ fun PillItem(
             } else {
                 MaterialTheme.colorScheme.onSurface
             },
-            maxLines = 1
+            maxLines = 1,
+            // Never wrap/clip a label mid-word ("More" -> "M"):
+            // the bar scrolls or pins instead (V1.5.4).
+            softWrap = false
         )
     }
 }

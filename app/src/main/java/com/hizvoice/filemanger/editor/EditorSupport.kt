@@ -1,6 +1,8 @@
 package com.hizvoice.filemanger.editor
 
+import java.io.BufferedInputStream
 import java.io.File
+import java.io.InputStreamReader
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -486,4 +488,137 @@ fun writeWithBackup(file: File, content: ByteArray): File {
         tmp.delete()
     }
     return backup
+}
+
+// ---- Large text files (V1.5.4) -------------------------------------------
+//
+// Phone evidence: a 1.2 MB log ANR'd the editor — the whole file was
+// read into RAM, regex-highlighted and laid out as one BasicTextField
+// on the main thread. Rules now: nothing reads a whole text file
+// unbounded; files up to EDITOR_MAX_EDIT_BYTES open editable, larger
+// files stream in chunks into a virtualized read-only line list
+// capped at LARGE_TEXT_MAX_BYTES / LARGE_TEXT_MAX_LINES.
+
+/** Editable ceiling: one BasicTextField layout stays responsive. */
+const val EDITOR_MAX_EDIT_BYTES = 512 * 1024
+
+/** Syntax highlighting ceiling (regex over the whole text). */
+const val EDITOR_HIGHLIGHT_MAX_CHARS = 128 * 1024
+
+/** Read-only large-file preview caps (streamed, never whole-file). */
+const val LARGE_TEXT_MAX_BYTES = 8 * 1024 * 1024
+const val LARGE_TEXT_MAX_LINES = 200_000
+
+data class ChunkedLines(
+    val lines: List<String>,
+    /** True when a cap stopped the read before EOF. */
+    val truncated: Boolean,
+    /** Bytes consumed (approx. for line-capped reads). */
+    val bytesRead: Long
+)
+
+/**
+ * Streams [file] line by line (64 KB buffer) up to [maxBytes] /
+ * [maxLines]; never materialises the whole file as one String or
+ * ByteArray. [onProgress] fires every ~256 KB with
+ * (bytesRead, totalBytes) so the UI can show load progress.
+ * Call off the main thread. Throws on unreadable files (caller
+ * decides on a root fallback).
+ */
+fun readLinesCapped(
+    file: File,
+    maxBytes: Long = LARGE_TEXT_MAX_BYTES.toLong(),
+    maxLines: Int = LARGE_TEXT_MAX_LINES,
+    onProgress: ((Long, Long) -> Unit)? = null
+): ChunkedLines {
+    val total = file.length()
+    val lines = ArrayList<String>()
+    var bytesRead = 0L
+    var truncated = false
+    BufferedInputStream(file.inputStream(), 64 * 1024).use { input ->
+        val reader = InputStreamReader(input, Charsets.UTF_8).buffered(64 * 1024)
+        // Char-chunked (not readLine): a single multi-MB line
+        // (minified JSON/log) must not materialise whole either —
+        // lines flush as segments at MAX_LINE_SEGMENT_CHARS.
+        val buf = CharArray(8192)
+        val current = StringBuilder()
+        var nextProgressAt = 256L * 1024
+        var eof = false
+        while (!eof && !truncated) {
+            val read = reader.read(buf)
+            if (read <= 0) {
+                eof = true
+                break
+            }
+            bytesRead += read
+            for (i in 0 until read) {
+                val c = buf[i]
+                if (c == '\n') {
+                    if (current.isNotEmpty() &&
+                        current[current.length - 1] == '\r'
+                    ) {
+                        current.deleteCharAt(current.length - 1)
+                    }
+                    lines += current.toString()
+                    current.setLength(0)
+                } else {
+                    current.append(c)
+                    if (current.length >= MAX_LINE_SEGMENT_CHARS) {
+                        lines += current.toString()
+                        current.setLength(0)
+                    }
+                }
+                if (lines.size >= maxLines) {
+                    truncated = true
+                    break
+                }
+            }
+            if (bytesRead >= maxBytes) truncated = true
+            if (onProgress != null && bytesRead >= nextProgressAt) {
+                onProgress(bytesRead, total)
+                nextProgressAt = bytesRead + 256L * 1024
+            }
+        }
+        if (eof && current.isNotEmpty() && lines.size < maxLines) {
+            lines += current.toString()
+        }
+    }
+    if (total > 0 && bytesRead >= total) truncated = false
+    onProgress?.invoke(bytesRead, total)
+    return ChunkedLines(lines, truncated, bytesRead)
+}
+
+private const val MAX_LINE_SEGMENT_CHARS = 100_000
+
+/** Splits already-capped [bytes] into lines, same caps as above. */
+fun linesFromCappedBytes(
+    bytes: ByteArray,
+    truncated: Boolean,
+    maxLines: Int = LARGE_TEXT_MAX_LINES
+): ChunkedLines {
+    val text = String(bytes, Charsets.UTF_8)
+    val all = text.split("\n")
+    val capped = all.size > maxLines
+    return ChunkedLines(
+        lines = if (capped) all.subList(0, maxLines) else all,
+        truncated = truncated || capped,
+        bytesRead = bytes.size.toLong()
+    )
+}
+
+/**
+ * Occurrence count without `split()` (which copies the whole text
+ * into a list per keystroke). Stops at [cap].
+ */
+fun countOccurrences(text: String, needle: String, cap: Int = 9_999): Int {
+    if (needle.isEmpty()) return 0
+    var count = 0
+    var from = 0
+    while (count < cap) {
+        val at = text.indexOf(needle, from)
+        if (at < 0) break
+        count++
+        from = at + needle.length
+    }
+    return count
 }

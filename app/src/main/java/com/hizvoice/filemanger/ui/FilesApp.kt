@@ -511,9 +511,24 @@ fun FilesApp(
     // never fresh Home. Priority order matches the old
     // early-return order; overlay BackHandlers register after
     // Browse's, so they win while an overlay is open.
+    // V1.5.4 overlay bleed-through root fix: Liquid Glass sets
+    // colorScheme.background = Transparent and every surface to
+    // 85-95% alpha (Theme.kt), so the old
+    // .background(colorScheme.background) wrapper was literally
+    // transparent in that theme and Browse/Categories text bled
+    // through Settings/archive/every viewer overlay. The wrapper
+    // must be SOLID: the theme background when it is opaque,
+    // otherwise the opaque version of surface (glass surface is
+    // a real colour at 88% alpha, so forcing alpha=1 keeps the
+    // light/dark glass tint without the see-through). No alpha
+    // glass on a full-screen overlay; the clickable below keeps
+    // consuming every tap the overlay content does not.
+    val overlayBackground = MaterialTheme.colorScheme.background
+        .takeIf { it.alpha >= 0.99f }
+        ?: MaterialTheme.colorScheme.surface.copy(alpha = 1f)
     if (overlayOpen) Box(
         Modifier.fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(overlayBackground)
             // V1.5.3 player-foreground fix: the overlay consumes
             // every tap that its content does not, so nothing
             // falls through to Browse/Recent/the tab bar composed

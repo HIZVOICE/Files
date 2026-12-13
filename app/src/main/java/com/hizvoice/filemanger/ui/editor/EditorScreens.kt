@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -38,6 +40,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,25 +62,33 @@ import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.hizvoice.filemanger.editor.ChunkedLines
 import com.hizvoice.filemanger.editor.DiffKind
+import com.hizvoice.filemanger.editor.EDITOR_HIGHLIGHT_MAX_CHARS
+import com.hizvoice.filemanger.editor.EDITOR_MAX_EDIT_BYTES
+import com.hizvoice.filemanger.editor.LARGE_TEXT_MAX_BYTES
 import com.hizvoice.filemanger.editor.JsonNode
 import com.hizvoice.filemanger.editor.JsonParser
 import com.hizvoice.filemanger.editor.ParseError
 import com.hizvoice.filemanger.editor.TokenKind
 import com.hizvoice.filemanger.editor.XmlNode
 import com.hizvoice.filemanger.editor.asciiRow
+import com.hizvoice.filemanger.editor.countOccurrences
 import com.hizvoice.filemanger.editor.backupFileFor
 import com.hizvoice.filemanger.editor.diffLines
 import com.hizvoice.filemanger.editor.hexOffset
 import com.hizvoice.filemanger.editor.hexRow
 import com.hizvoice.filemanger.editor.highlightTokens
 import com.hizvoice.filemanger.editor.jsonPretty
+import com.hizvoice.filemanger.editor.linesFromCappedBytes
 import com.hizvoice.filemanger.editor.parseHexSearch
 import com.hizvoice.filemanger.editor.parseOffset
 import com.hizvoice.filemanger.editor.parseXml
+import com.hizvoice.filemanger.editor.readLinesCapped
 import com.hizvoice.filemanger.editor.writeWithBackup
 import com.hizvoice.filemanger.editor.xmlPretty
 import com.hizvoice.filemanger.root.RootFiles
@@ -85,6 +96,7 @@ import com.hizvoice.filemanger.root.RootShell
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.RandomAccessFile
 
@@ -95,19 +107,80 @@ import java.io.RandomAccessFile
 // after a root-side backup copy.
 // ---------------------------------------------------------------------------
 
-internal fun readFileSmart(file: File, rootEnabled: Boolean): ByteArray {
-    return try {
-        file.readBytes()
+/**
+ * V1.5.4: bounded read — NEVER file.readBytes() on a user file.
+ * Plain path streams at most [maxBytes] (+1 to detect overflow);
+ * root path caps at the source with `head -c` before base64, so a
+ * huge root-only file cannot OOM the app either. Returns the bytes
+ * plus whether the file continues past the cap.
+ */
+internal fun readFileSmartCapped(
+    file: File,
+    rootEnabled: Boolean,
+    maxBytes: Int
+): Pair<ByteArray, Boolean> {
+    try {
+        file.inputStream().buffered(64 * 1024).use { input ->
+            val out = ByteArrayOutputStream(minOf(maxBytes, 64 * 1024))
+            val buf = ByteArray(64 * 1024)
+            var remaining = maxBytes + 1
+            while (remaining > 0) {
+                val read = input.read(buf, 0, minOf(buf.size, remaining))
+                if (read <= 0) break
+                out.write(buf, 0, read)
+                remaining -= read
+            }
+            val bytes = out.toByteArray()
+            return if (bytes.size > maxBytes) {
+                bytes.copyOf(maxBytes) to true
+            } else {
+                bytes to false
+            }
+        }
     } catch (e: Exception) {
         if (!rootEnabled) throw e
         val result = RootShell.exec(
-            "base64 -- ${RootShell.quote(file.absolutePath)}",
+            "head -c ${maxBytes + 1} -- ${RootShell.quote(file.absolutePath)} | base64",
             timeoutMs = 30_000
         )
-        if (!result.ok) throw IllegalStateException("Root read failed: ${result.output.trim()}")
-        Base64.decode(result.output.replace(Regex("\\s+"), ""), Base64.DEFAULT)
+        if (!result.ok) {
+            throw IllegalStateException("Root read failed: ${result.output.trim()}")
+        }
+        val bytes = Base64.decode(
+            result.output.replace(Regex("\\s+"), ""), Base64.DEFAULT
+        )
+        // `head | base64` masks head's exit code: empty output for
+        // a non-empty file means the root read actually failed.
+        if (bytes.isEmpty() && file.length() > 0) {
+            throw IllegalStateException("Root read failed for ${file.absolutePath}")
+        }
+        return if (bytes.size > maxBytes) {
+            bytes.copyOf(maxBytes) to true
+        } else {
+            bytes to false
+        }
     }
 }
+
+/**
+ * Whole-file read for the structured/diff viewers, hard-capped:
+ * over [MAX_STRUCTURED_BYTES] this throws a clear error instead of
+ * ANR/OOM-ing on a multi-MB JSON/XML/log.
+ */
+internal fun readFileSmart(file: File, rootEnabled: Boolean): ByteArray {
+    val (bytes, truncated) = readFileSmartCapped(
+        file, rootEnabled, MAX_STRUCTURED_BYTES
+    )
+    if (truncated) {
+        throw IllegalStateException(
+            "File is over ${MAX_STRUCTURED_BYTES / 1024} KB — too large " +
+                "for this view. Open it as text (large-file reader) or Hex."
+        )
+    }
+    return bytes
+}
+
+private const val MAX_STRUCTURED_BYTES = 2 * 1024 * 1024
 
 internal fun writeFileSmart(
     context: android.content.Context,
@@ -136,11 +209,73 @@ internal fun writeFileSmart(
     }
 }
 
-private const val MAX_EDIT_BYTES = 2 * 1024 * 1024
-
 // ---------------------------------------------------------------------------
 // Code / text editor
+//
+// V1.5.4 (phone verdict: long lines didn't wrap, title overlapped
+// text, 1.2 MB log ANR'd):
+//  - Soft word-wrap ON by default (Wrap pill toggles); wrap mode
+//    drops the line-number gutter (numbers can't align with
+//    wrapped rows) and shows the line count in the status line.
+//  - Opaque Scaffold + TopAppBar: title can never bleed/overlap.
+//  - Load is chunked off the main thread with progress. Files up
+//    to EDITOR_MAX_EDIT_BYTES (512 KB) open editable; larger files
+//    open read-only in a virtualized LazyColumn of lines streamed
+//    in 64 KB chunks (capped preview), so a 1.2 MB log is instant
+//    and a 100 MB log cannot OOM/ANR the app.
 // ---------------------------------------------------------------------------
+
+private data class EditorLoad(
+    val editableText: String?,
+    val large: ChunkedLines?,
+    val fileSize: Long,
+    val error: String?
+)
+
+private fun loadEditorFile(
+    file: File,
+    rootEnabled: Boolean,
+    onProgress: (Long, Long) -> Unit
+): EditorLoad {
+    val size = file.length()
+    return try {
+        if (size > EDITOR_MAX_EDIT_BYTES) {
+            // Known-large: stream lines, never whole-file bytes.
+            val large = try {
+                readLinesCapped(file, onProgress = onProgress)
+            } catch (e: Exception) {
+                if (!rootEnabled) throw e
+                val (bytes, truncated) = readFileSmartCapped(
+                    file, rootEnabled, LARGE_TEXT_MAX_BYTES
+                )
+                linesFromCappedBytes(bytes, truncated)
+            }
+            EditorLoad(null, large, size, null)
+        } else {
+            val (bytes, truncated) = readFileSmartCapped(
+                file, rootEnabled, EDITOR_MAX_EDIT_BYTES
+            )
+            if (!truncated) {
+                EditorLoad(String(bytes, Charsets.UTF_8), null, size, null)
+            } else {
+                // Size unknown up front (root-only file): it is
+                // large after all — re-read as capped lines.
+                val large = try {
+                    readLinesCapped(file, onProgress = onProgress)
+                } catch (e: Exception) {
+                    if (!rootEnabled) throw e
+                    val (big, bigTruncated) = readFileSmartCapped(
+                        file, rootEnabled, LARGE_TEXT_MAX_BYTES
+                    )
+                    linesFromCappedBytes(big, bigTruncated)
+                }
+                EditorLoad(null, large, size, null)
+            }
+        }
+    } catch (e: Exception) {
+        EditorLoad(null, null, size, "Could not open: ${e.message}")
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -148,9 +283,13 @@ fun CodeEditorScreen(file: File, rootEnabled: Boolean, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var field by remember { mutableStateOf(TextFieldValue("")) }
+    var largeLines by remember { mutableStateOf<ChunkedLines?>(null) }
+    var fileSize by remember { mutableStateOf(0L) }
     var loaded by remember { mutableStateOf(false) }
+    var loadProgress by remember { mutableStateOf<Float?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var readOnly by remember { mutableStateOf(false) }
+    var wrap by remember { mutableStateOf(true) }
     var dirty by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
     var showSearch by remember { mutableStateOf(false) }
@@ -159,59 +298,88 @@ fun CodeEditorScreen(file: File, rootEnabled: Boolean, onBack: () -> Unit) {
     val undoStack = remember { mutableListOf<String>() }
     val redoStack = remember { mutableListOf<String>() }
     var confirmExit by remember { mutableStateOf(false) }
+    val largeListState = rememberLazyListState()
+    val isLarge = largeLines != null
+    val syntax = remember { SyntaxTransformation() }
 
     LaunchedEffect(file.absolutePath) {
-        withContext(Dispatchers.IO) {
-            try {
-                val bytes = readFileSmart(file, rootEnabled)
-                if (bytes.size > MAX_EDIT_BYTES) {
-                    error = "File is ${bytes.size / 1024} KB — over the " +
-                        "${MAX_EDIT_BYTES / 1024} KB edit limit. " +
-                        "Use Hex view from the ⋮ menu instead."
-                    readOnly = true
-                    field = TextFieldValue(
-                        String(bytes.copyOf(MAX_EDIT_BYTES), Charsets.UTF_8)
-                    )
-                } else {
-                    field = TextFieldValue(String(bytes, Charsets.UTF_8))
+        // All IO + decoding on IO; only state assignment returns
+        // to the main thread (the old code assigned Compose state
+        // from the IO thread and laid out 1.2 MB in one field).
+        val result = withContext(Dispatchers.IO) {
+            loadEditorFile(file, rootEnabled) { read, total ->
+                if (total > 0) {
+                    loadProgress = (read.toFloat() / total).coerceIn(0f, 1f)
                 }
-            } catch (e: Exception) {
-                error = "Could not open: ${e.message}"
             }
-            loaded = true
         }
+        fileSize = result.fileSize
+        error = result.error
+        if (result.large != null) {
+            largeLines = result.large
+            readOnly = true
+        } else if (result.editableText != null) {
+            field = TextFieldValue(result.editableText)
+        }
+        loadProgress = null
+        loaded = true
+    }
+
+    // Undo snapshots are whole-text references: cap depth by text
+    // size so 100 x 512 KB snapshots can't pile up in RAM.
+    fun pushUndo(text: String) {
+        undoStack += text
+        val cap = when {
+            text.length > 128 * 1024 -> 10
+            text.length > 32 * 1024 -> 30
+            else -> 100
+        }
+        while (undoStack.size > cap) undoStack.removeAt(0)
     }
 
     fun applyEdit(newText: String) {
         if (newText == field.text) return
-        undoStack += field.text
-        if (undoStack.size > 100) undoStack.removeAt(0)
+        pushUndo(field.text)
         redoStack.clear()
         field = TextFieldValue(newText)
         dirty = true
     }
 
     fun save() {
+        val text = field.text
         scope.launch {
-            status = withContext(Dispatchers.IO) {
+            val msg = withContext(Dispatchers.IO) {
                 try {
-                    val msg = writeFileSmart(
+                    writeFileSmart(
                         context, file,
-                        field.text.toByteArray(Charsets.UTF_8), rootEnabled
+                        text.toByteArray(Charsets.UTF_8), rootEnabled
                     )
-                    dirty = false
-                    msg
                 } catch (e: Exception) {
                     "Save failed: ${e.message}"
                 }
             }
+            if (!msg.startsWith("Save failed")) dirty = false
+            status = msg
         }
     }
 
+    // alpha=1f: glass themes make surface translucent (bleed-through).
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 1f),
         topBar = {
             TopAppBar(
-                title = { Text(file.name + if (dirty) " *" else "", maxLines = 1) },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 1f),
+                    titleContentColor = MaterialTheme.colorScheme.onSurface
+                ),
+                title = {
+                    Text(
+                        file.name + if (dirty) " *" else "",
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = { if (dirty) confirmExit = true else onBack() }) {
                         Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
@@ -224,38 +392,65 @@ fun CodeEditorScreen(file: File, rootEnabled: Boolean, onBack: () -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 1f))
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
-                PillButton(label = "Undo", onClick = {
-                    if (undoStack.isNotEmpty()) {
-                        redoStack += field.text
-                        field = TextFieldValue(undoStack.removeAt(undoStack.lastIndex))
-                        dirty = true
-                    }
-                })
-                PillButton(label = "Redo", onClick = {
-                    if (redoStack.isNotEmpty()) {
-                        undoStack += field.text
-                        field = TextFieldValue(redoStack.removeAt(redoStack.lastIndex))
-                        dirty = true
-                    }
-                })
-                PillButton(label = "Find", onClick = { showSearch = !showSearch })
                 PillButton(
-                    label = if (readOnly) "Edit" else "Read",
-                    onClick = { readOnly = !readOnly }
+                    label = if (wrap) "Wrap ✓" else "Wrap",
+                    filled = wrap,
+                    onClick = { wrap = !wrap }
                 )
+                PillButton(
+                    label = "Undo",
+                    enabled = !isLarge,
+                    onClick = {
+                        if (undoStack.isNotEmpty()) {
+                            redoStack += field.text
+                            field = TextFieldValue(
+                                undoStack.removeAt(undoStack.lastIndex)
+                            )
+                            dirty = true
+                        }
+                    }
+                )
+                PillButton(
+                    label = "Redo",
+                    enabled = !isLarge,
+                    onClick = {
+                        if (redoStack.isNotEmpty()) {
+                            pushUndo(field.text)
+                            field = TextFieldValue(
+                                redoStack.removeAt(redoStack.lastIndex)
+                            )
+                            dirty = true
+                        }
+                    }
+                )
+                PillButton(label = "Find", onClick = { showSearch = !showSearch })
+                if (isLarge) {
+                    PillButton(label = "Read-only", enabled = false, onClick = {})
+                } else {
+                    PillButton(
+                        label = if (readOnly) "Edit" else "Read",
+                        onClick = { readOnly = !readOnly }
+                    )
+                }
                 PillButton(
                     label = "Save",
                     filled = true,
-                    enabled = dirty && !readOnly,
+                    enabled = dirty && !readOnly && !isLarge,
                     onClick = { save() }
                 )
             }
         }
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = 1f))
+        ) {
             error?.let {
                 Text(
                     it, color = MaterialTheme.colorScheme.error,
@@ -263,7 +458,25 @@ fun CodeEditorScreen(file: File, rootEnabled: Boolean, onBack: () -> Unit) {
                 )
             }
             status?.let {
-                Text(it, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                Text(
+                    it, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                )
+            }
+            if (isLarge) {
+                val large = largeLines!!
+                Text(
+                    "Large file (${fileSize / 1024} KB) — read-only, " +
+                        "${large.lines.size} lines" +
+                        if (large.truncated) {
+                            " shown (preview capped; use Hex for the rest)"
+                        } else {
+                            ""
+                        },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                )
             }
             if (showSearch) {
                 Row(
@@ -275,69 +488,185 @@ fun CodeEditorScreen(file: File, rootEnabled: Boolean, onBack: () -> Unit) {
                         label = { Text("Find") }, singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
-                    OutlinedTextField(
-                        value = replaceWith, onValueChange = { replaceWith = it },
-                        label = { Text("Replace") }, singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
+                    if (!isLarge) {
+                        OutlinedTextField(
+                            value = replaceWith,
+                            onValueChange = { replaceWith = it },
+                            label = { Text("Replace") }, singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
                 Row(Modifier.padding(horizontal = 12.dp)) {
-                    val count = if (searchQuery.isEmpty()) 0
-                    else field.text.split(searchQuery).size - 1
+                    val large = largeLines
+                    val count = remember(searchQuery, field.text, large) {
+                        when {
+                            searchQuery.isEmpty() -> 0
+                            large != null -> large.lines.count {
+                                it.contains(searchQuery)
+                            }
+                            else -> countOccurrences(field.text, searchQuery)
+                        }
+                    }
                     Text("$count match(es)", Modifier.padding(top = 12.dp))
                     Spacer(Modifier.width(12.dp))
-                    TextButton(
-                        enabled = count > 0 && !readOnly,
-                        onClick = {
-                            applyEdit(field.text.replace(searchQuery, replaceWith))
-                            status = "Replaced $count occurrence(s)"
-                        }
-                    ) { Text("Replace all") }
+                    if (large != null) {
+                        TextButton(
+                            enabled = count > 0,
+                            onClick = {
+                                val at = large.lines.indexOfFirst {
+                                    it.contains(searchQuery)
+                                }
+                                if (at >= 0) {
+                                    scope.launch {
+                                        largeListState.scrollToItem(at)
+                                    }
+                                    status = "First match on line ${at + 1}"
+                                }
+                            }
+                        ) { Text("Go to first") }
+                    } else {
+                        TextButton(
+                            enabled = count > 0 && !readOnly,
+                            onClick = {
+                                applyEdit(
+                                    field.text.replace(searchQuery, replaceWith)
+                                )
+                                status = "Replaced $count occurrence(s)"
+                            }
+                        ) { Text("Replace all") }
+                    }
                 }
             }
-            if (!loaded) {
-                Text("Loading…", Modifier.padding(16.dp))
-            } else {
-                val vScroll = rememberScrollState()
-                val hScroll = rememberScrollState()
-                val lineCount = field.text.count { it == '\n' } + 1
-                Row(
-                    Modifier
-                        .fillMaxSize()
-                        .verticalScroll(vScroll)
-                        .horizontalScroll(hScroll)
-                        .padding(8.dp)
-                ) {
+            when {
+                !loaded -> Column(Modifier.padding(16.dp)) {
+                    CircularProgressIndicator()
+                    Spacer(Modifier.height(8.dp))
                     Text(
-                        (1..lineCount).joinToString("\n"),
-                        style = TextStyle(
-                            fontFamily = FontFamily.Monospace, fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        ),
-                        modifier = Modifier.padding(end = 10.dp)
+                        loadProgress?.let {
+                            "Loading… ${(it * 100).toInt()}%"
+                        } ?: "Loading…"
                     )
-                    BasicTextField(
-                        value = field,
-                        onValueChange = { new ->
-                            if (!readOnly) {
-                                if (new.text != field.text) {
-                                    undoStack += field.text
-                                    if (undoStack.size > 100) undoStack.removeAt(0)
-                                    redoStack.clear()
-                                    dirty = true
-                                }
-                                field = new
+                }
+                isLarge -> {
+                    val large = largeLines!!
+                    val gutterWidth =
+                        (large.lines.size.toString().length * 8 + 16).dp
+                    LazyColumn(
+                        state = largeListState,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        itemsIndexed(
+                            large.lines,
+                            key = { index, _ -> index }
+                        ) { index, line ->
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 1.dp)
+                            ) {
+                                Text(
+                                    "${index + 1}",
+                                    style = TextStyle(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme
+                                            .onSurfaceVariant
+                                    ),
+                                    modifier = Modifier.width(gutterWidth)
+                                )
+                                Text(
+                                    line.ifEmpty { " " },
+                                    style = TextStyle(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 13.sp,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    softWrap = wrap,
+                                    overflow = if (wrap) {
+                                        TextOverflow.Clip
+                                    } else {
+                                        TextOverflow.Visible
+                                    },
+                                    modifier = if (wrap) {
+                                        Modifier.weight(1f)
+                                    } else {
+                                        Modifier.horizontalScroll(
+                                            rememberScrollState()
+                                        )
+                                    }
+                                )
                             }
-                        },
-                        readOnly = readOnly,
-                        textStyle = TextStyle(
-                            fontFamily = FontFamily.Monospace, fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.onSurface
-                        ),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        visualTransformation = SyntaxTransformation(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                        }
+                    }
+                }
+                else -> {
+                    val vScroll = rememberScrollState()
+                    val hScroll = rememberScrollState()
+                    val lineCount = remember(field.text) {
+                        field.text.count { it == '\n' } + 1
+                    }
+                    if (wrap) {
+                        Text(
+                            "$lineCount lines",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(
+                                horizontal = 16.dp, vertical = 2.dp
+                            )
+                        )
+                    }
+                    Row(
+                        Modifier
+                            .fillMaxSize()
+                            .verticalScroll(vScroll)
+                            .then(
+                                if (wrap) Modifier
+                                else Modifier.horizontalScroll(hScroll)
+                            )
+                            .padding(8.dp)
+                    ) {
+                        if (!wrap) {
+                            Text(
+                                (1..lineCount).joinToString("\n"),
+                                style = TextStyle(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant
+                                ),
+                                modifier = Modifier.padding(end = 10.dp)
+                            )
+                        }
+                        BasicTextField(
+                            value = field,
+                            onValueChange = { new ->
+                                if (!readOnly) {
+                                    if (new.text != field.text) {
+                                        pushUndo(field.text)
+                                        redoStack.clear()
+                                        dirty = true
+                                    }
+                                    field = new
+                                }
+                            },
+                            readOnly = readOnly,
+                            textStyle = TextStyle(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            ),
+                            cursorBrush = SolidColor(
+                                MaterialTheme.colorScheme.primary
+                            ),
+                            visualTransformation = syntax,
+                            modifier = if (wrap) {
+                                Modifier.weight(1f)
+                            } else {
+                                Modifier.fillMaxWidth()
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -364,6 +693,11 @@ fun CodeEditorScreen(file: File, rootEnabled: Boolean, onBack: () -> Unit) {
 
 private class SyntaxTransformation : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
+        // V1.5.4: regex-highlighting a huge text on every layout
+        // was half the 1.2 MB ANR. Plain above the cap.
+        if (text.text.length > EDITOR_HIGHLIGHT_MAX_CHARS) {
+            return TransformedText(text, OffsetMapping.Identity)
+        }
         val annotated = buildAnnotatedString {
             for (token in highlightTokens(text.text)) {
                 val style = when (token.kind) {
@@ -401,19 +735,31 @@ fun StructuredViewerScreen(
     val isJson = file.extension.lowercase() == "json"
 
     LaunchedEffect(file.absolutePath) {
-        withContext(Dispatchers.IO) {
+        val result: Pair<String?, String?> = withContext(Dispatchers.IO) {
             try {
-                raw = String(readFileSmart(file, rootEnabled), Charsets.UTF_8)
+                String(readFileSmart(file, rootEnabled), Charsets.UTF_8) to null
             } catch (e: Exception) {
-                error = "Could not open: ${e.message}"
+                null to "Could not open: ${e.message}"
             }
         }
+        raw = result.first
+        error = result.second
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 1f),
         topBar = {
             TopAppBar(
-                title = { Text(file.name, maxLines = 1) },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 1f),
+                    titleContentColor = MaterialTheme.colorScheme.onSurface
+                ),
+                title = {
+                    Text(
+                        file.name, maxLines = 1, softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
@@ -466,7 +812,6 @@ fun StructuredViewerScreen(
                                 ),
                                 modifier = Modifier
                                     .verticalScroll(rememberScrollState())
-                                    .horizontalScroll(rememberScrollState())
                                     .padding(16.dp)
                             )
                             treeMode && node is JsonNode ->
@@ -485,7 +830,6 @@ fun StructuredViewerScreen(
                                 ),
                                 modifier = Modifier
                                     .verticalScroll(rememberScrollState())
-                                    .horizontalScroll(rememberScrollState())
                                     .padding(16.dp)
                             )
                         }
@@ -582,33 +926,50 @@ fun HexEditorScreen(file: File, rootEnabled: Boolean, onBack: () -> Unit) {
     val rows = ((fileSize + 15) / 16).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 
     LaunchedEffect(file.absolutePath) {
-        withContext(Dispatchers.IO) {
+        val result: Triple<File?, Boolean, String?> =
+            withContext(Dispatchers.IO) {
             try {
-                if (file.canRead()) {
-                    workFile = file
-                    fileSize = file.length()
-                } else if (rootEnabled) {
-                    val cached = RootFiles.copyToCache(context, file)
-                        ?: throw IllegalStateException("Root copy failed")
-                    workFile = cached
-                    isRootCopy = true
-                    fileSize = cached.length()
-                } else {
-                    error = "Cannot read ${file.absolutePath} (root mode off?)"
+                when {
+                    file.canRead() -> Triple(file, false, null)
+                    rootEnabled -> {
+                        val cached = RootFiles.copyToCache(context, file)
+                            ?: throw IllegalStateException("Root copy failed")
+                        Triple(cached, true, null)
+                    }
+                    else -> Triple(
+                        null, false,
+                        "Cannot read ${file.absolutePath} (root mode off?)"
+                    )
                 }
             } catch (e: Exception) {
-                error = "Could not open: ${e.message}"
+                Triple(null, false, "Could not open: ${e.message}")
             }
         }
+        workFile = result.first
+        isRootCopy = result.second
+        error = result.third
+        fileSize = result.first?.length() ?: 0L
+    }
+
+    // One shared handle for row reads (was: open/seek/close a
+    // RandomAccessFile per visible row during composition).
+    // Reads stay bounded to 16 bytes; search/edit already chunk.
+    val raf = remember(workFile) {
+        workFile?.let {
+            try { RandomAccessFile(it, "r") } catch (_: Exception) { null }
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(raf) {
+        onDispose { try { raf?.close() } catch (_: Exception) { } }
     }
 
     fun readRow(row: Int): ByteArray {
-        val f = workFile ?: return ByteArray(0)
+        val handle = raf ?: return ByteArray(0)
         return try {
-            RandomAccessFile(f, "r").use { raf ->
-                raf.seek(row * 16L)
+            synchronized(handle) {
+                handle.seek(row * 16L)
                 val buf = ByteArray(16)
-                val read = raf.read(buf)
+                val read = handle.read(buf)
                 if (read <= 0) ByteArray(0) else buf.copyOf(read)
             }
         } catch (_: Exception) {
@@ -617,9 +978,19 @@ fun HexEditorScreen(file: File, rootEnabled: Boolean, onBack: () -> Unit) {
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 1f),
         topBar = {
             TopAppBar(
-                title = { Text("${file.name} · $fileSize B", maxLines = 1) },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 1f),
+                    titleContentColor = MaterialTheme.colorScheme.onSurface
+                ),
+                title = {
+                    Text(
+                        "${file.name} · $fileSize B", maxLines = 1,
+                        softWrap = false, overflow = TextOverflow.Ellipsis
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
@@ -894,21 +1265,33 @@ fun DiffScreen(first: File, second: File, rootEnabled: Boolean, onBack: () -> Un
     var error by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(first.absolutePath, second.absolutePath) {
-        withContext(Dispatchers.IO) {
+        val result = withContext(Dispatchers.IO) {
             try {
                 val a = String(readFileSmart(first, rootEnabled), Charsets.UTF_8)
                 val b = String(readFileSmart(second, rootEnabled), Charsets.UTF_8)
-                lines = diffLines(a, b)
+                diffLines(a, b) to null
             } catch (e: Exception) {
-                error = "Compare failed: ${e.message}"
+                null to "Compare failed: ${e.message}"
             }
         }
+        lines = result.first
+        error = result.second
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 1f),
         topBar = {
             TopAppBar(
-                title = { Text("${first.name} ↔ ${second.name}", maxLines = 1) },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 1f),
+                    titleContentColor = MaterialTheme.colorScheme.onSurface
+                ),
+                title = {
+                    Text(
+                        "${first.name} ↔ ${second.name}", maxLines = 1,
+                        softWrap = false, overflow = TextOverflow.Ellipsis
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
@@ -949,10 +1332,10 @@ fun DiffScreen(first: File, second: File, rootEnabled: Boolean, onBack: () -> Un
                             style = TextStyle(
                                 fontFamily = FontFamily.Monospace, fontSize = 12.sp
                             ),
+                            softWrap = true,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(bg)
-                                .horizontalScroll(rememberScrollState())
                                 .padding(horizontal = 12.dp, vertical = 1.dp)
                         )
                     }

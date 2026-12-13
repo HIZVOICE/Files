@@ -570,6 +570,184 @@ object ApkEditor {
 // ------------------------------------------------------------------ vault
 
 /**
+ * FVLT1 vault crypto, streaming (V1.5.4).
+ *
+ * On-disk format is UNCHANGED from the single-shot implementation:
+ *   "FVLT1" | salt(16) | iv(12) | AES-256-GCM ciphertext+tag(16)
+ * GCM is a stream construction, so encrypting/decrypting in chunks
+ * via Cipher.update produces byte-identical ciphertext to one
+ * doFinal over the whole plaintext — existing vault items decrypt
+ * here, and items written here decrypt in older app versions. No
+ * format v2 needed. Memory is O(chunk), not O(file).
+ *
+ * Authentication note: GCM decrypt releases plaintext from update()
+ * before the tag is checked in doFinal(). Callers therefore write
+ * to a temp file / discardable sink and only expose the result
+ * after decryptStream/transformStream returns normally; on tag
+ * failure (wrong credential, tampering) it throws and the caller
+ * deletes the partial output.
+ */
+internal object VaultCrypto {
+    private const val ITERATIONS = 120_000
+    private const val CHUNK = 64 * 1024
+    val MAGIC = "FVLT1".toByteArray(Charsets.US_ASCII)
+    private val HEADER_SIZE = MAGIC.size + 16 + 12
+
+    private fun key(password: CharArray, salt: ByteArray): SecretKeySpec {
+        val spec = PBEKeySpec(password, salt, ITERATIONS, 256)
+        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        return SecretKeySpec(factory.generateSecret(spec).encoded, "AES")
+    }
+
+    private fun cipher(
+        mode: Int, password: CharArray, salt: ByteArray, iv: ByteArray
+    ): Cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+        init(mode, key(password, salt), GCMParameterSpec(128, iv))
+    }
+
+    /** Write header + streamed ciphertext of [plain] to [out]. */
+    fun encryptStream(
+        password: CharArray,
+        plain: java.io.InputStream,
+        out: java.io.OutputStream
+    ) {
+        val random = SecureRandom()
+        val salt = ByteArray(16).also { random.nextBytes(it) }
+        val iv = ByteArray(12).also { random.nextBytes(it) }
+        out.write(MAGIC); out.write(salt); out.write(iv)
+        val cipher = cipher(Cipher.ENCRYPT_MODE, password, salt, iv)
+        val buf = ByteArray(CHUNK)
+        while (true) {
+            val n = plain.read(buf)
+            if (n < 0) break
+            if (n == 0) continue
+            val enc = cipher.update(buf, 0, n)
+            if (enc != null && enc.isNotEmpty()) out.write(enc)
+        }
+        out.write(cipher.doFinal())
+        out.flush()
+    }
+
+    private fun readHeader(input: java.io.InputStream): Pair<ByteArray, ByteArray> {
+        val header = ByteArray(HEADER_SIZE)
+        var got = 0
+        while (got < header.size) {
+            val n = input.read(header, got, header.size - got)
+            if (n < 0) break
+            got += n
+        }
+        require(got == header.size &&
+            header.copyOfRange(0, MAGIC.size).contentEquals(MAGIC)) {
+            "not a vault file"
+        }
+        return header.copyOfRange(MAGIC.size, MAGIC.size + 16) to
+            header.copyOfRange(MAGIC.size + 16, HEADER_SIZE)
+    }
+
+    /**
+     * Stream-decrypt a FVLT1 blob from [input]. Plaintext after the
+     * first [skipPlainBytes] bytes goes to [out] (null = discard);
+     * the first [capturePrefix] plaintext bytes are returned (for
+     * the item name header). The whole stream is always consumed
+     * and the GCM tag verified, even when only a prefix is wanted —
+     * otherwise a wrong credential would yield garbage instead of
+     * an error. Throws on wrong credential / tampering; any bytes
+     * already written to [out] are then unauthenticated and must be
+     * discarded by the caller.
+     */
+    fun decryptStream(
+        password: CharArray,
+        input: java.io.InputStream,
+        out: java.io.OutputStream?,
+        capturePrefix: Int = 0,
+        skipPlainBytes: Long = 0
+    ): ByteArray {
+        val (salt, iv) = readHeader(input)
+        val cipher = cipher(Cipher.DECRYPT_MODE, password, salt, iv)
+        val prefix = java.io.ByteArrayOutputStream(
+            minOf(capturePrefix, CHUNK).coerceAtLeast(0)
+        )
+        var skipLeft = skipPlainBytes
+        fun handlePlain(bytes: ByteArray?, off: Int, len: Int) {
+            if (bytes == null || len <= 0) return
+            var o = off
+            var l = len
+            if (prefix.size() < capturePrefix) {
+                val take = minOf(l, capturePrefix - prefix.size())
+                prefix.write(bytes, o, take)
+                // Captured bytes still count toward skip/output below.
+            }
+            if (skipLeft > 0) {
+                val skipped = minOf(skipLeft, l.toLong()).toInt()
+                o += skipped; l -= skipped; skipLeft -= skipped
+            }
+            if (l > 0) out?.write(bytes, o, l)
+        }
+        val buf = ByteArray(CHUNK)
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            if (n == 0) continue
+            val dec = cipher.update(buf, 0, n)
+            if (dec != null) handlePlain(dec, 0, dec.size)
+        }
+        val tail = cipher.doFinal() // throws on bad tag / wrong credential
+        handlePlain(tail, 0, tail.size)
+        out?.flush()
+        return prefix.toByteArray()
+    }
+
+    /**
+     * Re-encrypt a FVLT1 stream from [oldPassword] to [newPassword]
+     * chunk by chunk (credential change) — plaintext never lands in
+     * RAM as a whole or on disk. Throws on bad tag; partial output
+     * must be discarded by the caller.
+     */
+    fun transformStream(
+        oldPassword: CharArray,
+        input: java.io.InputStream,
+        newPassword: CharArray,
+        out: java.io.OutputStream
+    ) {
+        val (salt, iv) = readHeader(input)
+        val decrypt = cipher(Cipher.DECRYPT_MODE, oldPassword, salt, iv)
+        val random = SecureRandom()
+        val newSalt = ByteArray(16).also { random.nextBytes(it) }
+        val newIv = ByteArray(12).also { random.nextBytes(it) }
+        out.write(MAGIC); out.write(newSalt); out.write(newIv)
+        val encrypt = cipher(Cipher.ENCRYPT_MODE, newPassword, newSalt, newIv)
+        fun feedPlain(bytes: ByteArray?) {
+            if (bytes == null || bytes.isEmpty()) return
+            val enc = encrypt.update(bytes, 0, bytes.size)
+            if (enc != null && enc.isNotEmpty()) out.write(enc)
+        }
+        val buf = ByteArray(CHUNK)
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            if (n == 0) continue
+            feedPlain(decrypt.update(buf, 0, n))
+        }
+        feedPlain(decrypt.doFinal()) // throws on bad tag / wrong credential
+        out.write(encrypt.doFinal())
+        out.flush()
+    }
+
+    /** Small-blob helpers (verifier only — never whole user files). */
+    fun encryptBytes(password: CharArray, plain: ByteArray): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        encryptStream(password, java.io.ByteArrayInputStream(plain), out)
+        return out.toByteArray()
+    }
+
+    fun decryptBytes(password: CharArray, blob: ByteArray): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        decryptStream(password, java.io.ByteArrayInputStream(blob), out)
+        return out.toByteArray()
+    }
+}
+
+/**
  * Encrypted vault: one file per item in app-private storage,
  * AES-256-GCM with PBKDF2-HMAC-SHA256 (120k iterations) from the
  * credential; a verifier blob proves the credential without storing
@@ -589,9 +767,6 @@ object ApkEditor {
 object Vault {
     enum class CredentialType { PIN, PATTERN, PASSWORD }
 
-    private const val ITERATIONS = 120_000
-    private val MAGIC = "FVLT1".toByteArray(Charsets.US_ASCII)
-
     fun dir(context: Context) = File(context.filesDir, "vault").apply { mkdirs() }
     private fun verifier(context: Context) = File(dir(context), ".verifier")
     private fun typeFile(context: Context) = File(dir(context), ".credential-type")
@@ -608,66 +783,38 @@ object Vault {
         typeFile(context).writeText(type.name)
     }
 
-    private fun key(password: CharArray, salt: ByteArray): SecretKeySpec {
-        val spec = PBEKeySpec(password, salt, ITERATIONS, 256)
-        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-        return SecretKeySpec(factory.generateSecret(spec).encoded, "AES")
-    }
-
-    private fun encrypt(password: CharArray, plain: ByteArray): ByteArray {
-        val random = SecureRandom()
-        val salt = ByteArray(16).also { random.nextBytes(it) }
-        val iv = ByteArray(12).also { random.nextBytes(it) }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(
-            Cipher.ENCRYPT_MODE, key(password, salt),
-            GCMParameterSpec(128, iv)
-        )
-        val out = java.io.ByteArrayOutputStream()
-        out.write(MAGIC); out.write(salt); out.write(iv)
-        out.write(cipher.doFinal(plain))
-        return out.toByteArray()
-    }
-
-    private fun decrypt(password: CharArray, blob: ByteArray): ByteArray {
-        require(blob.size > MAGIC.size + 28 &&
-            blob.copyOfRange(0, MAGIC.size).contentEquals(MAGIC)) {
-            "not a vault file"
-        }
-        val salt = blob.copyOfRange(MAGIC.size, MAGIC.size + 16)
-        val iv = blob.copyOfRange(MAGIC.size + 16, MAGIC.size + 28)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(
-            Cipher.DECRYPT_MODE, key(password, salt),
-            GCMParameterSpec(128, iv)
-        )
-        return cipher.doFinal(blob, MAGIC.size + 28, blob.size - MAGIC.size - 28)
-    }
-
     fun create(
         context: Context,
         password: CharArray,
         type: CredentialType = CredentialType.PASSWORD
     ) {
         verifier(context).writeBytes(
-            encrypt(password, "files-vault-ok".toByteArray(Charsets.UTF_8))
+            VaultCrypto.encryptBytes(
+                password, "files-vault-ok".toByteArray(Charsets.UTF_8)
+            )
         )
         writeType(context, type)
     }
 
     fun unlock(context: Context, password: CharArray): Boolean = try {
-        decrypt(password, verifier(context).readBytes())
-            .toString(Charsets.UTF_8) == "files-vault-ok"
+        val file = verifier(context)
+        // Verifier is a tiny blob; anything huge is corrupt/tampered.
+        file.length() in 1L..65536L &&
+            VaultCrypto.decryptBytes(password, file.readBytes())
+                .toString(Charsets.UTF_8) == "files-vault-ok"
     } catch (e: Exception) {
         false
     }
 
     /**
      * Change the credential (and its type) after unlock: every item
-     * and the verifier are re-encrypted under [newPassword]. All
-     * items are decrypted in memory first, so a failure there writes
-     * nothing; replacements then go through same-directory temp
-     * files renamed over the originals, verifier and type last.
+     * and the verifier are re-encrypted under [newPassword],
+     * streaming chunk by chunk (V1.5.4 — no whole-file plaintext in
+     * RAM, FVLT1 format unchanged). Every item is staged to a
+     * same-directory temp file first (each fully authenticated
+     * during its transform), so a failure before the rename phase
+     * changes nothing and staged temps are removed; renames then
+     * replace the originals, verifier and type last.
      * Returns false only when [oldPassword] does not unlock the
      * vault; other failures throw with the vault still on the old
      * credential unless a rename already landed. Callers must drop
@@ -682,17 +829,32 @@ object Vault {
         if (!unlock(context, oldPassword)) return false
         val itemFiles = dir(context).listFiles()
             ?.filter { it.name.endsWith(".fvlt") } ?: emptyList()
-        // Decrypt everything before writing anything.
-        val plains = itemFiles.map { decrypt(oldPassword, it.readBytes()) }
-        val staged = itemFiles.zip(plains).map { (file, plain) ->
-            val tmp = File(dir(context), file.name + ".tmp")
-            tmp.writeBytes(encrypt(newPassword, plain))
-            tmp to file
-        }
+        // Stage every re-encrypted item before renaming anything.
+        val staged = mutableListOf<Pair<File, File>>()
         val verifierTmp = File(dir(context), ".verifier.tmp")
-        verifierTmp.writeBytes(
-            encrypt(newPassword, "files-vault-ok".toByteArray(Charsets.UTF_8))
-        )
+        try {
+            itemFiles.forEach { file ->
+                val tmp = File(dir(context), file.name + ".tmp")
+                file.inputStream().buffered().use { input ->
+                    tmp.outputStream().buffered().use { out ->
+                        VaultCrypto.transformStream(
+                            oldPassword, input, newPassword, out
+                        )
+                    }
+                }
+                staged += tmp to file
+            }
+            verifierTmp.writeBytes(
+                VaultCrypto.encryptBytes(
+                    newPassword,
+                    "files-vault-ok".toByteArray(Charsets.UTF_8)
+                )
+            )
+        } catch (e: Exception) {
+            staged.forEach { (tmp, _) -> tmp.delete() }
+            verifierTmp.delete()
+            throw e
+        }
         (staged + (verifierTmp to verifier(context))).forEach { (tmp, dest) ->
             check(tmp.renameTo(dest)) { "could not replace ${dest.name}" }
         }
@@ -716,20 +878,34 @@ object Vault {
             }?.sortedBy { it.originalName } ?: emptyList()
 
     // Item format: encrypted blob of [nameLen u16][name][content].
-    private fun decryptHeader(password: CharArray, file: File): String {
-        val plain = decrypt(password, file.readBytes())
+    // Streams the whole item (tag verified) but only captures the
+    // header prefix — nameLen is u16, so 2 + 65535 bytes at most.
+    private fun decryptHeader(password: CharArray, file: File): String =
+        decryptHeaderWithLen(password, file).first
+
+    /** Original name + its exact header byte length. */
+    private fun decryptHeaderWithLen(
+        password: CharArray, file: File
+    ): Pair<String, Int> {
+        val plain = file.inputStream().buffered().use { input ->
+            VaultCrypto.decryptStream(
+                password, input, null, capturePrefix = 2 + 65535
+            )
+        }
+        require(plain.size >= 2) { "vault item too short" }
         val nameLen = (plain[0].toInt() and 0xFF) or
             ((plain[1].toInt() and 0xFF) shl 8)
-        return String(plain, 2, nameLen, Charsets.UTF_8)
+        require(plain.size >= 2 + nameLen) { "vault item header truncated" }
+        return String(plain, 2, nameLen, Charsets.UTF_8) to nameLen
     }
 
     fun add(context: Context, password: CharArray, src: File): Item {
         val nameBytes = src.name.toByteArray(Charsets.UTF_8)
-        val plain = java.io.ByteArrayOutputStream()
-        plain.write(nameBytes.size and 0xFF)
-        plain.write((nameBytes.size shr 8) and 0xFF)
-        plain.write(nameBytes)
-        plain.write(src.readBytes())
+        require(nameBytes.size <= 65535) { "file name too long for vault" }
+        val header = ByteArray(2 + nameBytes.size)
+        header[0] = (nameBytes.size and 0xFF).toByte()
+        header[1] = ((nameBytes.size shr 8) and 0xFF).toByte()
+        nameBytes.copyInto(header, 2)
         // V1.5.3: stored names must never collide — two files with
         // the same name moved in the same millisecond (duplicate
         // names are kept as separate vault items) previously
@@ -745,7 +921,16 @@ object Vault {
         } while (dest.exists())
         val tmp = File(dir(context), "$stored.tmp")
         try {
-            tmp.writeBytes(encrypt(password, plain.toByteArray()))
+            // Stream [header][content] through the cipher (V1.5.4):
+            // a large file is never loaded whole to encrypt it.
+            java.io.SequenceInputStream(
+                java.io.ByteArrayInputStream(header),
+                src.inputStream().buffered()
+            ).use { plain ->
+                tmp.outputStream().buffered().use { out ->
+                    VaultCrypto.encryptStream(password, plain, out)
+                }
+            }
             check(decryptHeader(password, tmp) == src.name) {
                 "vault verify failed for ${src.name}"
             }
@@ -779,10 +964,11 @@ object Vault {
     }
 
     fun extract(context: Context, password: CharArray, item: Item, destDir: File): File {
-        val plain = decrypt(password, File(dir(context), item.storedName).readBytes())
-        val nameLen = (plain[0].toInt() and 0xFF) or
-            ((plain[1].toInt() and 0xFF) shl 8)
-        val name = String(plain, 2, nameLen, Charsets.UTF_8)
+        val stored = File(dir(context), item.storedName)
+        // Pass 1: authenticate + read the original name (streaming,
+        // header prefix only). A wrong credential fails here, before
+        // any destination file is created.
+        val (name, nameLen) = decryptHeaderWithLen(password, stored)
         destDir.mkdirs()
         var dest = File(destDir, name)
         var i = 1
@@ -792,7 +978,22 @@ object Vault {
             dest = File(destDir, if (ext.isEmpty()) "$base ($i)" else "$base ($i).$ext")
             i++
         }
-        dest.writeBytes(plain.copyOfRange(2 + nameLen, plain.size))
+        // Pass 2: stream content to dest, skipping the name header.
+        // If authentication somehow fails now, remove the partial
+        // (unauthenticated) output instead of leaving it behind.
+        try {
+            stored.inputStream().buffered().use { input ->
+                dest.outputStream().buffered().use { out ->
+                    VaultCrypto.decryptStream(
+                        password, input, out,
+                        skipPlainBytes = 2L + nameLen
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            dest.delete()
+            throw e
+        }
         return dest
     }
 

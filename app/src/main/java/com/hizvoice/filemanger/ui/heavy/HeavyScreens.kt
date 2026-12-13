@@ -85,6 +85,7 @@ import com.hizvoice.filemanger.heavy.inspectModuleZip
 import com.hizvoice.filemanger.heavy.parseBoot
 import com.hizvoice.filemanger.heavy.parseSuper
 import com.hizvoice.filemanger.heavy.rawToSparse
+import com.hizvoice.filemanger.heavy.readBytesCapped
 import com.hizvoice.filemanger.heavy.repackBoot
 import com.hizvoice.filemanger.heavy.scatterInfo
 import com.hizvoice.filemanger.heavy.sha256Hex
@@ -607,14 +608,27 @@ fun DexScreen(file: File, onBack: () -> Unit) {
     LaunchedEffect(file.absolutePath) {
         withContext(Dispatchers.IO) {
             try {
+                // V1.5.4: DEX parser needs a byte array, so cap the
+                // load with a clear error instead of OOM on a huge
+                // classes.dex. 48 MiB covers real-world dex files.
                 val bytes = if (file.extension.equals("apk", true)) {
                     java.util.zip.ZipFile(file).use { zip ->
                         val entry = zip.getEntry("classes.dex")
                             ?: throw IllegalStateException("no classes.dex in APK")
-                        zip.getInputStream(entry).readBytes()
+                        zip.getInputStream(entry).use { input ->
+                            input.readBytesCapped(
+                                48 * 1024 * 1024, "classes.dex",
+                                "too large to browse here"
+                            )
+                        }
                     }
                 } else {
-                    file.readBytes()
+                    file.inputStream().use { input ->
+                        input.readBytesCapped(
+                            48 * 1024 * 1024, "DEX file",
+                            "too large to browse here"
+                        )
+                    }
                 }
                 withContext(Dispatchers.Main) { dex = DexFile(bytes) }
             } catch (e: Exception) {
