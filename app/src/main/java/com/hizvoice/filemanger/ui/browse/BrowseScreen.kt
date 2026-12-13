@@ -207,7 +207,20 @@ fun BrowseScreen(
     onToolsTabPinnedChange: (Boolean) -> Unit = {},
     // V1.5.1 Root tab: start at "/" with no categories home;
     // Back at "/" falls through to FilesApp (back to Browse).
-    startAtRoot: Boolean = false
+    startAtRoot: Boolean = false,
+    // V1.5.3: Move to Vault (selection bar, pill menu, chip
+    // sheet, Bookmarks) — FilesApp owns the vault overlay so a
+    // locked/not-set-up vault prompts first, then completes.
+    onMoveToVault: (List<File>) -> Unit = {},
+    // V1.5.3: false while a viewer/tool overlay covers Browse
+    // (player, photo, vault, …): Browse's BackHandler must not
+    // compete with the overlay's, or one Back could unwind the
+    // folder/category underneath instead of closing the viewer.
+    inputEnabled: Boolean = true,
+    // V1.5.3: bumped by FilesApp after an overlay mutated files
+    // (vault move, player/photo delete + undo) so the list
+    // underneath refreshes instead of showing stale entries.
+    externalRefreshNonce: Int = 0
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -689,12 +702,21 @@ fun BrowseScreen(
         categoryFilter != null || query.isNotBlank() ||
         navHistory.isNotEmpty() ||
         (!atHome && !(startAtRoot && currentDir.absolutePath == "/"))
-    BackHandler(enabled = canGoBack) { goBackOne() }
+    BackHandler(enabled = canGoBack && inputEnabled) { goBackOne() }
     // V1.5.0: Browse tab re-tap = one Back step (up one folder
     // in folder browsing). The nonce lives in FilesApp and
     // survives Browse leaving composition (tab switch, Settings,
     // player), so only a change seen by THIS composition counts
     // — returning to Browse must not fire a stale re-tap.
+    var lastExternalRefreshNonce by remember {
+        mutableIntStateOf(externalRefreshNonce)
+    }
+    LaunchedEffect(externalRefreshNonce) {
+        if (externalRefreshNonce != lastExternalRefreshNonce) {
+            lastExternalRefreshNonce = externalRefreshNonce
+            refresh()
+        }
+    }
     var lastRetapNonce by remember {
         mutableIntStateOf(retapBackNonce)
     }
@@ -924,6 +946,11 @@ fun BrowseScreen(
         // TASK-C
         onAddToHome = {
             showMessage(HomeShortcuts.requestPin(context, entry.file))
+        },
+        onMoveToVault = {
+            selected.clear()
+            pillEntry = null
+            onMoveToVault(listOf(entry.file))
         },
         onOpenLocation = {
             pushHistory()
@@ -1362,6 +1389,16 @@ fun BrowseScreen(
                                     onClear = { selected.clear() },
                                     onTools = { showSelectionTools = true },
                                     onBookmark = { bookmarkSelected() },
+                onMoveToVault = {
+                    val targets = selected.toList()
+                    selected.clear()
+                    onMoveToVault(targets)
+                },
+                                    onMoveToVault = {
+                                        val targets = selected.toList()
+                                        selected.clear()
+                                        onMoveToVault(targets)
+                                    },
                                     modifier = Modifier
                                         .align(Alignment.BottomCenter)
                                         .offset(y = selectionBarOffset)
@@ -2122,7 +2159,11 @@ fun BrowseScreen(
                 currentDir = target.parentFile ?: internalRoot
                 highlightPath = target.absolutePath
             },
-            onMessage = { showMessage(it) }
+            onMessage = { showMessage(it) },
+            onMoveToVault = { files ->
+                showBookmarks = false
+                onMoveToVault(files)
+            }
         )
         return
     }
@@ -2329,7 +2370,10 @@ internal data class RowActions(
     // V1.4.2: Open file location (parent folder + highlight).
     val onOpenLocation: () -> Unit = {},
     // TASK-C: pin to launcher home screen.
-    val onAddToHome: () -> Unit = {}
+    val onAddToHome: () -> Unit = {},
+    // V1.5.3: Move to Vault (files only; folders are skipped
+    // honestly by the vault move flow).
+    val onMoveToVault: () -> Unit = {}
 )
 
 @Composable
@@ -2865,6 +2909,11 @@ internal fun PillMenuOverlay(
                             onDismiss(); actions.onExtract()
                         }
                     }
+                    if (!entry.isDirectory) {
+                        PillItem("Vault") {
+                            onDismiss(); actions.onMoveToVault()
+                        }
+                    }
                     PillItem("More") {
                         onMore(entry)
                     }
@@ -2931,6 +2980,11 @@ internal fun ActionChipSheet(
                     ActionChip("Checksum") { onDismiss(); actions.onChecksum() }
                     ActionChip("Split/Merge") { onDismiss(); actions.onSplitMerge() }
                 }
+                if (!entry.isDirectory) {
+                    ActionChip("Move to Vault") {
+                        onDismiss(); actions.onMoveToVault()
+                    }
+                }
                 ActionChip("Compress") { onDismiss(); actions.onCompress() }
                 ActionChip("Bookmark") { onDismiss(); actions.onBookmark() }
                 ActionChip("Copy path") { onDismiss(); actions.onCopyPath() }
@@ -2995,6 +3049,7 @@ internal fun FloatingSelectionBar(
     onClear: () -> Unit,
     onTools: () -> Unit = {},
     onBookmark: () -> Unit = {},
+    onMoveToVault: () -> Unit = {},
     showCountBadge: Boolean = true,
     modifier: Modifier = Modifier
 ) {
@@ -3029,6 +3084,7 @@ internal fun FloatingSelectionBar(
                 PillItem("Cut") { onMove() }
                 PillItem("Share") { onShare() }
                 PillItem("Bookmark") { onBookmark() }
+                PillItem("Vault") { onMoveToVault() }
                 PillItem("Delete", destructive = true) { onDelete() }
                 PillItem("Dev") { onTools() }
                 PillItem("Close") { onClear() }

@@ -730,9 +730,52 @@ object Vault {
         plain.write((nameBytes.size shr 8) and 0xFF)
         plain.write(nameBytes)
         plain.write(src.readBytes())
-        val stored = "${System.currentTimeMillis()}-${src.name.hashCode()}.fvlt"
-        File(dir(context), stored).writeBytes(encrypt(password, plain.toByteArray()))
+        // V1.5.3: stored names must never collide — two files with
+        // the same name moved in the same millisecond (duplicate
+        // names are kept as separate vault items) previously
+        // overwrote each other. Write to a temp file, verify the
+        // encrypted header decrypts back to the original name,
+        // then rename into place; a failure leaves no partial item.
+        var stored: String
+        var dest: File
+        do {
+            stored = "${System.currentTimeMillis()}-" +
+                "${System.nanoTime()}-${src.name.hashCode()}.fvlt"
+            dest = File(dir(context), stored)
+        } while (dest.exists())
+        val tmp = File(dir(context), "$stored.tmp")
+        try {
+            tmp.writeBytes(encrypt(password, plain.toByteArray()))
+            check(decryptHeader(password, tmp) == src.name) {
+                "vault verify failed for ${src.name}"
+            }
+            check(tmp.renameTo(dest)) { "could not store ${src.name}" }
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        }
         return Item(stored, src.name, src.length())
+    }
+
+    /** Result of [moveIn]: the vault item + whether the original went. */
+    data class MoveResult(val item: Item, val originalRemoved: Boolean)
+
+    /**
+     * V1.5.3 Move to Vault: encrypt first (verified inside [add]),
+     * remove the original ONLY after the vault copy is safely
+     * stored. If the original cannot be removed (e.g. a root path
+     * the app cannot delete), the vault copy stays and
+     * [MoveResult.originalRemoved] is false so the UI can say so —
+     * never a state where both copies are gone.
+     */
+    fun moveIn(context: Context, password: CharArray, src: File): MoveResult {
+        val item = add(context, password, src)
+        val removed = try {
+            src.delete()
+        } catch (e: Exception) {
+            false
+        }
+        return MoveResult(item, removed)
     }
 
     fun extract(context: Context, password: CharArray, item: Item, destDir: File): File {

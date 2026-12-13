@@ -6,6 +6,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -37,6 +38,10 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.coroutines.launch
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -155,7 +160,32 @@ fun FilesApp(
     var openPdfFile by remember { mutableStateOf<File?>(null) }
     // V1.0.1: media opens carry a queue (list's media files in order)
     // plus the tapped start file, so playback advances track to track.
-    var openMedia by remember { mutableStateOf<Pair<List<File>, File>?>(null) }
+    // V1.5.3 player-foreground fix: the open player/photo queue
+    // is rememberSaveable (paths only), so an activity
+    // recreation (config change outside the manifest list,
+    // system dark-mode/font flip, …) restores the player
+    // instead of dropping to fresh Categories while the
+    // playback service + notification keep playing.
+    var mediaQueuePaths by rememberSaveable {
+        mutableStateOf<ArrayList<String>?>(null)
+    }
+    var mediaStartPath by rememberSaveable {
+        mutableStateOf<String?>(null)
+    }
+    val openMedia: Pair<List<File>, File>?
+        get() {
+            val paths = mediaQueuePaths ?: return null
+            val start = mediaStartPath ?: return null
+            return paths.map { File(it) } to File(start)
+        }
+    fun setOpenMedia(value: Pair<List<File>, File>?) {
+        mediaQueuePaths = value?.let {
+            ArrayList(it.first.map { f -> f.absolutePath })
+        }
+        mediaStartPath = value?.second?.absolutePath
+    }
+    // When the player was opened, for the stray-Back guard below.
+    var mediaOpenedAtMs by remember { mutableStateOf(0L) }
     var openPayloadFile by remember { mutableStateOf<File?>(null) }
     var installSplitFile by remember { mutableStateOf<File?>(null) }
     var openArchiveFile by remember { mutableStateOf<File?>(null) }
@@ -164,7 +194,31 @@ fun FilesApp(
     var archiveParentApk by remember { mutableStateOf<File?>(null) }
     var browseJumpDir by remember { mutableStateOf<File?>(null) }
     var browseJumpFile by remember { mutableStateOf<File?>(null) }
-    var openImage by remember { mutableStateOf<Pair<List<File>, File>?>(null) }
+    var imageQueuePaths by rememberSaveable {
+        mutableStateOf<ArrayList<String>?>(null)
+    }
+    var imageStartPath by rememberSaveable {
+        mutableStateOf<String?>(null)
+    }
+    val openImage: Pair<List<File>, File>?
+        get() {
+            val paths = imageQueuePaths ?: return null
+            val start = imageStartPath ?: return null
+            return paths.map { File(it) } to File(start)
+        }
+    fun setOpenImage(value: Pair<List<File>, File>?) {
+        imageQueuePaths = value?.let {
+            ArrayList(it.first.map { f -> f.absolutePath })
+        }
+        imageStartPath = value?.second?.absolutePath
+    }
+    // V1.5.3 Move to Vault request (Browse/Recent/Bookmarks):
+    // non-null shows the Vault overlay with these files pending.
+    var vaultMoveFiles by remember { mutableStateOf<List<File>?>(null) }
+    // V1.5.3: bumped after overlay file mutations so Browse /
+    // Recent underneath refresh (vault move, delete, undo).
+    var filesRefreshNonce by remember { mutableIntStateOf(0) }
+    val appScope = rememberCoroutineScope()
     var openStructuredFile by remember { mutableStateOf<File?>(null) }
     var openHexFile by remember { mutableStateOf<File?>(null) }
     var openDiff by remember { mutableStateOf<Pair<File, File>?>(null) }
@@ -180,11 +234,14 @@ fun FilesApp(
     val handlers = OpenHandlers(
         onText = { openTextFile = it },
         onPdf = { openPdfFile = it },
-        onMedia = { file, queue -> openMedia = queue to file },
+        onMedia = { file, queue ->
+            mediaOpenedAtMs = System.currentTimeMillis()
+            setOpenMedia(queue to file)
+        },
         onPayload = { openPayloadFile = it },
         onInstallSplit = { installSplitFile = it },
         onArchive = { archiveParentApk = null; openArchiveFile = it },
-        onImage = { file, queue -> openImage = queue to file },
+        onImage = { file, queue -> setOpenImage(queue to file) },
         onStructured = { openStructuredFile = it },
         onHex = { openHexFile = it },
         onCompare = { a, b -> openDiff = a to b },
@@ -265,14 +322,15 @@ fun FilesApp(
         val request = openPathRequest ?: return@LaunchedEffect
         val target = File(request.first)
         // Leave any open sub-screen so the shortcut lands visibly.
-        openTextFile = null; openPdfFile = null; openMedia = null
+        openTextFile = null; openPdfFile = null; setOpenMedia(null)
         openPayloadFile = null; installSplitFile = null
-        openArchiveFile = null; archiveParentApk = null; openImage = null
+        openArchiveFile = null; archiveParentApk = null; setOpenImage(null)
         openStructuredFile = null; openHexFile = null; openDiff = null
         openApkFile = null; openDbFile = null; openDevFile = null
         openDexFile = null; openApkEditFile = null
         openOfficeFile = null; openAxmlFile = null
         systemPage = null; showSettings = false; showNetwork = false
+        vaultMoveFiles = null
         showTools = false
         openConnection = null
         tab = Tab.BROWSE
@@ -284,7 +342,36 @@ fun FilesApp(
         onOpenPathConsumed()
     }
 
-    BackHandler(enabled = effectiveTab != Tab.BROWSE) {
+    // V1.5.3: computed before the Scaffold so the tab bar and
+    // the tab screens underneath can be input-gated while an
+    // overlay covers them (see overlay Box below).
+    val overlayOpen = openAxmlFile != null || openTextFile != null ||
+        openStructuredFile != null || openHexFile != null ||
+        openDiff != null || openPdfFile != null || openMedia != null ||
+        openPayloadFile != null || installSplitFile != null ||
+        openImage != null || openArchiveFile != null ||
+        openApkFile != null || openDbFile != null ||
+        openDevFile != null || openDexFile != null ||
+        openApkEditFile != null || openOfficeFile != null ||
+        systemPage != null || showSettings || openConnection != null ||
+        showNetwork || showTools || vaultMoveFiles != null
+
+    // V1.5.3 Undo snackbar (player/photo Delete): hosted above
+    // the overlay so it survives the player/photo closing.
+    fun showUndoSnackbar(message: String, undo: () -> Unit) {
+        appScope.launch {
+            val result = appSnackbarHostState.showSnackbar(
+                message = message,
+                actionLabel = "Undo",
+                duration = SnackbarDuration.Long
+            )
+            if (result == SnackbarResult.ActionPerformed) undo()
+        }
+    }
+
+    BackHandler(
+        enabled = effectiveTab != Tab.BROWSE && !overlayOpen
+    ) {
         tab = Tab.BROWSE
         barVisible = true
     }
@@ -292,7 +379,10 @@ fun FilesApp(
     Scaffold(
         bottomBar = {
             AnimatedVisibility(
-                visible = barVisible,
+                // V1.5.3: no tab bar under an overlay — it must
+                // not receive taps (a Browse re-tap underneath
+                // the player unwound the category to Categories).
+                visible = barVisible && !overlayOpen,
                 enter = slideInVertically(initialOffsetY = { it }),
                 exit = slideOutVertically(targetOffsetY = { it })
             ) {
@@ -341,7 +431,10 @@ fun FilesApp(
                         else showTools = true
                     },
                     toolsTabPinned = toolsTabPinned,
-                    onToolsTabPinnedChange = { applyToolsTabPinned(it) }
+                    onToolsTabPinnedChange = { applyToolsTabPinned(it) },
+                    onMoveToVault = { vaultMoveFiles = it },
+                    inputEnabled = !overlayOpen,
+                    externalRefreshNonce = filesRefreshNonce
                 )
                 // V1.5.1 Root tab: the same BrowseScreen starting
                 // at "/" (no categories home, no jumps). Only
@@ -362,7 +455,10 @@ fun FilesApp(
                     },
                     toolsTabPinned = toolsTabPinned,
                     onToolsTabPinnedChange = { applyToolsTabPinned(it) },
-                    startAtRoot = true
+                    startAtRoot = true,
+                    onMoveToVault = { vaultMoveFiles = it },
+                    inputEnabled = !overlayOpen,
+                    externalRefreshNonce = filesRefreshNonce
                 )
                 // key(nonce): a Recent/Clean re-tap bumps the
                 // nonce and the screen recomposes fresh at its
@@ -375,7 +471,10 @@ fun FilesApp(
                         onOpenLocation = { file ->
                             tab = Tab.BROWSE
                             browseJumpFile = file
-                        }
+                        },
+                        onMoveToVault = { vaultMoveFiles = it },
+                        inputEnabled = !overlayOpen,
+                        externalRefreshNonce = filesRefreshNonce
                     )
                 }
                 Tab.CLEAN -> key(cleanResetNonce) {
@@ -398,17 +497,9 @@ fun FilesApp(
                     onOpenSettings = { showSettings = true }
                 )
             }
-            // V1.5.0: the single auto-remount refusal summary.
-            // Offset above Browse's own snackbar/selection zone.
-            // If it fires while an early-return screen is open,
-            // showSnackbar queues and displays on return here.
-            SnackbarHost(
-                hostState = appSnackbarHostState,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 80.dp)
-            )
+            // V1.5.3: the app snackbar host moved above the
+            // overlay (end of this composable) so Undo and the
+            // root-remount summary show over viewer overlays.
         }
     }
     // V1.5.2 shared viewer back stack: every viewer/tool screen
@@ -420,19 +511,24 @@ fun FilesApp(
     // never fresh Home. Priority order matches the old
     // early-return order; overlay BackHandlers register after
     // Browse's, so they win while an overlay is open.
-    val overlayOpen = openAxmlFile != null || openTextFile != null ||
-        openStructuredFile != null || openHexFile != null ||
-        openDiff != null || openPdfFile != null || openMedia != null ||
-        openPayloadFile != null || installSplitFile != null ||
-        openImage != null || openArchiveFile != null ||
-        openApkFile != null || openDbFile != null ||
-        openDevFile != null || openDexFile != null ||
-        openApkEditFile != null || openOfficeFile != null ||
-        systemPage != null || showSettings || openConnection != null ||
-        showNetwork || showTools
     if (overlayOpen) Box(
         Modifier.fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            // V1.5.3 player-foreground fix: the overlay consumes
+            // every tap that its content does not, so nothing
+            // falls through to Browse/Recent/the tab bar composed
+            // underneath (V1.5.2 overlay back stack). A tap
+            // through to the tab bar fired a Browse re-tap =
+            // goBackOne() underneath the player, and Browse's
+            // own BackHandler competed with the player's — the
+            // player closed / unwound to Categories while the
+            // service kept playing in the notification.
+            .clickable(
+                interactionSource = remember {
+                    MutableInteractionSource()
+                },
+                indication = null
+            ) { }
     ) {
     if (openAxmlFile != null) {
         val axmlFile = openAxmlFile!!
@@ -507,12 +603,27 @@ fun FilesApp(
                 }
             )
         } else {
-        BackHandler { openMedia = null }
+        // Stray-Back guard: a Back dispatched in the first
+        // moments after opening (the opening tap/gesture still
+        // settling) must not instantly close the player; the
+        // player stays foreground while playing and background
+        // play happens only via Home/minimise/the menu toggle.
+        // The on-screen back button and Delete-last close are
+        // explicit taps and are not guarded.
+        BackHandler {
+            if (System.currentTimeMillis() - mediaOpenedAtMs > 400) {
+                setOpenMedia(null)
+            }
+        }
         PlayerScreen(
             queue = media.first,
             startFile = media.second,
-            onBack = { openMedia = null },
-            onOpenSettings = { showSettings = true }
+            onBack = { setOpenMedia(null) },
+            onOpenSettings = { showSettings = true },
+            onUndoSnackbar = { message, undo ->
+                showUndoSnackbar(message, undo)
+            },
+            onFilesChanged = { filesRefreshNonce++ }
         )
         }
     }
@@ -531,11 +642,15 @@ fun FilesApp(
 
     else if (openImage != null) {
         val image = openImage!!
-        BackHandler { openImage = null }
+        BackHandler { setOpenImage(null) }
         com.hizvoice.filemanger.ui.reader.ImageViewerScreen(
             queue = image.first,
             startFile = image.second,
-            onBack = { openImage = null }
+            onBack = { setOpenImage(null) },
+            onUndoSnackbar = { message, undo ->
+                showUndoSnackbar(message, undo)
+            },
+            onFilesChanged = { filesRefreshNonce++ }
         )
     }
 
@@ -625,6 +740,20 @@ fun FilesApp(
         BackHandler { openOfficeFile = null }
         com.hizvoice.filemanger.ui.heavy.OfficeScreen(
             file = officeFile, onBack = { openOfficeFile = null }
+        )
+    }
+
+    else if (vaultMoveFiles != null) {
+        // V1.5.3 Move to Vault: VaultScreen shows the unlock
+        // prompt (or setup when no vault exists), then runs the
+        // move with progress; Back returns to the exact
+        // folder/category/search/Recent underneath.
+        val pending = vaultMoveFiles!!
+        BackHandler { vaultMoveFiles = null }
+        com.hizvoice.filemanger.ui.heavy.VaultScreen(
+            onBack = { vaultMoveFiles = null },
+            pendingMoveFiles = pending,
+            onMoveDone = { filesRefreshNonce++ }
         )
     }
 
@@ -725,6 +854,17 @@ fun FilesApp(
         )
     }
 
+    }
+    // V1.5.3: app snackbar host above the overlay (Undo for
+    // player/photo Delete, root-remount refusal summary).
+    Box(modifier = Modifier.fillMaxSize()) {
+        SnackbarHost(
+            hostState = appSnackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 80.dp)
+        )
     }
 }
 

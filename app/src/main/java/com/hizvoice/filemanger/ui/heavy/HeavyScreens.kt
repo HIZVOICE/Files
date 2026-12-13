@@ -34,6 +34,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -144,6 +145,52 @@ private fun copyUriToCache(context: android.content.Context, uri: Uri): File? {
         context.contentResolver.openInputStream(uri)?.use { input ->
             dest.outputStream().use { input.copyTo(it) }
         }
+        dest
+    } catch (e: Exception) {
+        null
+    }
+}
+
+/**
+ * V1.5.3 vault Add files: copy a picked document into cache
+ * under its real display name (OpenableColumns), so the vault
+ * item keeps the original name instead of a pick-<ts>- prefix.
+ * Each pick gets its own cache folder, so duplicate names in
+ * one multi-pick never overwrite each other before encrypting.
+ */
+private fun copyPickedToCache(
+    context: android.content.Context,
+    uri: Uri
+): File? {
+    var displayName: String? = null
+    try {
+        context.contentResolver.query(
+            uri,
+            arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+            null, null, null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(
+                    android.provider.OpenableColumns.DISPLAY_NAME
+                )
+                if (idx >= 0) displayName = cursor.getString(idx)
+            }
+        }
+    } catch (e: Exception) {
+        // Fall through to the URI segment below.
+    }
+    val name = (displayName
+        ?: uri.lastPathSegment?.substringAfterLast('/')
+        ?: "picked").replace('/', '_').ifBlank { "picked" }
+    val dir = File(
+        context.cacheDir,
+        "vault-pick-${System.nanoTime()}"
+    ).apply { mkdirs() }
+    val dest = File(dir, name)
+    return try {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            dest.outputStream().use { input.copyTo(it) }
+        } ?: return null
         dest
     } catch (e: Exception) {
         null
@@ -1325,7 +1372,18 @@ private fun VaultCredentialEntry(
 }
 
 @Composable
-fun VaultScreen(onBack: () -> Unit) {
+fun VaultScreen(
+    onBack: () -> Unit,
+    // V1.5.3 Move to Vault from Browse/Recent/Bookmarks: files
+    // waiting to move in. The locked screen is the unlock prompt
+    // (PIN/pattern/password/fingerprint as configured) and the
+    // setup screen is the route when no vault exists yet; as
+    // soon as the vault is unlocked/created the move runs here
+    // with progress. Back before unlocking cancels the move —
+    // originals are untouched until each encrypt verifies.
+    pendingMoveFiles: List<File> = emptyList(),
+    onMoveDone: () -> Unit = {}
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val prefs = remember {
@@ -1364,6 +1422,11 @@ fun VaultScreen(onBack: () -> Unit) {
     }
     var bioOptInSetup by remember { mutableStateOf(false) }
     var changing by remember { mutableStateOf(false) }
+    // V1.5.3 add/move progress: (done, total, current name).
+    var transferProgress by remember {
+        mutableStateOf<Triple<Int, Int, String>?>(null)
+    }
+    var pendingMoveHandled by remember { mutableStateOf(false) }
     var changeType by remember { mutableStateOf(credType) }
     var changeEntry by remember { mutableStateOf("") }
     var changePending by remember { mutableStateOf<String?>(null) }
@@ -1694,23 +1757,106 @@ fun VaultScreen(onBack: () -> Unit) {
         }
     }
 
+    // V1.5.3: Add files picker (multi-select). Picked files are
+    // copied in encrypted; originals are untouched (that is the
+    // difference from Move to Vault). Real display names are
+    // kept, duplicate names become separate vault items.
     val addPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
         val pw = unlocked
-        if (uri != null && pw != null) scope.launch {
-            message = withContext(Dispatchers.IO) {
-                try {
-                    val picked = copyUriToCache(context, uri)
-                        ?: return@withContext "Could not read picked file"
-                    Vault.add(context, pw, picked)
-                    "Added ${picked.name} to vault (original untouched)"
-                } catch (e: Exception) {
-                    "Add failed: ${e.message}"
+        if (uris.isNotEmpty() && pw != null) scope.launch {
+            busy = true
+            var added = 0
+            var failed = 0
+            uris.forEachIndexed { index, uri ->
+                transferProgress = Triple(index, uris.size, "picked file ${index + 1}")
+                val ok = withContext(Dispatchers.IO) {
+                    try {
+                        val picked = copyPickedToCache(context, uri)
+                            ?: return@withContext false
+                        Vault.add(context, pw, picked)
+                        picked.delete()
+                        true
+                    } catch (e: Exception) {
+                        false
+                    }
                 }
+                if (ok) added++ else failed++
             }
+            transferProgress = null
+            busy = false
+            message = "Added $added file(s) to vault " +
+                "(originals untouched)" +
+                if (failed > 0) "; $failed could not be read" else ""
             refresh(pw)
         }
+    }
+
+    // V1.5.3: run the pending Move to Vault as soon as the vault
+    // is unlocked (or just created). Folders are skipped honestly
+    // (vault items are single files); an original is removed
+    // only after its encrypt verified inside Vault.moveIn.
+    LaunchedEffect(unlocked) {
+        val pw = unlocked ?: return@LaunchedEffect
+        if (pendingMoveFiles.isEmpty() || pendingMoveHandled) {
+            return@LaunchedEffect
+        }
+        pendingMoveHandled = true
+        busy = true
+        val existingNames = withContext(Dispatchers.IO) {
+            Vault.items(context, pw).map { it.originalName }.toSet()
+        }
+        var moved = 0
+        var keptOriginal = 0
+        var skippedFolders = 0
+        var failed = 0
+        var duplicates = 0
+        pendingMoveFiles.forEachIndexed { index, file ->
+            transferProgress = Triple(index, pendingMoveFiles.size, file.name)
+            when {
+                file.isDirectory -> skippedFolders++
+                !file.isFile -> failed++
+                else -> {
+                    if (file.name in existingNames) duplicates++
+                    val result = withContext(Dispatchers.IO) {
+                        try {
+                            Vault.moveIn(context, pw, file)
+                        } catch (e: Exception) {
+                            null
+                        }
+                    }
+                    when {
+                        result == null -> failed++
+                        result.originalRemoved -> moved++
+                        else -> keptOriginal++
+                    }
+                }
+            }
+        }
+        transferProgress = null
+        busy = false
+        message = buildString {
+            append("Moved $moved file(s) to vault")
+            if (duplicates > 0) {
+                append("; $duplicates duplicate name(s) kept as " +
+                    "separate vault items")
+            }
+            if (keptOriginal > 0) {
+                append("; $keptOriginal original(s) could not be " +
+                    "removed (vault copy is safe, original kept)")
+            }
+            if (skippedFolders > 0) {
+                append("; $skippedFolders folder(s) skipped " +
+                    "(vault holds files — compress a folder first)")
+            }
+            if (failed > 0) {
+                append("; $failed failed (originals untouched)")
+            }
+            append(". Back returns to where you were.")
+        }
+        refresh(pw)
+        onMoveDone()
     }
 
     Scaffold(topBar = { HeavyTopBar("Vault", onBack) }) { padding ->
@@ -1719,6 +1865,34 @@ fun VaultScreen(onBack: () -> Unit) {
                 .verticalScroll(rememberScrollState()).padding(16.dp)
         ) {
             val pw = unlocked
+            if (pendingMoveFiles.isNotEmpty() && !pendingMoveHandled) {
+                Text(
+                    if (exists) {
+                        "Unlock to move ${pendingMoveFiles.size} " +
+                            "item(s) into the vault. Originals are " +
+                            "removed only after each file is safely " +
+                            "encrypted."
+                    } else {
+                        "Set up your vault to move " +
+                            "${pendingMoveFiles.size} item(s) into it."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                )
+                Spacer(Modifier.height(12.dp))
+            }
+            transferProgress?.let { (done, total, name) ->
+                Text(
+                    "Encrypting ${done + 1} of $total: $name",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Spacer(Modifier.height(8.dp))
+                LinearProgressIndicator(
+                    progress = { if (total == 0) 0f else done.toFloat() / total },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(16.dp))
+            }
             if (pw == null) {
                 Text(
                     when {
@@ -1838,10 +2012,10 @@ fun VaultScreen(onBack: () -> Unit) {
                 }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PillButton("Add file", filled = true) {
+                    PillButton("Add files", filled = true, enabled = !busy) {
                         addPicker.launch(arrayOf("*/*"))
                     }
-                    PillButton("Lock") { lock() }
+                    PillButton("Lock", enabled = !busy) { lock() }
                 }
                 Spacer(Modifier.height(16.dp))
                 Row(

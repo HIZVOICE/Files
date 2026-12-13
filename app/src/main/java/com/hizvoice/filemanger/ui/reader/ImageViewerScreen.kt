@@ -76,7 +76,11 @@ fun isImageFile(file: File): Boolean =
 fun ImageViewerScreen(
     queue: List<File>,
     startFile: File,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    // V1.5.3: FilesApp-owned Undo snackbar + origin refresh
+    // (same Delete behaviour as the player).
+    onUndoSnackbar: (String, () -> Unit) -> Unit = { _, _ -> },
+    onFilesChanged: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -92,13 +96,57 @@ fun ImageViewerScreen(
     )
     val current = images.getOrNull(pagerState.currentPage) ?: startFile
     var showProperties by remember { mutableStateOf(false) }
-    var confirmDelete by remember { mutableStateOf(false) }
+    var viewerDisposed by remember { mutableStateOf(false) }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { viewerDisposed = true }
+    }
     var infoMessage by remember { mutableStateOf<String?>(null) }
     var showTools by remember { mutableStateOf(false) }
     // V1.5.1 bookmark toggle: keyed on the current image's path
     // so it reflects the image after swiping.
     var bookmarked by remember(current.absolutePath) {
         mutableStateOf(current.absolutePath in Settings.bookmarks(context))
+    }
+
+    // V1.5.3 Delete (existing bottom pill, aligned with the
+    // player): straight to the Recycle Bin, NO confirm dialog,
+    // Undo in the snackbar, advance to the next photo; deleting
+    // the last/only photo returns to the origin list.
+    fun deleteCurrent() {
+        val target = current
+        val deletedIndex = pagerState.currentPage
+        val isLast = deletedIndex >= images.lastIndex
+        images = images.filterIndexed { index, _ -> index != deletedIndex }
+        if (isLast) onBack()
+        // Otherwise the pager keeps the same page index, which
+        // is now the next photo.
+        scope.launch {
+            val trashed = withContext(Dispatchers.IO) {
+                TrashRepository.moveToTrashItem(target)
+            }
+            onFilesChanged()
+            if (trashed != null) {
+                onUndoSnackbar("Moved ${target.name} to Recycle Bin") {
+                    scope.launch {
+                        val restored = withContext(Dispatchers.IO) {
+                            TrashRepository.restore(trashed)
+                        }
+                        onFilesChanged()
+                        if (restored && !viewerDisposed) {
+                            val insertAt = deletedIndex
+                                .coerceIn(0, images.size)
+                            images = images.toMutableList()
+                                .apply { add(insertAt, target) }
+                            pagerState.scrollToPage(insertAt)
+                        }
+                    }
+                }
+            } else {
+                onUndoSnackbar(
+                    "Could not move ${target.name} to Recycle Bin"
+                ) { }
+            }
+        }
     }
 
     Scaffold(
@@ -166,7 +214,7 @@ fun ImageViewerScreen(
                 PillButton(
                     label = "Delete",
                     destructive = true,
-                    onClick = { confirmDelete = true }
+                    onClick = { deleteCurrent() }
                 )
                 PillButton(
                     label = "Properties",
@@ -226,38 +274,6 @@ fun ImageViewerScreen(
             confirmButton = {
                 TextButton(onClick = { showProperties = false }) {
                     Text("Close")
-                }
-            }
-        )
-    }
-
-    if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("Move to Trash?") },
-            text = { Text("\"${current.name}\" will move to the Trash.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmDelete = false
-                    val target = current
-                    scope.launch {
-                        val trashed = withContext(Dispatchers.IO) {
-                            TrashRepository.moveToTrash(listOf(target))
-                        }
-                        if (trashed > 0) {
-                            images = images.filter {
-                                it.absolutePath != target.absolutePath
-                            }
-                            if (images.isEmpty()) onBack()
-                        } else {
-                            infoMessage = "Delete failed"
-                        }
-                    }
-                }) { Text("Move") }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmDelete = false }) {
-                    Text("Cancel")
                 }
             }
         )

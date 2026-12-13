@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -70,6 +71,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -101,10 +103,12 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.media3.ui.PlayerView
 import com.hizvoice.filemanger.data.Settings
+import com.hizvoice.filemanger.data.TrashRepository
 import com.hizvoice.filemanger.media.PlaybackPositions
 import com.hizvoice.filemanger.media.PlaybackService
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
@@ -224,14 +228,30 @@ fun PlayerScreen(
     startFile: File,
     onBack: () -> Unit,
     // Kept for caller compatibility (V1.5.1 removed the gear).
-    onOpenSettings: (() -> Unit)? = null
+    onOpenSettings: (() -> Unit)? = null,
+    // V1.5.3 Delete: FilesApp owns the Undo snackbar (it must
+    // survive this screen closing when the last track is
+    // deleted) and the origin-list refresh nonce.
+    onUndoSnackbar: (String, () -> Unit) -> Unit = { _, _ -> },
+    onFilesChanged: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val activity = context as? Activity
 
-    val effectiveQueue = remember(queue, startFile) {
-        val base = queue.ifEmpty { listOf(startFile) }
-        if (base.any { it.absolutePath == startFile.absolutePath }) base else listOf(startFile)
+    // V1.5.3: state, not a plain remember — Delete removes the
+    // current track from the queue/up-next in place.
+    var effectiveQueue by remember(queue, startFile) {
+        mutableStateOf(
+            run {
+                val base = queue.ifEmpty { listOf(startFile) }
+                if (base.any { it.absolutePath == startFile.absolutePath }) {
+                    base
+                } else {
+                    listOf(startFile)
+                }
+            }
+        )
     }
     val queuePaths = remember(effectiveQueue) { effectiveQueue.map { it.absolutePath } }
     val targetIndex = remember(queuePaths, startFile) {
@@ -337,6 +357,13 @@ fun PlayerScreen(
     // Latest toggle value for dispose/lifecycle callbacks, which
     // are registered once and would otherwise capture a stale one.
     val backgroundPlayNow by rememberUpdatedState(backgroundPlay)
+    // V1.5.3: Undo after Delete resumes in-player only while
+    // this screen is still composed; after it closed (last
+    // track deleted) Undo just restores the file.
+    var playerDisposed by remember { mutableStateOf(false) }
+    DisposableEffect(Unit) {
+        onDispose { playerDisposed = true }
+    }
 
     // Load (or adopt) the queue in the service player. If the service
     // already holds this exact queue (playing in background), keep it
@@ -593,6 +620,91 @@ fun PlayerScreen(
             player.seekTo(0)
         } else {
             player.seekToPreviousMediaItem()
+        }
+    }
+
+    // V1.5.3 Delete (bottom-center, audio + video): straight to
+    // the Recycle Bin, NO confirm dialog (Hizvoice: the bin
+    // makes mistakes recoverable), Undo in the snackbar. The
+    // queue advances to the next track auto-playing; deleting
+    // the last/only track stops and returns to the origin list.
+    fun deleteCurrent() {
+        val target = currentFile
+        val deletedIndex = currentIndex
+        val positionAtDelete = player.currentPosition
+        val timeline = player.currentTimeline
+        val nextIndex = if (timeline.isEmpty) {
+            C.INDEX_UNSET
+        } else {
+            timeline.getNextWindowIndex(deletedIndex, repeatMode, shuffle)
+        }
+        val isLast = nextIndex == C.INDEX_UNSET
+        // Remove from the service queue first so playback hands
+        // over cleanly, then trash the file off the main thread.
+        try {
+            player.removeMediaItem(deletedIndex)
+        } catch (_: Exception) {
+            // Controller may already be gone; trashing still runs.
+        }
+        effectiveQueue = effectiveQueue.filterIndexed { index, _ ->
+            index != deletedIndex
+        }
+        if (isLast) {
+            player.stop()
+            onBack()
+        } else {
+            val adjustedNext =
+                if (nextIndex > deletedIndex) nextIndex - 1 else nextIndex
+            currentIndex = adjustedNext
+            if (adjustedNext in effectiveQueue.indices) {
+                player.seekTo(
+                    adjustedNext,
+                    savedPosition(effectiveQueue[adjustedNext])
+                )
+            }
+            player.play()
+        }
+        scope.launch {
+            val trashed = withContext(Dispatchers.IO) {
+                TrashRepository.moveToTrashItem(target)
+            }
+            onFilesChanged()
+            if (trashed != null) {
+                onUndoSnackbar("Moved ${target.name} to Recycle Bin") {
+                    scope.launch {
+                        val restored = withContext(Dispatchers.IO) {
+                            TrashRepository.restore(trashed)
+                        }
+                        onFilesChanged()
+                        if (restored && !playerDisposed &&
+                            effectiveQueue.isNotEmpty()
+                        ) {
+                            // Resume where it was: re-insert into
+                            // queue + service at the same index.
+                            val insertAt = deletedIndex
+                                .coerceIn(0, effectiveQueue.size)
+                            effectiveQueue = effectiveQueue
+                                .toMutableList()
+                                .apply { add(insertAt, target) }
+                            try {
+                                player.addMediaItem(
+                                    insertAt,
+                                    buildMediaItem(target, withArtwork = true)
+                                )
+                                player.seekTo(insertAt, positionAtDelete)
+                                player.play()
+                                currentIndex = insertAt
+                            } catch (_: Exception) {
+                                // File is restored either way.
+                            }
+                        }
+                    }
+                }
+            } else {
+                onUndoSnackbar(
+                    "Could not move ${target.name} to Recycle Bin"
+                ) { }
+            }
         }
     }
 
@@ -863,6 +975,36 @@ fun PlayerScreen(
                             )
                         }
                         Spacer(modifier = Modifier.weight(1f))
+                    }
+
+                    // V1.5.3 Delete, bottom-center (audio +
+                    // video): no confirm, straight to Recycle
+                    // Bin with Undo (see deleteCurrent).
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement =
+                            androidx.compose.foundation.layout
+                                .Arrangement.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = { deleteCurrent() },
+                            colors = androidx.compose.material3
+                                .ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme
+                                        .colorScheme.errorContainer,
+                                    contentColor = MaterialTheme
+                                        .colorScheme.onErrorContainer
+                                )
+                        ) {
+                            Icon(
+                                Icons.Filled.Delete,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.size(6.dp))
+                            Text("Delete")
+                        }
                     }
 
                     // Bottom-right cluster (V1.5.1) near the

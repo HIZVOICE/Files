@@ -97,7 +97,12 @@ import kotlinx.coroutines.withContext
 fun RecentScreen(
     handlers: OpenHandlers,
     onBarVisibilityChange: (Boolean) -> Unit = {},
-    onOpenLocation: (File) -> Unit = {}
+    onOpenLocation: (File) -> Unit = {},
+    // V1.5.3: Move to Vault + overlay input gating + external
+    // refresh (see BrowseScreen).
+    onMoveToVault: (List<File>) -> Unit = {},
+    inputEnabled: Boolean = true,
+    externalRefreshNonce: Int = 0
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -171,6 +176,16 @@ fun RecentScreen(
         refreshKey++
     }
 
+    var lastExternalRefreshNonce by remember {
+        mutableIntStateOf(externalRefreshNonce)
+    }
+    LaunchedEffect(externalRefreshNonce) {
+        if (externalRefreshNonce != lastExternalRefreshNonce) {
+            lastExternalRefreshNonce = externalRefreshNonce
+            refresh()
+        }
+    }
+
     LaunchedEffect(pasteTask?.id, pasteTask?.status) {
         val task = pasteTask ?: return@LaunchedEffect
         if (task.isRunning || pasteHandledTaskId == task.id) {
@@ -234,7 +249,10 @@ fun RecentScreen(
         loadedKey = entriesKey
     }
 
-    BackHandler(enabled = pillEntry != null || selected.isNotEmpty()) {
+    BackHandler(
+        enabled = inputEnabled &&
+            (pillEntry != null || selected.isNotEmpty())
+    ) {
         if (pillEntry != null) pillEntry = null else selected.clear()
     }
 
@@ -354,6 +372,11 @@ fun RecentScreen(
             }
         },
         onCopyPath = { copyPathToClipboard(context, entry.file.absolutePath) },
+        onMoveToVault = {
+            selected.clear()
+            pillEntry = null
+            onMoveToVault(listOf(entry.file))
+        },
         onOpenLocation = { onOpenLocation(entry.file) }
     )
 
@@ -571,6 +594,11 @@ fun RecentScreen(
                     onDelete = { deleteTargets = selected.toList() },
                     onClear = { selected.clear() },
                     onBookmark = { bookmarkSelected() },
+                    onMoveToVault = {
+                        val targets = selected.toList()
+                        selected.clear()
+                        onMoveToVault(targets)
+                    },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .offset(y = selectionBarOffset)

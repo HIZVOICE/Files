@@ -59,7 +59,9 @@ fun BookmarksScreen(
     onBack: () -> Unit,
     onOpenFolder: (File) -> Unit,
     onOpenLocation: (File) -> Unit,
-    onMessage: (String) -> Unit
+    onMessage: (String) -> Unit,
+    // V1.5.3: Move to Vault from the pill menu / chip sheet.
+    onMoveToVault: (List<File>) -> Unit = {}
 ) {
     val context = LocalContext.current
     var bookmarks by remember { mutableStateOf(Settings.bookmarks(context)) }
@@ -136,6 +138,14 @@ fun BookmarksScreen(
                 com.hizvoice.filemanger.system.HomeShortcuts
                     .requestPin(context, entry.file)
             )
+        },
+        onMoveToVault = {
+            pillEntry = null
+            // Bookmark is left in place: if the vault move is
+            // cancelled at unlock the file (and bookmark) stay
+            // valid; after a completed move the bookmark simply
+            // points at a missing path and can be removed here.
+            onMoveToVault(listOf(entry.file))
         },
         onOpenLocation = { onOpenLocation(entry.file) }
     )

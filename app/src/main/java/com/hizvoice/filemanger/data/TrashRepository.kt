@@ -149,6 +149,28 @@ object TrashRepository {
         }
     }
 
+    /**
+     * V1.5.3: move one file into the bin and return its entry,
+     * so player/photo Delete can offer Undo (restore) in a
+     * snackbar. Null when the file could not be trashed.
+     */
+    fun moveToTrashItem(file: File): TrashItem? {
+        if (!file.exists()) return null
+        if (file.absolutePath.startsWith(trashDir().absolutePath)) return null
+        trashDir().mkdirs()
+        val id = "${System.currentTimeMillis()}_u__${sanitize(file.name)}"
+        val dest = File(trashDir(), id)
+        val size = totalSize(file)
+        val isDir = file.isDirectory
+        if (!moveFile(file, dest)) return null
+        val item = TrashItem(
+            id, dest, file.absolutePath,
+            System.currentTimeMillis(), size, isDir
+        )
+        writeMeta(readMeta() + item)
+        return item
+    }
+
     /** Moves [files] into the bin. Returns how many were trashed. */
     fun moveToTrash(files: List<File>): Int {
         if (files.isEmpty()) return 0
