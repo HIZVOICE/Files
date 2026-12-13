@@ -6,13 +6,12 @@ import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
-import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.hizvoice.filemanger.MainActivity
@@ -164,42 +163,27 @@ internal object PlaybackHistory {
  * screen pauses on leave/app-background only when the user has
  * turned background play off in the player's ⋮ menu.
  *
- * V1.5.7: the queue error state machine lives HERE, not in the
- * player screen, so every surface shares it — main queue, vault
- * queue, background playback, notification next/previous (which
- * seek the session player directly and bypass the screen),
- * swipe gestures and Up-next taps (which arrive as seeks).
- * Rules are in [QueueNavigation]: retry the same item once with
- * a fresh prepare before declaring it unplayable; manual arrival
- * stops on a confirmed failure instead of cascade-skipping;
- * auto arrival may skip confirmed-unplayable items, bounded;
- * an audio-codec failure on a video item retries video-only
- * with an honest note instead of skipping the whole video.
- * One toast at a time, always replacing the previous.
+ * V1.5.8: there is NO decoder-error handling here (or in the
+ * player screen) anymore. The old overlay/auto-skip was a
+ * leftover from before the NextLib FFmpeg decoders played
+ * AVI/AC3, and it fired falsely on normal MP4s — V1.5.6
+ * cascade-skipped good files, V1.5.7's stop+seek+prepare
+ * retry stopped a playing file under an error overlay. Now:
+ * no overlay, no auto-skip, no stop-on-error, no skip toast,
+ * on any surface (main queue, vault queue, background,
+ * notification next/previous, swipe, Up-next). The only
+ * error shown is a genuine file-missing/read failure
+ * (QueueNavigation.isFileReadError). Manual Next/Previous
+ * move exactly one step; Play/Next after a stall re-prepares
+ * (ForwardingPlayer below) without stop+seek.
  */
 @UnstableApi
 class PlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
+    private var exoPlayer: ExoPlayer? = null
     private val handler = Handler(Looper.getMainLooper())
 
-    // ---- V1.5.7 error state machine state ----
-    /** How playback arrived at the current item. */
-    private var arrival = QueueNavigation.Arrival.MANUAL
-    /** Arrival to apply to the next transition (our own seeks). */
-    private var pendingArrival: QueueNavigation.Arrival? = null
-    /** Media id that already used its fresh-prepare retry. */
-    private var retriedMediaId: String? = null
-    /** Position the retried item errored at (progress clears it). */
-    private var retriedAtPositionMs = 0L
-    /** Confirmed-unplayable skips in the current auto chain. */
-    private var consecutiveAutoSkips = 0
-    /** Media ids confirmed unplayable in the current auto chain. */
-    private val badMediaIds = mutableSetOf<String>()
-    /** Media id currently playing with its audio track disabled. */
-    private var audioDisabledMediaId: String? = null
-    /** Re-entry guard while an error decision is being applied. */
-    private var handlingError = false
     /** The one live toast; a new message replaces it, never stacks. */
     private var liveToast: Toast? = null
     // Last known item/position, so a transition saves the item
@@ -215,26 +199,7 @@ class PlaybackService : MediaSessionService() {
         override fun run() {
             savePosition()
             syncContinuePlay()
-            clearRetryOnProgress()
             handler.postDelayed(this, 1000)
-        }
-    }
-
-    /**
-     * An item that recovered and then played well past the point
-     * it errored at earns a fresh retry if it ever errors again;
-     * an item that errors, retries, and errors again at the same
-     * spot does not loop.
-     */
-    private fun clearRetryOnProgress() {
-        val player = mediaSession?.player ?: return
-        val mediaId = player.currentMediaItem?.mediaId ?: return
-        if (retriedMediaId == mediaId && player.isPlaying &&
-            player.currentPosition > retriedAtPositionMs + 5000
-        ) {
-            retriedMediaId = null
-            consecutiveAutoSkips = 0
-            badMediaIds.clear()
         }
     }
 
@@ -259,196 +224,29 @@ class PlaybackService : MediaSessionService() {
     }
 
     /**
-     * Fresh prepare of [index] at [positionMs]: stop() first so
-     * the previous item's decoders are fully released before the
-     * next item initialises its own (a half-released codec is
-     * how one bad item poisoned the items after it), then seek,
-     * prepare, and play if playback was intended.
+     * The only playback error ever shown: the file is missing
+     * or unreadable. Every other error is ignored here — no
+     * overlay, no skip, no stop, no toast (see class doc).
+     * The player itself halts on an error; Play/Next re-prepare
+     * it (ForwardingPlayer in onCreate), so recovery is always
+     * one manual tap and never a cascade.
      */
-    private fun freshPrepare(
-        player: Player,
-        index: Int,
-        positionMs: Long,
-        play: Boolean
-    ) {
-        player.stop()
-        player.seekTo(index, positionMs.coerceAtLeast(0L))
-        player.prepare()
-        if (play) player.play()
-    }
-
-    /** Resume position for a skip target, honouring the toggle. */
-    private fun resumePositionFor(player: Player, index: Int): Long {
-        val path = player.getMediaItemAt(index).mediaId
-        if (path.isEmpty() || "/vault-tmp/" in path) return 0L
-        return if (Settings.resumePosition(this)) {
-            PlaybackPositions.get(this, File(path))
-        } else {
-            0L
-        }
-    }
-
-    /** Upcoming indices in playback order, minus confirmed-bad. */
-    private fun skipCandidates(player: Player): List<Int> {
-        val timeline = player.currentTimeline
-        if (timeline.isEmpty) return emptyList()
-        val result = mutableListOf<Int>()
-        var next = timeline.getNextWindowIndex(
-            player.currentMediaItemIndex,
-            player.repeatMode,
-            player.shuffleModeEnabled
-        )
-        var steps = 0
-        while (next != C.INDEX_UNSET && steps < player.mediaItemCount) {
-            val mediaId = player.getMediaItemAt(next).mediaId
-            if (mediaId !in badMediaIds &&
-                next != player.currentMediaItemIndex
-            ) {
-                result.add(next)
-            }
-            next = timeline.getNextWindowIndex(
-                next, player.repeatMode, player.shuffleModeEnabled
-            )
-            steps++
-        }
-        return result
-    }
-
     private fun onPlayerError(player: Player, error: PlaybackException) {
-        if (handlingError) return
-        val failedIndex = player.currentMediaItemIndex
-        val mediaId = player.currentMediaItem?.mediaId ?: return
-        val name = displayName(player)
-        val wasPlayWhenReady = player.playWhenReady
-        val errorPositionMs = player.currentPosition.coerceAtLeast(0L)
-        handlingError = true
-        try {
-            val decision = QueueNavigation.decideOnError(
-                arrival = arrival,
-                alreadyRetried = retriedMediaId == mediaId,
-                consecutiveAutoSkips = consecutiveAutoSkips,
-                skipCandidates = skipCandidates(player)
+        val path = player.currentMediaItem?.mediaId ?: return
+        val file = File(path)
+        if (!QueueNavigation.isFileReadError(
+                error.errorCode, file.exists(), file.canRead()
             )
-            when (decision) {
-                QueueNavigation.ErrorDecision.Retry -> {
-                    // Fresh prepare of the SAME item. A transient
-                    // or stale decoder error (the cascade trigger)
-                    // recovers here; nothing is marked or skipped.
-                    retriedMediaId = mediaId
-                    retriedAtPositionMs = errorPositionMs
-                    pendingArrival = arrival
-                    freshPrepare(
-                        player, failedIndex,
-                        if (errorPositionMs < 2000) 0L else errorPositionMs,
-                        wasPlayWhenReady
-                    )
-                }
-                QueueNavigation.ErrorDecision.Stop -> {
-                    if (!tryVideoOnlyFallback(
-                            player, error, failedIndex, mediaId,
-                            errorPositionMs, wasPlayWhenReady, name
-                        )
-                    ) {
-                        badMediaIds.add(mediaId)
-                        player.pause()
-                        showToast(
-                            if (arrival ==
-                                QueueNavigation.Arrival.AUTO &&
-                                consecutiveAutoSkips > 0
-                            ) {
-                                "Stopped — several files in a row " +
-                                    "could not be played"
-                            } else {
-                                "Could not play $name — codec not " +
-                                    "supported by the built-in player"
-                            }
-                        )
-                    }
-                }
-                is QueueNavigation.ErrorDecision.SkipTo -> {
-                    if (!tryVideoOnlyFallback(
-                            player, error, failedIndex, mediaId,
-                            errorPositionMs, wasPlayWhenReady, name
-                        )
-                    ) {
-                        badMediaIds.add(mediaId)
-                        consecutiveAutoSkips++
-                        pendingArrival = QueueNavigation.Arrival.AUTO
-                        showToast(
-                            "Skipped $name — codec not supported " +
-                                "by the built-in player"
-                        )
-                        freshPrepare(
-                            player, decision.index,
-                            resumePositionFor(player, decision.index),
-                            wasPlayWhenReady
-                        )
-                    }
-                }
-            }
-        } finally {
-            handlingError = false
+        ) {
+            return
         }
-    }
-
-    /**
-     * Never skip a whole video for its audio codec: if the
-     * confirmed failure came from the audio track and a video
-     * track exists, disable audio for this item and fresh-prepare
-     * it video-only, with an honest note. Returns true when the
-     * fallback was applied (the caller must not skip/stop).
-     * The audio track is re-enabled on the next item transition.
-     */
-    private fun tryVideoOnlyFallback(
-        player: Player,
-        error: PlaybackException,
-        failedIndex: Int,
-        mediaId: String,
-        errorPositionMs: Long,
-        wasPlayWhenReady: Boolean,
-        name: String
-    ): Boolean {
-        if (audioDisabledMediaId == mediaId) return false
-        val causeClassNames = mutableListOf<String>()
-        val causeMimeTypes = mutableListOf<String>()
-        var cause: Throwable? = error
-        while (cause != null) {
-            causeClassNames.add(cause.javaClass.name)
-            if (cause is MediaCodecRenderer
-                .DecoderInitializationException
-            ) {
-                cause.mimeType?.let { causeMimeTypes.add(it) }
-            }
-            cause = cause.cause
-        }
-        val tracks = player.currentTracks
-        val audioOnly = QueueNavigation.isAudioOnlyFailure(
-            causeClassNames = causeClassNames,
-            causeMimeTypes = causeMimeTypes,
-            hasVideoTrack = tracks.groups.any {
-                it.type == C.TRACK_TYPE_VIDEO
-            },
-            hasAudioTrack = tracks.groups.any {
-                it.type == C.TRACK_TYPE_AUDIO
-            }
-        )
-        if (!audioOnly) return false
-        audioDisabledMediaId = mediaId
-        player.trackSelectionParameters =
-            player.trackSelectionParameters.buildUpon()
-                .setDisabledTrackTypes(setOf(C.TRACK_TYPE_AUDIO))
-                .build()
-        pendingArrival = arrival
         showToast(
-            "Audio codec not supported in $name — " +
-                "playing video without sound"
+            if (file.exists()) {
+                "Could not read ${displayName(player)}"
+            } else {
+                "File not found: ${displayName(player)}"
+            }
         )
-        freshPrepare(
-            player, failedIndex,
-            if (errorPositionMs < 2000) 0L else errorPositionMs,
-            wasPlayWhenReady
-        )
-        return true
     }
 
     /**
@@ -463,7 +261,7 @@ class PlaybackService : MediaSessionService() {
      * final second of a track may miss that track's end.
      */
     private fun syncContinuePlay() {
-        val player = mediaSession?.player as? ExoPlayer ?: return
+        val player = exoPlayer ?: return
         val path = player.currentMediaItem?.mediaId ?: return
         val isAudio = File(path).extension.lowercase() in
             setOf("mp3", "flac", "wav", "ogg", "m4a", "aac", "opus")
@@ -480,6 +278,7 @@ class PlaybackService : MediaSessionService() {
         val player = ExoPlayer.Builder(this)
             .setRenderersFactory(FilesRenderersFactory(this))
             .build()
+        exoPlayer = player
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (!isPlaying) savePosition()
@@ -492,51 +291,15 @@ class PlaybackService : MediaSessionService() {
                 // Save the item being left, not the new item at 0.
                 saveLastKnownPosition()
                 val newMediaId = mediaItem?.mediaId
-                // Our own retry/skip seeks carry their arrival;
-                // every other seek (Next/Previous buttons, swipe,
-                // Up-next tap, notification next/previous, opening
-                // a queue, Delete/Vault advance) is a manual
-                // selection and must never cascade-skip. Natural
-                // completion is the only auto arrival.
-                arrival = pendingArrival ?: when (reason) {
-                    Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ->
-                        QueueNavigation.Arrival.AUTO
-                    else -> QueueNavigation.Arrival.MANUAL
-                }
-                pendingArrival = null
-                if (newMediaId != null &&
-                    newMediaId != audioDisabledMediaId &&
-                    audioDisabledMediaId != null
-                ) {
-                    // Video-only fallback was for the previous
-                    // item only; the next item gets its audio back.
-                    audioDisabledMediaId = null
-                    player.trackSelectionParameters =
-                        player.trackSelectionParameters.buildUpon()
-                            .setDisabledTrackTypes(emptySet())
-                            .build()
-                }
-                if (arrival == QueueNavigation.Arrival.MANUAL) {
-                    // Manual selection clears all error/skip state:
-                    // the chosen item gets a clean attempt.
-                    consecutiveAutoSkips = 0
-                    badMediaIds.clear()
-                    if (retriedMediaId != newMediaId) {
-                        retriedMediaId = null
-                    }
-                }
                 lastMediaId = newMediaId
                 lastPositionMs = player.currentPosition.coerceAtLeast(0L)
                 lastDurationMs = player.duration
                 // Resume position for the new item (auto-advance,
                 // notification next, Delete advance — manual jumps
                 // already seeked there, seeking again to the same
-                // spot is harmless). Done here, not in the screen,
-                // so the seek carries its arrival with it instead
-                // of looking like a manual scrub. Guarded against
-                // seeking to/past the end, which would instantly
-                // complete and roll into the next item — one of
-                // the ways track numbers jumped in the cascade.
+                // spot is harmless). Guarded against seeking
+                // to/past the end, which would instantly complete
+                // and roll into the next item.
                 if (reason !=
                     Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT &&
                     newMediaId != null &&
@@ -551,41 +314,8 @@ class PlaybackService : MediaSessionService() {
                         (duration <= 0 || saved < duration - 3000) &&
                         player.currentPosition < 1500
                     ) {
-                        pendingArrival = arrival
                         player.seekTo(saved)
                     }
-                }
-            }
-
-            override fun onPositionDiscontinuity(
-                oldPosition: Player.PositionInfo,
-                newPosition: Player.PositionInfo,
-                reason: Int
-            ) {
-                // A manual seek inside the same item (scrub, or
-                // pressing Play again on a stopped error item via
-                // the screen's fresh prepare) also clears the
-                // retry mark — but our own retry/skip seeks must
-                // not, or the retry would loop forever.
-                if (reason != Player.DISCONTINUITY_REASON_SEEK) return
-                if (oldPosition.mediaItemIndex !=
-                    newPosition.mediaItemIndex
-                ) {
-                    return
-                }
-                val pending = pendingArrival
-                if (pending != null) {
-                    // Our own same-item retry / video-only seek:
-                    // consume the pending arrival here (no media
-                    // item transition fires for the same item) and
-                    // keep the retry mark, or it would loop.
-                    arrival = pending
-                    pendingArrival = null
-                } else {
-                    arrival = QueueNavigation.Arrival.MANUAL
-                    consecutiveAutoSkips = 0
-                    badMediaIds.clear()
-                    retriedMediaId = null
                 }
             }
 
@@ -593,13 +323,50 @@ class PlaybackService : MediaSessionService() {
                 onPlayerError(player, error)
             }
         })
+        // V1.5.8 recovery without the removed error handling:
+        // after any player error the player sits in STATE_IDLE
+        // and play()/seek alone do not restart it — prepare()
+        // must be called. Wrapping the session player makes
+        // every surface recover the same way with one manual
+        // tap: screen Play/Next/Previous, swipe, Up-next and
+        // the notification controls (which bypass the screen).
+        // No stop+seek+prepare (the V1.5.7 regression), no
+        // automatic retry, no skip: prepare() only, and only
+        // when the user actually pressed something.
+        // prepare() outside STATE_IDLE is a no-op.
+        val sessionPlayer = object : ForwardingPlayer(player) {
+            override fun play() {
+                if (playerError != null) prepare()
+                super.play()
+            }
+
+            override fun seekToNextMediaItem() {
+                super.seekToNextMediaItem()
+                prepare()
+            }
+
+            override fun seekToPreviousMediaItem() {
+                super.seekToPreviousMediaItem()
+                prepare()
+            }
+
+            override fun seekToNext() {
+                super.seekToNext()
+                prepare()
+            }
+
+            override fun seekToPrevious() {
+                super.seekToPrevious()
+                prepare()
+            }
+        }
         val sessionActivity = PendingIntent.getActivity(
             this,
             0,
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        mediaSession = MediaSession.Builder(this, player)
+        mediaSession = MediaSession.Builder(this, sessionPlayer)
             .setSessionActivity(sessionActivity)
             .build()
         // MediaSessionService posts the default media notification
@@ -619,6 +386,7 @@ class PlaybackService : MediaSessionService() {
             release()
         }
         mediaSession = null
+        exoPlayer = null
         super.onDestroy()
     }
 

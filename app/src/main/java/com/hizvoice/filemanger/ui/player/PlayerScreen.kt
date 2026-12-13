@@ -248,7 +248,7 @@ private fun ToggleMenuItem(
  * V1.5.5 gestures (audio + video): double-tap left/right
  * seeks -/+10s with an accumulating overlay (20s, 30s… on
  * repeat taps), swipe left/right jumps next/previous track
- * (bad-track skipping preserved), swipe up still opens Up
+ * (exactly one track; nothing auto-skips), swipe up opens Up
  * next, single tap still toggles controls (Compose delays it
  * by the double-tap window so the two never both fire). The
  * gesture layer sits below the controls, so buttons and the
@@ -383,17 +383,13 @@ fun PlayerScreen(
     var showQueue by remember { mutableStateOf(false) }
     var durations by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var timelineVersion by remember { mutableIntStateOf(0) }
-    // Honest playback errors (V1.0.6): a decoder/extractor failure
-    // must not stall silently. V1.5.7: this screen only DISPLAYS
-    // the error — retry/skip/stop decisions live in
-    // PlaybackService's state machine (see QueueNavigation), so
-    // background/notification/vault playback behave identically
-    // and a manual Next can never cascade-skip good files.
-    var playbackError by remember { mutableStateOf<String?>(null) }
-    // V1.5.7: video playing without a supported audio track
-    // (audio codec unsupported, or the service's video-only
-    // fallback) — shown as a note, never a skip.
-    var audioNote by remember { mutableStateOf<String?>(null) }
+    // V1.5.8: the ONLY playback error shown is a genuine
+    // file-missing/read failure. The decoder-error overlay,
+    // auto-skip and stop-on-error handling are removed
+    // entirely (leftover from before NextLib FFmpeg played
+    // AVI/AC3; it fired falsely on normal MP4s). No audio
+    // note either. See QueueNavigation / PlaybackService.
+    var fileError by remember { mutableStateOf<String?>(null) }
     // Seek bar state, polled from the player.
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
@@ -457,11 +453,17 @@ fun PlayerScreen(
             if (p.currentMediaItemIndex != targetIndex ||
                 p.playerError != null
             ) {
-                // Manual selection (or re-opening a stopped error
-                // item): fresh prepare, clean error state.
-                playbackError = null
-                p.stop()
-                p.seekTo(targetIndex, savedPosition(effectiveQueue[targetIndex]))
+                // Manual selection (or re-opening after a stall):
+                // seek + prepare, NO stop() — the V1.5.7
+                // stop+seek+prepare broke decoder init on a
+                // playing file. Same index keeps its position.
+                fileError = null
+                if (p.currentMediaItemIndex != targetIndex) {
+                    p.seekTo(
+                        targetIndex,
+                        savedPosition(effectiveQueue[targetIndex])
+                    )
+                }
                 p.prepare()
             }
             p.play()
@@ -493,8 +495,7 @@ fun PlayerScreen(
         val p = player ?: return@DisposableEffect onDispose { }
         val listener = object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                playbackError = null
-                audioNote = null
+                fileError = null
                 currentIndex = p.currentMediaItemIndex
                 positionMs = 0L
             }
@@ -508,40 +509,35 @@ fun PlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                // Display only. The service retries the same item
-                // once with a fresh prepare (BUFFERING clears this
-                // text again), stops on a manual selection, or
-                // bounded-skips on auto-advance — never a cascade
-                // from here, and no toast from here (the service
-                // shows the single replacing toast).
-                playbackError = when (error.errorCode) {
-                    PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
-                    PlaybackException.ERROR_CODE_DECODING_FAILED,
-                    PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ->
-                        "This file's codec is not supported by the " +
-                            "built-in player (${error.errorCodeName}). " +
-                            "Try Open with for another player."
-                    PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
-                    PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ->
-                        "This container format is not supported by " +
-                            "the built-in player " +
-                            "(${error.errorCodeName}). " +
-                            "Try Open with for another player."
-                    else ->
-                        "Playback failed (${error.errorCodeName}). " +
-                            "Try Open with for another player."
+                // Genuine file-missing/read failure only. Every
+                // other error shows nothing and changes nothing:
+                // no overlay, no skip, no stop, no toast.
+                val path = p.currentMediaItem?.mediaId.orEmpty()
+                val file = File(path)
+                fileError = if (QueueNavigation.isFileReadError(
+                        error.errorCode, file.exists(), file.canRead()
+                    )
+                ) {
+                    when {
+                        vaultMode ->
+                            "Could not read this Vault item."
+                        file.exists() ->
+                            "Could not read ${file.name}."
+                        else ->
+                            "File not found: ${file.name}."
+                    }
+                } else {
+                    null
                 }
             }
 
             override fun onPlaybackStateChanged(state: Int) {
-                // BUFFERING = the service's fresh-prepare retry (or
-                // a skip) is under way; READY = it worked. Either
-                // way the error text no longer describes reality.
-                // A confirmed failure errors again and re-shows it.
+                // Playing/buffering again: a stale file-read
+                // message no longer describes reality.
                 if (state == Player.STATE_READY ||
                     state == Player.STATE_BUFFERING
                 ) {
-                    playbackError = null
+                    fileError = null
                 }
             }
         }
@@ -602,27 +598,6 @@ fun PlayerScreen(
                 p.currentMediaItemIndex != currentIndex
             ) {
                 currentIndex = p.currentMediaItemIndex
-            }
-            // Honest audio note: a video whose audio track exists
-            // but is not selected/supported plays without sound —
-            // say so instead of silently skipping or muting.
-            audioNote = if (p.playbackState == Player.STATE_READY) {
-                val groups = p.currentTracks.groups
-                val hasVideo = groups.any {
-                    it.type == C.TRACK_TYPE_VIDEO && it.isSelected
-                }
-                val audioGroups = groups.filter {
-                    it.type == C.TRACK_TYPE_AUDIO
-                }
-                if (hasVideo && audioGroups.isNotEmpty() &&
-                    audioGroups.none { it.isSelected }
-                ) {
-                    "Audio codec not supported — playing without sound"
-                } else {
-                    null
-                }
-            } else {
-                audioNote
             }
             delay(500)
         }
@@ -773,16 +748,12 @@ fun PlayerScreen(
 
     fun jumpTo(index: Int) {
         if (index !in effectiveQueue.indices) return
-        playbackError = null
-        audioNote = null
-        // Manual selection: fresh prepare per item (stop releases
-        // the previous item's decoders before this one starts, so
-        // no poisoned codec state carries over). The service sees
-        // the seek as a manual arrival: if this item truly fails
-        // after its retry, playback stops ON it — one manual
-        // action moves at most one item, never a cascade. The UI
-        // index follows the player's transition, not set here.
-        player.stop()
+        fileError = null
+        // Manual selection: seek + prepare + play, NO stop()
+        // (V1.5.7's stop+seek+prepare broke decoder init).
+        // Exactly the chosen item; nothing is skipped over,
+        // and an error on it never advances the queue.
+        // The UI index follows the player's transition.
         player.seekTo(index, savedPosition(effectiveQueue[index]))
         player.prepare()
         player.play()
@@ -795,9 +766,8 @@ fun PlayerScreen(
             player.seekTo(0)
             return
         }
-        // Exactly one step back (wrap only on Repeat All); never
-        // skips over items — the user asked for that item and a
-        // fresh prepare may play it now.
+        // Exactly one step back (wrap only on Repeat All);
+        // never skips over items.
         val target = QueueNavigation.manualPrevious(
             effectiveQueue.size, player.currentMediaItemIndex,
             wrap = repeatMode == Player.REPEAT_MODE_ALL
@@ -851,8 +821,7 @@ fun PlayerScreen(
         effectiveQueue = effectiveQueue.filterIndexed { index, _ ->
             index != removedIndex
         }
-        playbackError = null
-        audioNote = null
+        fileError = null
         when {
             effectiveQueue.isEmpty() -> {
                 player.stop()
@@ -869,10 +838,10 @@ fun PlayerScreen(
                     } else {
                         nextIndex
                     }
-                // Fresh prepare of the advance target; the UI
-                // index follows the player's transition/poll.
+                // Seek + prepare the advance target (no stop);
+                // the UI index follows the player's
+                // transition/poll.
                 if (adjustedNext in effectiveQueue.indices) {
-                    player.stop()
                     player.seekTo(
                         adjustedNext,
                         savedPosition(effectiveQueue[adjustedNext])
@@ -903,7 +872,6 @@ fun PlayerScreen(
                 insertAt,
                 buildMediaItem(restored, withArtwork = true)
             )
-            player.stop()
             player.seekTo(insertAt, positionMs)
             player.prepare()
             player.play()
@@ -1250,7 +1218,9 @@ fun PlayerScreen(
                         .navigationBarsPadding()
                         .padding(horizontal = 20.dp, vertical = 12.dp)
                 ) {
-                    playbackError?.let { message ->
+                    // Genuine file-missing/read failure only
+                    // (V1.5.8). No decoder overlay exists.
+                    fileError?.let { message ->
                         Text(
                             message,
                             style = MaterialTheme.typography.bodyMedium,
@@ -1259,42 +1229,6 @@ fun PlayerScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        // Vault: never hand the decrypted temp
-                        // file to another app.
-                        if (!vaultMode) Button(onClick = {
-                            try {
-                                val uri = androidx.core.content.FileProvider
-                                    .getUriForFile(
-                                        context,
-                                        "${context.packageName}.fileprovider",
-                                        currentFile
-                                    )
-                                val mime = android.webkit.MimeTypeMap
-                                    .getSingleton()
-                                    .getMimeTypeFromExtension(
-                                        currentFile.extension.lowercase()
-                                    ) ?: "video/*"
-                                val intent = android.content.Intent(
-                                    android.content.Intent.ACTION_VIEW
-                                ).apply {
-                                    setDataAndType(uri, mime)
-                                    addFlags(
-                                        android.content.Intent
-                                            .FLAG_GRANT_READ_URI_PERMISSION
-                                    )
-                                }
-                                context.startActivity(
-                                    android.content.Intent
-                                        .createChooser(intent, "Open with")
-                                )
-                            } catch (_: Exception) {
-                                // No other player installed; the error
-                                // text above already explains the state.
-                            }
-                        }) {
-                            Text("Open with another player")
-                        }
                         Spacer(modifier = Modifier.height(8.dp))
                     }
 
@@ -1320,18 +1254,6 @@ fun PlayerScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-
-                    // V1.5.7 honest audio note (video without a
-                    // supported audio track keeps playing).
-                    audioNote?.let { note ->
-                        Text(
-                            note,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.85f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
 
                     Spacer(modifier = Modifier.height(8.dp))
 
@@ -1411,19 +1333,12 @@ fun PlayerScreen(
                             onClick = {
                                 when {
                                     player.isPlaying -> player.pause()
-                                    // Stopped on a confirmed error:
-                                    // Play is a manual retry — fresh
-                                    // prepare of the same item (the
-                                    // service clears its retry mark
-                                    // on this manual seek).
+                                    // After a stall the player sits
+                                    // in STATE_IDLE: Play re-prepares
+                                    // the same item at its position.
+                                    // No stop+seek (V1.5.7 regression).
                                     player.playerError != null -> {
-                                        playbackError = null
-                                        player.stop()
-                                        player.seekTo(
-                                            player.currentMediaItemIndex,
-                                            player.currentPosition
-                                                .coerceAtLeast(0L)
-                                        )
+                                        fileError = null
                                         player.prepare()
                                         player.play()
                                     }

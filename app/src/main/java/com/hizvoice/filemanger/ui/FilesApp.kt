@@ -241,10 +241,10 @@ fun FilesApp(
     // Recent underneath refresh (vault move, delete, undo).
     var filesRefreshNonce by remember { mutableIntStateOf(0) }
     val appScope = rememberCoroutineScope()
-    // V1.5.7: ONE toast at a time. showSnackbar() queues behind
-    // the current snackbar, which is how "codec not supported"
-    // messages stacked up during the queue cascade; a new toast
-    // now cancels/dismisses the previous one instead.
+    // ONE toast at a time. showSnackbar() queues behind the
+    // current snackbar, which is how messages stacked up in
+    // V1.5.6 and earlier; a new toast now cancels/dismisses
+    // the previous one instead.
     var toastJob by remember {
         mutableStateOf<kotlinx.coroutines.Job?>(null)
     }

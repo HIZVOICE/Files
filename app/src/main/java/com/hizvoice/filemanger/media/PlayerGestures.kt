@@ -4,8 +4,9 @@ package com.hizvoice.filemanger.media
  * V1.5.5 player gesture maths (double-tap seek + swipe track
  * change), kept pure so it is unit-testable without a player.
  * The screen supplies tap side / drag distances / positions and
- * performs the actual seek or QueueNavigation track jump, so
- * decoder bad-track skipping is unchanged.
+ * performs the actual seek or QueueNavigation track jump
+ * (exactly one track per swipe; nothing is ever skipped
+ * automatically).
  */
 object PlayerGestures {
 

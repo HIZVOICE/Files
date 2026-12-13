@@ -1,7 +1,6 @@
 package com.hizvoice.filemanger.media
 
-import com.hizvoice.filemanger.media.QueueNavigation.Arrival
-import com.hizvoice.filemanger.media.QueueNavigation.ErrorDecision
+import androidx.media3.common.PlaybackException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -9,90 +8,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * V1.5.7: the cascade Hizvoice filmed — playing fine, one Next,
- * then normal MP4s skipped one after another with stacking
- * "codec not supported" toasts — must be impossible by
- * construction: manual arrival never skips, every error retries
- * the same item first, auto skips are bounded.
+ * V1.5.8: the false decoder error is gone. There is no
+ * error decision to test anymore — nothing auto-skips,
+ * nothing stops on an error, no overlay/toast exists for
+ * decoder/container failures. What remains: manual
+ * Next/Previous move exactly one step, and the only error
+ * ever shown is a genuine file-missing/read failure.
  */
 class QueueNavigationTest {
-
-    @Test
-    fun firstErrorAlwaysRetriesSameItem() {
-        // Manual or auto, candidates or not: retry first, so a
-        // transient/stale decoder error never skips a good file.
-        assertEquals(
-            ErrorDecision.Retry,
-            QueueNavigation.decideOnError(
-                Arrival.MANUAL, alreadyRetried = false,
-                consecutiveAutoSkips = 0, skipCandidates = listOf(6, 7)
-            )
-        )
-        assertEquals(
-            ErrorDecision.Retry,
-            QueueNavigation.decideOnError(
-                Arrival.AUTO, alreadyRetried = false,
-                consecutiveAutoSkips = 0, skipCandidates = listOf(6, 7)
-            )
-        )
-    }
-
-    @Test
-    fun manualArrivalNeverCascadeSkips() {
-        // The filmed bug: Next onto an item that errors must stop
-        // on THAT item after its retry, however many playable
-        // items follow. One manual action = at most one change.
-        assertEquals(
-            ErrorDecision.Stop,
-            QueueNavigation.decideOnError(
-                Arrival.MANUAL, alreadyRetried = true,
-                consecutiveAutoSkips = 0,
-                skipCandidates = (6..73).toList()
-            )
-        )
-    }
-
-    @Test
-    fun autoArrivalSkipsConfirmedBadWithinBound() {
-        assertEquals(
-            ErrorDecision.SkipTo(6),
-            QueueNavigation.decideOnError(
-                Arrival.AUTO, alreadyRetried = true,
-                consecutiveAutoSkips = 0, skipCandidates = listOf(6, 7)
-            )
-        )
-        assertEquals(
-            ErrorDecision.SkipTo(9),
-            QueueNavigation.decideOnError(
-                Arrival.AUTO, alreadyRetried = true,
-                consecutiveAutoSkips =
-                    QueueNavigation.MAX_CONSECUTIVE_AUTO_SKIPS - 1,
-                skipCandidates = listOf(9)
-            )
-        )
-    }
-
-    @Test
-    fun autoChainStopsAtBoundAndAtQueueEnd() {
-        // Bound reached: stop with a message, never loop the queue.
-        assertEquals(
-            ErrorDecision.Stop,
-            QueueNavigation.decideOnError(
-                Arrival.AUTO, alreadyRetried = true,
-                consecutiveAutoSkips =
-                    QueueNavigation.MAX_CONSECUTIVE_AUTO_SKIPS,
-                skipCandidates = listOf(9, 10)
-            )
-        )
-        // Nothing after this item: stop.
-        assertEquals(
-            ErrorDecision.Stop,
-            QueueNavigation.decideOnError(
-                Arrival.AUTO, alreadyRetried = true,
-                consecutiveAutoSkips = 0, skipCandidates = emptyList()
-            )
-        )
-    }
 
     @Test
     fun manualNextIsExactlyOneStep() {
@@ -112,44 +35,65 @@ class QueueNavigationTest {
     }
 
     @Test
-    fun audioOnlyFailureKeepsVideo() {
-        // AC3-style failure: audio mime in the cause chain, video
-        // track present -> play video without sound, do not skip.
+    fun decoderAndContainerErrorsOnReadableFileAreNeverShown() {
+        // The V1.5.7 screenshot: a normal, readable MP4 with a
+        // decoder-init error must produce no overlay, no skip,
+        // no stop. Same for every non-IO error family.
+        val notShown = listOf(
+            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+            PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FAILED,
+            PlaybackException
+                .ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
+            PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+            PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED,
+            PlaybackException.ERROR_CODE_UNSPECIFIED
+        )
+        for (code in notShown) {
+            assertFalse(
+                "errorCode $code must not be shown",
+                QueueNavigation.isFileReadError(
+                    code, fileExists = true, fileCanRead = true
+                )
+            )
+        }
+    }
+
+    @Test
+    fun genuineFileMissingOrUnreadableIsShown() {
+        // File deleted/moved after the queue was built: honest
+        // error whatever code the player reports.
         assertTrue(
-            QueueNavigation.isAudioOnlyFailure(
-                causeClassNames = listOf(
-                    "androidx.media3.exoplayer.mediacodec." +
-                        "MediaCodecRenderer\$DecoderInitializationException"
-                ),
-                causeMimeTypes = listOf("audio/ac3"),
-                hasVideoTrack = true, hasAudioTrack = true
+            QueueNavigation.isFileReadError(
+                PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                fileExists = false, fileCanRead = false
             )
         )
         assertTrue(
-            QueueNavigation.isAudioOnlyFailure(
-                causeClassNames = listOf(
-                    "androidx.media3.exoplayer.audio." +
-                        "DefaultAudioSink\$ConfigurationException"
-                ),
-                causeMimeTypes = emptyList(),
-                hasVideoTrack = true, hasAudioTrack = true
+            QueueNavigation.isFileReadError(
+                PlaybackException.ERROR_CODE_UNSPECIFIED,
+                fileExists = true, fileCanRead = false
             )
         )
-        // Video decoder failure is not an audio-only failure.
-        assertFalse(
-            QueueNavigation.isAudioOnlyFailure(
-                causeClassNames = listOf("DecoderInitializationException"),
-                causeMimeTypes = listOf("video/hevc"),
-                hasVideoTrack = true, hasAudioTrack = true
-            )
+        // IO failures on a present file are genuine read errors.
+        val shown = listOf(
+            PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
+            PlaybackException.ERROR_CODE_IO_NO_PERMISSION,
+            PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED
         )
-        // Audio-only file: nothing to keep playing.
-        assertFalse(
-            QueueNavigation.isAudioOnlyFailure(
-                causeClassNames = emptyList(),
-                causeMimeTypes = listOf("audio/ac3"),
-                hasVideoTrack = false, hasAudioTrack = true
+        for (code in shown) {
+            assertTrue(
+                "errorCode $code must be shown",
+                QueueNavigation.isFileReadError(
+                    code, fileExists = true, fileCanRead = true
+                )
             )
-        )
+        }
     }
 }
