@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import com.hizvoice.filemanger.ui.components.PillButton
 import android.content.Intent
 import android.media.ExifInterface
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -408,6 +409,7 @@ fun ImageViewerScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ZoomableImage(file: File) {
     var scale by remember(file.absolutePath) { mutableFloatStateOf(1f) }
