@@ -106,6 +106,7 @@ import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.data.TrashRepository
 import com.hizvoice.filemanger.media.PlaybackPositions
 import com.hizvoice.filemanger.media.PlaybackService
+import com.hizvoice.filemanger.media.QueueNavigation
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -233,6 +234,7 @@ fun PlayerScreen(
     // survive this screen closing when the last track is
     // deleted) and the origin-list refresh nonce.
     onUndoSnackbar: (String, () -> Unit) -> Unit = { _, _ -> },
+    onToast: (String) -> Unit = {},
     onFilesChanged: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -329,6 +331,19 @@ fun PlayerScreen(
     // Honest playback errors (V1.0.6): a decoder/extractor failure
     // must not stall silently.
     var playbackError by remember { mutableStateOf<String?>(null) }
+    // V1.5.3: tracks that failed to decode this session
+    // (ERROR_CODE_DECODER_INIT_FAILED etc.). Auto-skip and
+    // manual next/previous skip them instead of landing on the
+    // same error repeatedly; a track that later reaches READY
+    // is un-marked. Cleared when the queue mutates (Delete).
+    var badIndices by remember(queue, startFile) {
+        mutableStateOf<Set<Int>>(emptySet())
+    }
+    val badIndicesNow by rememberUpdatedState(badIndices)
+    val queueSizeNow by rememberUpdatedState(effectiveQueue.size)
+    // Listener callbacks are registered once; read the queue
+    // through this so Delete-shifted indices stay correct.
+    val effectiveQueueNow by rememberUpdatedState(effectiveQueue)
     // Seek bar state, polled from the player.
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
@@ -413,10 +428,11 @@ fun PlayerScreen(
                 positionMs = 0L
                 if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT &&
                     currentIndex != resumedForIndex &&
-                    currentIndex in effectiveQueue.indices
+                    currentIndex in effectiveQueueNow.indices
                 ) {
                     resumedForIndex = currentIndex
-                    val saved = savedPosition(effectiveQueue[currentIndex])
+                    val saved =
+                        savedPosition(effectiveQueueNow[currentIndex])
                     if (saved > 1500) p.seekTo(saved)
                 }
             }
@@ -430,6 +446,36 @@ fun PlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                // V1.5.3 auto-skip: a decoder/container failure
+                // marks this track bad and jumps to the next
+                // playable track (full cycle), naming the
+                // skipped file. Only when every other track is
+                // also bad (or it is the only track) does the
+                // error stay on screen with Open-with — never an
+                // infinite skip loop.
+                val failedIndex = p.currentMediaItemIndex
+                val failedFile = effectiveQueueNow.getOrNull(failedIndex)
+                val bad = badIndicesNow + failedIndex
+                badIndices = bad
+                val target = QueueNavigation.autoSkipTarget(
+                    queueSizeNow, failedIndex, bad
+                )
+                if (target != null && failedFile != null) {
+                    onToast(
+                        "Skipped ${failedFile.name} — " +
+                            "codec not supported by the built-in player"
+                    )
+                    playbackError = null
+                    currentIndex = target
+                    p.seekTo(
+                        target,
+                        savedPosition(effectiveQueueNow[target])
+                    )
+                    p.prepare()
+                    p.play()
+                    return
+                }
+                p.pause()
                 playbackError = when (error.errorCode) {
                     PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
                     PlaybackException.ERROR_CODE_DECODING_FAILED,
@@ -450,7 +496,15 @@ fun PlayerScreen(
             }
 
             override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_READY) playbackError = null
+                if (state == Player.STATE_READY) {
+                    playbackError = null
+                    // It plays now (decoder freed up): no longer
+                    // known-bad for next/previous navigation.
+                    if (p.currentMediaItemIndex in badIndicesNow) {
+                        badIndices =
+                            badIndicesNow - p.currentMediaItemIndex
+                    }
+                }
             }
         }
         p.addListener(listener)
@@ -611,15 +665,46 @@ fun PlayerScreen(
 
     fun jumpTo(index: Int) {
         if (index !in effectiveQueue.indices) return
+        playbackError = null
         player.seekTo(index, savedPosition(effectiveQueue[index]))
+        player.prepare()
         player.play()
     }
 
     fun previous() {
         if (player.currentPosition > 3000) {
             player.seekTo(0)
+            return
+        }
+        // V1.5.3: skip known-bad tracks going backward too.
+        val target = QueueNavigation.firstPlayable(
+            QueueNavigation.backwardOrder(
+                effectiveQueue.size, currentIndex,
+                wrap = repeatMode == Player.REPEAT_MODE_ALL
+            ),
+            badIndices
+        )
+        if (target != null) {
+            jumpTo(target)
         } else {
-            player.seekToPreviousMediaItem()
+            onToast("No playable track before this one")
+        }
+    }
+
+    fun next() {
+        // V1.5.3: skip known-bad tracks; wrap only on Repeat All
+        // (Repeat One still advances on a manual Next tap).
+        val target = QueueNavigation.firstPlayable(
+            QueueNavigation.forwardOrder(
+                effectiveQueue.size, currentIndex,
+                wrap = repeatMode == Player.REPEAT_MODE_ALL
+            ),
+            badIndices
+        )
+        if (target != null) {
+            jumpTo(target)
+        } else {
+            onToast("No playable track after this one")
         }
     }
 
@@ -649,6 +734,7 @@ fun PlayerScreen(
         effectiveQueue = effectiveQueue.filterIndexed { index, _ ->
             index != deletedIndex
         }
+        badIndices = emptySet()
         if (isLast) {
             player.stop()
             onBack()
@@ -830,7 +916,10 @@ fun PlayerScreen(
                         .fillMaxWidth()
                         .background(
                             Brush.verticalGradient(
-                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f))
+                                listOf(
+                                    Color.Black.copy(alpha = 0.35f),
+                                    Color.Black.copy(alpha = 0.85f)
+                                )
                             )
                         )
                         .navigationBarsPadding()
@@ -840,7 +929,10 @@ fun PlayerScreen(
                         Text(
                             message,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Button(onClick = {
@@ -879,12 +971,17 @@ fun PlayerScreen(
                         Spacer(modifier = Modifier.height(8.dp))
                     }
 
+                    // Filename/title: max 2 lines, ellipsis,
+                    // inside the bottom block's own scrim so it
+                    // never overlaps the video/seek/transport.
                     Text(
                         trackTitle ?: currentFile.name,
                         style = MaterialTheme.typography.titleLarge,
                         color = Color.White,
                         maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        softWrap = true,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth()
                     )
                     Text(
                         listOfNotNull(
@@ -966,7 +1063,7 @@ fun PlayerScreen(
                                 modifier = Modifier.size(56.dp)
                             )
                         }
-                        IconButton(onClick = { player.seekToNextMediaItem() }) {
+                        IconButton(onClick = { next() }) {
                             Icon(
                                 Icons.Filled.SkipNext,
                                 contentDescription = "Next",

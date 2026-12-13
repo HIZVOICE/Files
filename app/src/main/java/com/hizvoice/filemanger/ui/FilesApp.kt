@@ -172,11 +172,11 @@ fun FilesApp(
     var mediaStartPath by rememberSaveable {
         mutableStateOf<String?>(null)
     }
-    val openMedia: Pair<List<File>, File>?
-        get() {
-            val paths = mediaQueuePaths ?: return null
-            val start = mediaStartPath ?: return null
-            return paths.map { File(it) } to File(start)
+    val openMedia: Pair<List<File>, File>? =
+        mediaQueuePaths?.let { paths ->
+            mediaStartPath?.let { start ->
+                paths.map { File(it) } to File(start)
+            }
         }
     fun setOpenMedia(value: Pair<List<File>, File>?) {
         mediaQueuePaths = value?.let {
@@ -200,11 +200,11 @@ fun FilesApp(
     var imageStartPath by rememberSaveable {
         mutableStateOf<String?>(null)
     }
-    val openImage: Pair<List<File>, File>?
-        get() {
-            val paths = imageQueuePaths ?: return null
-            val start = imageStartPath ?: return null
-            return paths.map { File(it) } to File(start)
+    val openImage: Pair<List<File>, File>? =
+        imageQueuePaths?.let { paths ->
+            imageStartPath?.let { start ->
+                paths.map { File(it) } to File(start)
+            }
         }
     fun setOpenImage(value: Pair<List<File>, File>?) {
         imageQueuePaths = value?.let {
@@ -622,6 +622,11 @@ fun FilesApp(
             onOpenSettings = { showSettings = true },
             onUndoSnackbar = { message, undo ->
                 showUndoSnackbar(message, undo)
+            },
+            onToast = { message ->
+                appScope.launch {
+                    appSnackbarHostState.showSnackbar(message)
+                }
             },
             onFilesChanged = { filesRefreshNonce++ }
         )

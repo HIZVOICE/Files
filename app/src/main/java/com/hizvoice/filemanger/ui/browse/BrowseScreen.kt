@@ -1389,11 +1389,6 @@ fun BrowseScreen(
                                     onClear = { selected.clear() },
                                     onTools = { showSelectionTools = true },
                                     onBookmark = { bookmarkSelected() },
-                onMoveToVault = {
-                    val targets = selected.toList()
-                    selected.clear()
-                    onMoveToVault(targets)
-                },
                                     onMoveToVault = {
                                         val targets = selected.toList()
                                         selected.clear()
@@ -1718,6 +1713,11 @@ fun BrowseScreen(
                 onClear = { selected.clear() },
                 onTools = { showSelectionTools = true },
                 onBookmark = { bookmarkSelected() },
+                onMoveToVault = {
+                    val targets = selected.toList()
+                    selected.clear()
+                    onMoveToVault(targets)
+                },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .offset(y = selectionBarOffset)
