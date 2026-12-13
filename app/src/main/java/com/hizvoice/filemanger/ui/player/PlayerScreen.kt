@@ -370,6 +370,12 @@ fun PlayerScreen(
     val player = controller
 
     var currentIndex by remember { mutableIntStateOf(targetIndex) }
+    // V1.5.9 rapid Next/Previous: the last tapped jump that
+    // has not landed yet. The MediaController index can lag
+    // during a rapid sequence; QueueNavigation uses a recent
+    // pending jump as the base so N taps move N items.
+    var pendingJumpIndex by remember { mutableStateOf<Int?>(null) }
+    var pendingJumpAtMs by remember { mutableLongStateOf(0L) }
     var isPlaying by remember { mutableStateOf(true) }
     var shuffle by remember { mutableStateOf(false) }
     var repeatMode by remember { mutableIntStateOf(Player.REPEAT_MODE_OFF) }
@@ -453,10 +459,13 @@ fun PlayerScreen(
             if (p.currentMediaItemIndex != targetIndex ||
                 p.playerError != null
             ) {
-                // Manual selection (or re-opening after a stall):
-                // seek + prepare, NO stop() — the V1.5.7
-                // stop+seek+prepare broke decoder init on a
-                // playing file. Same index keeps its position.
+                // Manual selection (or re-opening after a
+                // stall): seek + prepare here; the service
+                // turns the cross-item/error seek into
+                // stop -> seek -> prepare, recreating the
+                // decoders (V1.5.9 — a bare cross-item seek
+                // failed decoder init and stalled silently).
+                // Same index keeps its position.
                 fileError = null
                 if (p.currentMediaItemIndex != targetIndex) {
                     p.seekTo(
@@ -497,6 +506,9 @@ fun PlayerScreen(
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 fileError = null
                 currentIndex = p.currentMediaItemIndex
+                if (pendingJumpIndex == p.currentMediaItemIndex) {
+                    pendingJumpIndex = null
+                }
                 positionMs = 0L
             }
 
@@ -749,27 +761,44 @@ fun PlayerScreen(
     fun jumpTo(index: Int) {
         if (index !in effectiveQueue.indices) return
         fileError = null
-        // Manual selection: seek + prepare + play, NO stop()
-        // (V1.5.7's stop+seek+prepare broke decoder init).
-        // Exactly the chosen item; nothing is skipped over,
-        // and an error on it never advances the queue.
+        pendingJumpIndex = index
+        pendingJumpAtMs = System.currentTimeMillis()
+        // Manual selection: exactly the chosen item; nothing
+        // is skipped over, and an error on it never advances
+        // the queue. The service converts this cross-item
+        // seek into stop -> seek -> prepare so the decoders
+        // are released and recreated against the retained
+        // video surface (V1.5.9; the bare seek stalled).
         // The UI index follows the player's transition.
         player.seekTo(index, savedPosition(effectiveQueue[index]))
         player.prepare()
         player.play()
     }
 
+    /** Base for Next/Previous, rapid-tap aware (see above). */
+    fun transitionBase(): Int = QueueNavigation.transitionBaseIndex(
+        currentIndex = player.currentMediaItemIndex,
+        pendingIndex = pendingJumpIndex,
+        pendingAgeMs = System.currentTimeMillis() - pendingJumpAtMs,
+        queueSize = effectiveQueue.size
+    )
+
     fun previous(forceTrack: Boolean = false) {
-        // Button: restart when past 3s. Swipe (forceTrack):
-        // always the previous track, as swiped for.
-        if (!forceTrack && player.currentPosition > 3000) {
+        // Button: restart when past 3s — unless a rapid
+        // sequence is in flight, where the position still
+        // belongs to the item being left. Swipe
+        // (forceTrack): always the previous track.
+        val base = transitionBase()
+        if (!forceTrack && base == player.currentMediaItemIndex &&
+            player.currentPosition > 3000
+        ) {
             player.seekTo(0)
             return
         }
         // Exactly one step back (wrap only on Repeat All);
         // never skips over items.
         val target = QueueNavigation.manualPrevious(
-            effectiveQueue.size, player.currentMediaItemIndex,
+            effectiveQueue.size, base,
             wrap = repeatMode == Player.REPEAT_MODE_ALL
         )
         if (target != null) {
@@ -783,7 +812,7 @@ fun PlayerScreen(
         // Exactly one step forward (wrap only on Repeat All;
         // Repeat One still advances on a manual Next tap).
         val target = QueueNavigation.manualNext(
-            effectiveQueue.size, player.currentMediaItemIndex,
+            effectiveQueue.size, transitionBase(),
             wrap = repeatMode == Player.REPEAT_MODE_ALL
         )
         if (target != null) {
@@ -838,9 +867,10 @@ fun PlayerScreen(
                     } else {
                         nextIndex
                     }
-                // Seek + prepare the advance target (no stop);
-                // the UI index follows the player's
-                // transition/poll.
+                // Seek + prepare the advance target; the
+                // service recreates the decoders for the
+                // cross-item seek (V1.5.9). The UI index
+                // follows the player's transition/poll.
                 if (adjustedNext in effectiveQueue.indices) {
                     player.seekTo(
                         adjustedNext,
@@ -996,7 +1026,14 @@ fun PlayerScreen(
                         useController = false
                     }
                 },
-                update = { view -> view.player = player },
+                // Rebind only on a real player change: the
+                // surface stays attached across queue
+                // transitions while the service recreates
+                // the decoder against it (V1.5.9); detaching
+                // on every recomposition would churn it.
+                update = { view ->
+                    if (view.player != player) view.player = player
+                },
                 // Detach on release so the surface hands over
                 // cleanly to background playback / PiP.
                 onRelease = { view -> view.player = null },
@@ -1334,7 +1371,8 @@ fun PlayerScreen(
                                 when {
                                     player.isPlaying -> player.pause()
                                     // After a stall the player sits
-                                    // in STATE_IDLE: Play re-prepares
+                                    // stalled: Play recreates the
+                                    // decoder in the service
                                     // the same item at its position.
                                     // No stop+seek (V1.5.7 regression).
                                     player.playerError != null -> {

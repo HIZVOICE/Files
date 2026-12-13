@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
+import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -163,19 +164,25 @@ internal object PlaybackHistory {
  * screen pauses on leave/app-background only when the user has
  * turned background play off in the player's ⋮ menu.
  *
- * V1.5.8: there is NO decoder-error handling here (or in the
- * player screen) anymore. The old overlay/auto-skip was a
- * leftover from before the NextLib FFmpeg decoders played
- * AVI/AC3, and it fired falsely on normal MP4s — V1.5.6
- * cascade-skipped good files, V1.5.7's stop+seek+prepare
- * retry stopped a playing file under an error overlay. Now:
- * no overlay, no auto-skip, no stop-on-error, no skip toast,
- * on any surface (main queue, vault queue, background,
- * notification next/previous, swipe, Up-next). The only
- * error shown is a genuine file-missing/read failure
- * (QueueNavigation.isFileReadError). Manual Next/Previous
- * move exactly one step; Play/Next after a stall re-prepares
- * (ForwardingPlayer below) without stop+seek.
+ * V1.5.8 removed the false decoder overlay/auto-skip
+ * entirely; the phone then exposed the real fault it had
+ * masked: after Next a normal MP4 paused and never played.
+ * V1.5.9 root-cause fix (see QueueNavigation): a bare
+ * seekTo(index) reuses/resets the old MediaCodec decoder +
+ * surface binding and decoder init fails on camellia, so
+ * EVERY item-changing transition now recreates the
+ * decoders (stop -> seek -> prepare; the player retains
+ * the video surface across stop, fresh codecs rebind to
+ * it on prepare). Enforced in the ForwardingPlayer below,
+ * the one choke point for main queue, vault queue,
+ * background, notification next/previous, swipe, Up-next
+ * tap, manual selection, Delete/Vault advance and Undo
+ * re-insert. Natural roll-through gets one silent
+ * fresh-prepare of the same item if decoder init fails
+ * there. Still NO overlay, NO auto-skip, NO skip toast:
+ * the only error shown is a genuine file-missing/read
+ * failure (QueueNavigation.isFileReadError), and manual
+ * Next/Previous move exactly one step.
  */
 @UnstableApi
 class PlaybackService : MediaSessionService() {
@@ -192,6 +199,12 @@ class PlaybackService : MediaSessionService() {
     private var lastMediaId: String? = null
     private var lastPositionMs = 0L
     private var lastDurationMs = 0L
+    // V1.5.9 silent decoder-recreation guard: the retryKey
+    // already fresh-prepared once, and where. Cleared by a
+    // manual transition or by 5s of real progress past it,
+    // so it can never loop and never blocks a user tap.
+    private var silentRetryKey: String? = null
+    private var silentRetryPositionMs = 0L
 
     // Persist the live position once a second so background playback
     // (or the app being killed) still resumes correctly.
@@ -199,7 +212,54 @@ class PlaybackService : MediaSessionService() {
         override fun run() {
             savePosition()
             syncContinuePlay()
+            clearSilentRetryOnProgress()
             handler.postDelayed(this, 1000)
+        }
+    }
+
+    /** A retried item that then plays 5s past the failure
+     *  point has recovered; a later failure is a new attempt. */
+    private fun clearSilentRetryOnProgress() {
+        if (silentRetryKey == null) return
+        val player = exoPlayer ?: return
+        if (player.isPlaying &&
+            player.currentPosition > silentRetryPositionMs + 5000
+        ) {
+            silentRetryKey = null
+        }
+    }
+
+    /**
+     * Recreate the decoders for [index] at [positionMs]:
+     * stop() resets every renderer and releases its codec
+     * (the player keeps the video surface), seekTo parks on
+     * the target, prepare() builds fresh codecs bound to
+     * that surface. This — not a bare cross-item seek — is
+     * how every queue transition moves (see class doc).
+     * Runs synchronously on the main thread per command, so
+     * a rapid Next sequence simply stops/re-prepares again
+     * and the final target wins; nothing queues stale.
+     */
+    private fun freshPrepare(index: Int, positionMs: Long, play: Boolean) {
+        val player = exoPlayer ?: return
+        if (index !in 0 until player.mediaItemCount) return
+        player.stop()
+        player.seekTo(index, positionMs.coerceAtLeast(0L))
+        player.prepare()
+        if (play) player.play()
+    }
+
+    /** Resume position for a transition target (vault temps
+     *  and the Resume toggle honoured, as on the screen). */
+    private fun resumePositionFor(index: Int): Long {
+        val player = exoPlayer ?: return 0L
+        if (index !in 0 until player.mediaItemCount) return 0L
+        val path = player.getMediaItemAt(index).mediaId
+        if (path.isEmpty() || "/vault-tmp/" in path) return 0L
+        return if (Settings.resumePosition(this)) {
+            PlaybackPositions.get(this, File(path))
+        } else {
+            0L
         }
     }
 
@@ -225,27 +285,47 @@ class PlaybackService : MediaSessionService() {
 
     /**
      * The only playback error ever shown: the file is missing
-     * or unreadable. Every other error is ignored here — no
-     * overlay, no skip, no stop, no toast (see class doc).
-     * The player itself halts on an error; Play/Next re-prepare
-     * it (ForwardingPlayer in onCreate), so recovery is always
-     * one manual tap and never a cascade.
+     * or unreadable (honest toast, no retry, no skip).
+     * Every other error — decoder init on a natural
+     * roll-through above all — gets ONE silent fresh-prepare
+     * of the same item with recreated decoders: no overlay,
+     * no skip, no toast, and the retryKey guard means the
+     * same failure can never loop. If the fresh decoders
+     * still fail, playback stalls on that item exactly as
+     * V1.5.8 left it; Play/Next remain one manual tap.
      */
     private fun onPlayerError(player: Player, error: PlaybackException) {
         val path = player.currentMediaItem?.mediaId ?: return
         val file = File(path)
-        if (!QueueNavigation.isFileReadError(
+        if (QueueNavigation.isFileReadError(
                 error.errorCode, file.exists(), file.canRead()
+            )
+        ) {
+            showToast(
+                if (file.exists()) {
+                    "Could not read ${displayName(player)}"
+                } else {
+                    "File not found: ${displayName(player)}"
+                }
+            )
+            return
+        }
+        val positionMs = player.currentPosition.coerceAtLeast(0L)
+        val key = QueueNavigation.retryKey(path, positionMs)
+        if (!QueueNavigation.shouldSilentRetry(
+                isFileReadError = false,
+                alreadyRetriedKey = silentRetryKey,
+                thisKey = key
             )
         ) {
             return
         }
-        showToast(
-            if (file.exists()) {
-                "Could not read ${displayName(player)}"
-            } else {
-                "File not found: ${displayName(player)}"
-            }
+        silentRetryKey = key
+        silentRetryPositionMs = positionMs
+        freshPrepare(
+            player.currentMediaItemIndex,
+            positionMs,
+            play = player.playWhenReady
         )
     }
 
@@ -294,14 +374,18 @@ class PlaybackService : MediaSessionService() {
                 lastMediaId = newMediaId
                 lastPositionMs = player.currentPosition.coerceAtLeast(0L)
                 lastDurationMs = player.duration
-                // Resume position for the new item (auto-advance,
-                // notification next, Delete advance — manual jumps
-                // already seeked there, seeking again to the same
-                // spot is harmless). Guarded against seeking
-                // to/past the end, which would instantly complete
-                // and roll into the next item.
-                if (reason !=
-                    Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT &&
+                // Resume position for the new item on NATURAL
+                // roll-through only: every manual surface
+                // (screen jump, notification next/previous,
+                // Delete/Vault advance, Undo) already seeks to
+                // the resume position inside its fresh-prepare,
+                // and a second seek during fresh decoder init
+                // is exactly the reconfiguration this build
+                // removes. Guarded against seeking to/past the
+                // end, which would instantly complete and roll
+                // into the next item.
+                if (reason ==
+                    Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
                     newMediaId != null &&
                     "/vault-tmp/" !in newMediaId &&
                     Settings.resumePosition(this@PlaybackService)
@@ -323,41 +407,173 @@ class PlaybackService : MediaSessionService() {
                 onPlayerError(player, error)
             }
         })
-        // V1.5.8 recovery without the removed error handling:
-        // after any player error the player sits in STATE_IDLE
-        // and play()/seek alone do not restart it — prepare()
-        // must be called. Wrapping the session player makes
-        // every surface recover the same way with one manual
-        // tap: screen Play/Next/Previous, swipe, Up-next and
-        // the notification controls (which bypass the screen).
-        // No stop+seek+prepare (the V1.5.7 regression), no
-        // automatic retry, no skip: prepare() only, and only
-        // when the user actually pressed something.
-        // prepare() outside STATE_IDLE is a no-op.
+        // V1.5.9 decoder lifecycle, enforced here so EVERY
+        // surface gets it identically: screen Next/Previous,
+        // swipe and Up-next tap (seekTo(index, pos) via the
+        // MediaController), adopt-queue and manual selection
+        // (seekTo / setMediaItems), Delete/Vault advance and
+        // Undo re-insert (seekTo after remove/add),
+        // notification + background next/previous
+        // (seekToNext/Previous, which bypass the screen),
+        // vault queue (same screen paths on temp files).
+        // Each item change is stop -> seek -> prepare on the
+        // real ExoPlayer (freshPrepare): renderers reset,
+        // old codecs released, fresh codecs bind to the
+        // retained video surface. In-item seeks (scrub,
+        // double-tap, restart-past-3s) are NOT intercepted —
+        // they keep the live decoder, as they should.
+        // No overlay/skip/toast is reintroduced anywhere.
         val sessionPlayer = object : ForwardingPlayer(player) {
+
             override fun play() {
-                if (playerError != null) prepare()
-                super.play()
+                // Play after a stall rebuilds the decoder for
+                // the same item instead of prepare()-only.
+                if (playerError != null) {
+                    silentRetryKey = null
+                    freshPrepare(
+                        currentMediaItemIndex,
+                        currentPosition.coerceAtLeast(0L),
+                        play = true
+                    )
+                } else {
+                    super.play()
+                }
             }
 
-            override fun seekToNextMediaItem() {
-                super.seekToNextMediaItem()
-                prepare()
+            override fun prepare() {
+                if (playerError != null) {
+                    silentRetryKey = null
+                    freshPrepare(
+                        currentMediaItemIndex,
+                        currentPosition.coerceAtLeast(0L),
+                        play = playWhenReady
+                    )
+                } else {
+                    super.prepare()
+                }
             }
 
-            override fun seekToPreviousMediaItem() {
-                super.seekToPreviousMediaItem()
-                prepare()
+            override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+                if (QueueNavigation.shouldFreshPrepare(
+                        currentIndex = currentMediaItemIndex,
+                        targetIndex = mediaItemIndex,
+                        queueSize = mediaItemCount,
+                        hasError = playerError != null,
+                        playbackState = playbackState
+                    )
+                ) {
+                    // A manual tap is a new attempt: it also
+                    // re-arms the one silent retry.
+                    silentRetryKey = null
+                    freshPrepare(
+                        mediaItemIndex, positionMs,
+                        play = playWhenReady
+                    )
+                } else {
+                    super.seekTo(mediaItemIndex, positionMs)
+                }
             }
 
-            override fun seekToNext() {
-                super.seekToNext()
-                prepare()
+            override fun seekToDefaultPosition() {
+                seekToDefaultPosition(currentMediaItemIndex)
             }
+
+            override fun seekToDefaultPosition(mediaItemIndex: Int) {
+                silentRetryKey = null
+                freshPrepare(
+                    mediaItemIndex, 0L, play = playWhenReady
+                )
+            }
+
+            private fun transitionToWindow(next: Boolean) {
+                val timeline = currentTimeline
+                if (timeline.isEmpty) return
+                val target = if (next) {
+                    timeline.getNextWindowIndex(
+                        currentMediaItemIndex, repeatMode,
+                        shuffleModeEnabled
+                    )
+                } else {
+                    timeline.getPreviousWindowIndex(
+                        currentMediaItemIndex, repeatMode,
+                        shuffleModeEnabled
+                    )
+                }
+                // Queue end: no target, no stop — playback
+                // stays exactly where it is.
+                if (target == C.INDEX_UNSET) return
+                silentRetryKey = null
+                freshPrepare(
+                    target, resumePositionFor(target),
+                    play = playWhenReady
+                )
+            }
+
+            override fun seekToNextMediaItem() =
+                transitionToWindow(next = true)
+
+            override fun seekToNext() =
+                transitionToWindow(next = true)
+
+            override fun seekToPreviousMediaItem() =
+                transitionToWindow(next = false)
 
             override fun seekToPrevious() {
-                super.seekToPrevious()
-                prepare()
+                // Standard transport semantics: past 3s,
+                // Previous restarts this item (in-item seek,
+                // live decoder kept); otherwise one item back
+                // with recreated decoders.
+                if (currentPosition > 3000) {
+                    super.seekTo(0L)
+                } else {
+                    transitionToWindow(next = false)
+                }
+            }
+
+            // A new queue (manual selection / vault queue)
+            // also starts from released decoders: stop first,
+            // then the screen's prepare()+play() builds fresh
+            // codecs for the chosen item.
+            override fun setMediaItem(mediaItem: MediaItem) {
+                silentRetryKey = null
+                player.stop()
+                super.setMediaItem(mediaItem)
+            }
+
+            override fun setMediaItem(
+                mediaItem: MediaItem,
+                startPositionMs: Long
+            ) {
+                silentRetryKey = null
+                player.stop()
+                super.setMediaItem(mediaItem, startPositionMs)
+            }
+
+            override fun setMediaItems(mediaItems: List<MediaItem>) {
+                silentRetryKey = null
+                player.stop()
+                super.setMediaItems(mediaItems)
+            }
+
+            override fun setMediaItems(
+                mediaItems: List<MediaItem>,
+                resetPosition: Boolean
+            ) {
+                silentRetryKey = null
+                player.stop()
+                super.setMediaItems(mediaItems, resetPosition)
+            }
+
+            override fun setMediaItems(
+                mediaItems: List<MediaItem>,
+                startIndex: Int,
+                startPositionMs: Long
+            ) {
+                silentRetryKey = null
+                player.stop()
+                super.setMediaItems(
+                    mediaItems, startIndex, startPositionMs
+                )
             }
         }
         val sessionActivity = PendingIntent.getActivity(
