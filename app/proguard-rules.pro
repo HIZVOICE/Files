@@ -80,3 +80,11 @@
 # signing-block parsers; keep wholesale, gate in CI mapping check.
 -keep class com.android.apksig.** { *; }
 -dontwarn com.android.apksig.**
+
+# NextLib FFmpeg decoders (V1.5.7): the AAR's consumer rules keep
+# native method names, but the decoder/renderer classes were
+# still renamed in the V1.5.6 mapping (FfmpegAudioRenderer -> b).
+# JNI registration and native callbacks look classes up by name,
+# so keep the whole library wholesale — same lesson as
+# commons-compress/smbj above — and gate it in CI's mapping check.
+-keep class io.github.anilbeesetti.nextlib.** { *; }

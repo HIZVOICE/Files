@@ -17,8 +17,8 @@ android {
         ndk {
             abiFilters += "arm64-v8a"
         }
-        versionCode = 31
-        versionName = "1.5.6"
+        versionCode = 32
+        versionName = "1.5.7"
     }
 
     // V1.3.0 fixed signing key (Hizvoice: uninstall before every
@@ -134,11 +134,13 @@ dependencies {
     // 1.4.1, fixes accumulated to 1.8.0) demuxes AVI, but codec
     // support is device MediaCodec only. NextLib (anilbeesetti/
     // nextlib, GPL-3.0) adds FFmpeg software decoders (H.264/HEVC/
-    // VP8/VP9/AV1 video; AC3/EAC3/DTS/TrueHD/FLAC/Opus/Vorbis/MP3/
-    // AAC audio) as extension renderers when platform decoders
-    // cannot handle a track. Version scheme tracks Media3:
-    // 1.8.0-0.9.0 pairs with media3 1.8.0. libVLC was rejected:
-    // its AAR is ~88 MB vs NextLib ~10 MB (all ABIs).
+    // VP8/VP9 video; AC3/EAC3/DTS/TrueHD/FLAC/Opus/Vorbis/MP3/
+    // AAC audio) as extension renderers. Version scheme tracks
+    // Media3: 1.8.0-0.9.0 pairs with media3 1.8.0. libVLC was
+    // rejected: its AAR is ~88 MB vs NextLib ~10 MB (all ABIs).
+    // V1.5.7: AC3/EAC3/DTS/TrueHD are FORCED to FFmpeg in
+    // media/FilesRenderersFactory (platform claims them, then
+    // fails); no new dependency, no APK size change from this.
     implementation("io.github.anilbeesetti:nextlib-media3ext:1.8.0-0.9.0")
 
     // V1.0.4 payload.bin extraction: pure-Java XZ + bzip2 decoders

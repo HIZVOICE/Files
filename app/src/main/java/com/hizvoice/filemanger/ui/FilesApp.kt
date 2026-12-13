@@ -241,6 +241,20 @@ fun FilesApp(
     // Recent underneath refresh (vault move, delete, undo).
     var filesRefreshNonce by remember { mutableIntStateOf(0) }
     val appScope = rememberCoroutineScope()
+    // V1.5.7: ONE toast at a time. showSnackbar() queues behind
+    // the current snackbar, which is how "codec not supported"
+    // messages stacked up during the queue cascade; a new toast
+    // now cancels/dismisses the previous one instead.
+    var toastJob by remember {
+        mutableStateOf<kotlinx.coroutines.Job?>(null)
+    }
+    fun showSingleToast(message: String) {
+        toastJob?.cancel()
+        appSnackbarHostState.currentSnackbarData?.dismiss()
+        toastJob = appScope.launch {
+            appSnackbarHostState.showSnackbar(message)
+        }
+    }
     var openStructuredFile by remember { mutableStateOf<File?>(null) }
     var openHexFile by remember { mutableStateOf<File?>(null) }
     var openDiff by remember { mutableStateOf<Pair<File, File>?>(null) }
@@ -674,11 +688,7 @@ fun FilesApp(
             onUndoSnackbar = { message, undo ->
                 showUndoSnackbar(message, undo)
             },
-            onToast = { message ->
-                appScope.launch {
-                    appSnackbarHostState.showSnackbar(message)
-                }
-            },
+            onToast = { message -> showSingleToast(message) },
             onFilesChanged = { filesRefreshNonce++ },
             onMoveToVault = { file, handler ->
                 requestPlayerVaultMove(file, handler)
@@ -717,11 +727,7 @@ fun FilesApp(
             onMoveToVault = { file, handler ->
                 requestPlayerVaultMove(file, handler)
             },
-            onToast = { message ->
-                appScope.launch {
-                    appSnackbarHostState.showSnackbar(message)
-                }
-            },
+            onToast = { message -> showSingleToast(message) },
             undoAvailable = undoState != null,
             undoDescription = undoState?.let { "Undo: ${it.first}" }
                 ?: "Undo",

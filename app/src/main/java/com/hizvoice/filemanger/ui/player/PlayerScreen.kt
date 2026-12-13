@@ -384,21 +384,16 @@ fun PlayerScreen(
     var durations by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var timelineVersion by remember { mutableIntStateOf(0) }
     // Honest playback errors (V1.0.6): a decoder/extractor failure
-    // must not stall silently.
+    // must not stall silently. V1.5.7: this screen only DISPLAYS
+    // the error — retry/skip/stop decisions live in
+    // PlaybackService's state machine (see QueueNavigation), so
+    // background/notification/vault playback behave identically
+    // and a manual Next can never cascade-skip good files.
     var playbackError by remember { mutableStateOf<String?>(null) }
-    // V1.5.3: tracks that failed to decode this session
-    // (ERROR_CODE_DECODER_INIT_FAILED etc.). Auto-skip and
-    // manual next/previous skip them instead of landing on the
-    // same error repeatedly; a track that later reaches READY
-    // is un-marked. Cleared when the queue mutates (Delete).
-    var badIndices by remember(queue, startFile) {
-        mutableStateOf<Set<Int>>(emptySet())
-    }
-    val badIndicesNow by rememberUpdatedState(badIndices)
-    val queueSizeNow by rememberUpdatedState(effectiveQueue.size)
-    // Listener callbacks are registered once; read the queue
-    // through this so Delete-shifted indices stay correct.
-    val effectiveQueueNow by rememberUpdatedState(effectiveQueue)
+    // V1.5.7: video playing without a supported audio track
+    // (audio codec unsupported, or the service's video-only
+    // fallback) — shown as a note, never a skip.
+    var audioNote by remember { mutableStateOf<String?>(null) }
     // Seek bar state, polled from the player.
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
@@ -459,8 +454,15 @@ fun PlayerScreen(
         }
         if (existingIds == queuePaths) {
             currentIndex = p.currentMediaItemIndex
-            if (p.currentMediaItemIndex != targetIndex) {
+            if (p.currentMediaItemIndex != targetIndex ||
+                p.playerError != null
+            ) {
+                // Manual selection (or re-opening a stopped error
+                // item): fresh prepare, clean error state.
+                playbackError = null
+                p.stop()
                 p.seekTo(targetIndex, savedPosition(effectiveQueue[targetIndex]))
+                p.prepare()
             }
             p.play()
         } else {
@@ -483,27 +485,18 @@ fun PlayerScreen(
         isPlaying = p.isPlaying
     }
 
-    // Track changes: keep UI state and per-file resume in sync. A
-    // track reached by next/previous/auto-advance resumes at its
-    // saved position (finished tracks were saved as 0), unless the
-    // Resume toggle is off.
+    // Track changes: UI index follows the player exactly (never
+    // set optimistically — that is how track numbers jumped in
+    // the V1.5.6 cascade). Resume seeks and all error decisions
+    // live in PlaybackService; this listener only displays.
     DisposableEffect(player) {
         val p = player ?: return@DisposableEffect onDispose { }
-        var resumedForIndex = targetIndex
         val listener = object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 playbackError = null
+                audioNote = null
                 currentIndex = p.currentMediaItemIndex
                 positionMs = 0L
-                if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT &&
-                    currentIndex != resumedForIndex &&
-                    currentIndex in effectiveQueueNow.indices
-                ) {
-                    resumedForIndex = currentIndex
-                    val saved =
-                        savedPosition(effectiveQueueNow[currentIndex])
-                    if (saved > 1500) p.seekTo(saved)
-                }
             }
 
             override fun onIsPlayingChanged(playing: Boolean) {
@@ -515,36 +508,12 @@ fun PlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                // V1.5.3 auto-skip: a decoder/container failure
-                // marks this track bad and jumps to the next
-                // playable track (full cycle), naming the
-                // skipped file. Only when every other track is
-                // also bad (or it is the only track) does the
-                // error stay on screen with Open-with — never an
-                // infinite skip loop.
-                val failedIndex = p.currentMediaItemIndex
-                val failedFile = effectiveQueueNow.getOrNull(failedIndex)
-                val bad = badIndicesNow + failedIndex
-                badIndices = bad
-                val target = QueueNavigation.autoSkipTarget(
-                    queueSizeNow, failedIndex, bad
-                )
-                if (target != null && failedFile != null) {
-                    onToast(
-                        "Skipped ${failedFile.name} — " +
-                            "codec not supported by the built-in player"
-                    )
-                    playbackError = null
-                    currentIndex = target
-                    p.seekTo(
-                        target,
-                        savedPosition(effectiveQueueNow[target])
-                    )
-                    p.prepare()
-                    p.play()
-                    return
-                }
-                p.pause()
+                // Display only. The service retries the same item
+                // once with a fresh prepare (BUFFERING clears this
+                // text again), stops on a manual selection, or
+                // bounded-skips on auto-advance — never a cascade
+                // from here, and no toast from here (the service
+                // shows the single replacing toast).
                 playbackError = when (error.errorCode) {
                     PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
                     PlaybackException.ERROR_CODE_DECODING_FAILED,
@@ -565,14 +534,14 @@ fun PlayerScreen(
             }
 
             override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_READY) {
+                // BUFFERING = the service's fresh-prepare retry (or
+                // a skip) is under way; READY = it worked. Either
+                // way the error text no longer describes reality.
+                // A confirmed failure errors again and re-shows it.
+                if (state == Player.STATE_READY ||
+                    state == Player.STATE_BUFFERING
+                ) {
                     playbackError = null
-                    // It plays now (decoder freed up): no longer
-                    // known-bad for next/previous navigation.
-                    if (p.currentMediaItemIndex in badIndicesNow) {
-                        badIndices =
-                            badIndicesNow - p.currentMediaItemIndex
-                    }
                 }
             }
         }
@@ -617,13 +586,43 @@ fun PlayerScreen(
     // Back exits fullscreen before leaving the player.
     BackHandler(enabled = fullscreen) { fullscreen = false }
 
-    // Poll position/duration for the seek bar.
+    // Poll position/duration for the seek bar. The track index
+    // is also re-synced from the player here (in addition to the
+    // transition listener) so the displayed "Track N of M" can
+    // never drift from what is actually playing.
     LaunchedEffect(player) {
         val p = player ?: return@LaunchedEffect
         while (true) {
             if (!scrubbing) {
                 positionMs = p.currentPosition.coerceAtLeast(0L)
                 durationMs = p.duration.coerceAtLeast(0L)
+            }
+            if (p.mediaItemCount > 0 &&
+                p.currentMediaItemIndex in effectiveQueue.indices &&
+                p.currentMediaItemIndex != currentIndex
+            ) {
+                currentIndex = p.currentMediaItemIndex
+            }
+            // Honest audio note: a video whose audio track exists
+            // but is not selected/supported plays without sound —
+            // say so instead of silently skipping or muting.
+            audioNote = if (p.playbackState == Player.STATE_READY) {
+                val groups = p.currentTracks.groups
+                val hasVideo = groups.any {
+                    it.type == C.TRACK_TYPE_VIDEO && it.isSelected
+                }
+                val audioGroups = groups.filter {
+                    it.type == C.TRACK_TYPE_AUDIO
+                }
+                if (hasVideo && audioGroups.isNotEmpty() &&
+                    audioGroups.none { it.isSelected }
+                ) {
+                    "Audio codec not supported — playing without sound"
+                } else {
+                    null
+                }
+            } else {
+                audioNote
             }
             delay(500)
         }
@@ -775,6 +774,15 @@ fun PlayerScreen(
     fun jumpTo(index: Int) {
         if (index !in effectiveQueue.indices) return
         playbackError = null
+        audioNote = null
+        // Manual selection: fresh prepare per item (stop releases
+        // the previous item's decoders before this one starts, so
+        // no poisoned codec state carries over). The service sees
+        // the seek as a manual arrival: if this item truly fails
+        // after its retry, playback stops ON it — one manual
+        // action moves at most one item, never a cascade. The UI
+        // index follows the player's transition, not set here.
+        player.stop()
         player.seekTo(index, savedPosition(effectiveQueue[index]))
         player.prepare()
         player.play()
@@ -787,35 +795,31 @@ fun PlayerScreen(
             player.seekTo(0)
             return
         }
-        // V1.5.3: skip known-bad tracks going backward too.
-        val target = QueueNavigation.firstPlayable(
-            QueueNavigation.backwardOrder(
-                effectiveQueue.size, currentIndex,
-                wrap = repeatMode == Player.REPEAT_MODE_ALL
-            ),
-            badIndices
+        // Exactly one step back (wrap only on Repeat All); never
+        // skips over items — the user asked for that item and a
+        // fresh prepare may play it now.
+        val target = QueueNavigation.manualPrevious(
+            effectiveQueue.size, player.currentMediaItemIndex,
+            wrap = repeatMode == Player.REPEAT_MODE_ALL
         )
         if (target != null) {
             jumpTo(target)
         } else {
-            onToast("No playable track before this one")
+            onToast("No track before this one")
         }
     }
 
     fun next() {
-        // V1.5.3: skip known-bad tracks; wrap only on Repeat All
-        // (Repeat One still advances on a manual Next tap).
-        val target = QueueNavigation.firstPlayable(
-            QueueNavigation.forwardOrder(
-                effectiveQueue.size, currentIndex,
-                wrap = repeatMode == Player.REPEAT_MODE_ALL
-            ),
-            badIndices
+        // Exactly one step forward (wrap only on Repeat All;
+        // Repeat One still advances on a manual Next tap).
+        val target = QueueNavigation.manualNext(
+            effectiveQueue.size, player.currentMediaItemIndex,
+            wrap = repeatMode == Player.REPEAT_MODE_ALL
         )
         if (target != null) {
             jumpTo(target)
         } else {
-            onToast("No playable track after this one")
+            onToast("No track after this one")
         }
     }
 
@@ -847,7 +851,8 @@ fun PlayerScreen(
         effectiveQueue = effectiveQueue.filterIndexed { index, _ ->
             index != removedIndex
         }
-        badIndices = emptySet()
+        playbackError = null
+        audioNote = null
         when {
             effectiveQueue.isEmpty() -> {
                 player.stop()
@@ -864,12 +869,15 @@ fun PlayerScreen(
                     } else {
                         nextIndex
                     }
-                currentIndex = adjustedNext
+                // Fresh prepare of the advance target; the UI
+                // index follows the player's transition/poll.
                 if (adjustedNext in effectiveQueue.indices) {
+                    player.stop()
                     player.seekTo(
                         adjustedNext,
                         savedPosition(effectiveQueue[adjustedNext])
                     )
+                    player.prepare()
                 }
                 player.play()
             }
@@ -895,9 +903,10 @@ fun PlayerScreen(
                 insertAt,
                 buildMediaItem(restored, withArtwork = true)
             )
+            player.stop()
             player.seekTo(insertAt, positionMs)
+            player.prepare()
             player.play()
-            currentIndex = insertAt
         } catch (_: Exception) {
             // File is restored either way.
         }
@@ -1312,6 +1321,18 @@ fun PlayerScreen(
                         overflow = TextOverflow.Ellipsis
                     )
 
+                    // V1.5.7 honest audio note (video without a
+                    // supported audio track keeps playing).
+                    audioNote?.let { note ->
+                        Text(
+                            note,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
                     Spacer(modifier = Modifier.height(8.dp))
 
                     Slider(
@@ -1388,7 +1409,26 @@ fun PlayerScreen(
                         }
                         IconButton(
                             onClick = {
-                                if (player.isPlaying) player.pause() else player.play()
+                                when {
+                                    player.isPlaying -> player.pause()
+                                    // Stopped on a confirmed error:
+                                    // Play is a manual retry — fresh
+                                    // prepare of the same item (the
+                                    // service clears its retry mark
+                                    // on this manual seek).
+                                    player.playerError != null -> {
+                                        playbackError = null
+                                        player.stop()
+                                        player.seekTo(
+                                            player.currentMediaItemIndex,
+                                            player.currentPosition
+                                                .coerceAtLeast(0L)
+                                        )
+                                        player.prepare()
+                                        player.play()
+                                    }
+                                    else -> player.play()
+                                }
                             },
                             modifier = Modifier.size(72.dp)
                         ) {
