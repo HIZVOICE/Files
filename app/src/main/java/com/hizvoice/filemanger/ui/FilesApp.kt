@@ -67,6 +67,7 @@ import com.hizvoice.filemanger.network.SavedConnection
 import com.hizvoice.filemanger.ui.network.NetworkScreen
 import com.hizvoice.filemanger.ui.network.RemoteBrowserScreen
 import com.hizvoice.filemanger.data.Settings
+import com.hizvoice.filemanger.heavy.VaultMoveOutcome
 import com.hizvoice.filemanger.root.RootShell
 import com.hizvoice.filemanger.ui.editor.CodeEditorScreen
 import com.hizvoice.filemanger.ui.editor.DiffScreen
@@ -215,6 +216,25 @@ fun FilesApp(
     // V1.5.3 Move to Vault request (Browse/Recent/Bookmarks):
     // non-null shows the Vault overlay with these files pending.
     var vaultMoveFiles by remember { mutableStateOf<List<File>?>(null) }
+    // V1.5.5: player/photo Vault move result handler. When set,
+    // the Vault overlay renders ON TOP of the player/photo
+    // viewer (both stay composed, playback/viewer state
+    // intact) and the outcome goes back to that screen
+    // (advance + Undo). Null = V1.5.3 browse flow.
+    var vaultMoveResultHandler by remember {
+        mutableStateOf<((VaultMoveOutcome) -> Unit)?>(null)
+    }
+    fun requestPlayerVaultMove(
+        file: File,
+        handler: (VaultMoveOutcome) -> Unit
+    ) {
+        vaultMoveResultHandler = handler
+        vaultMoveFiles = listOf(file)
+    }
+    fun cancelVaultMove() {
+        vaultMoveFiles = null
+        vaultMoveResultHandler = null
+    }
     // V1.5.3: bumped after overlay file mutations so Browse /
     // Recent underneath refresh (vault move, delete, undo).
     var filesRefreshNonce by remember { mutableIntStateOf(0) }
@@ -331,6 +351,7 @@ fun FilesApp(
         openOfficeFile = null; openAxmlFile = null
         systemPage = null; showSettings = false; showNetwork = false
         vaultMoveFiles = null
+        vaultMoveResultHandler = null
         showTools = false
         openConnection = null
         tab = Tab.BROWSE
@@ -643,7 +664,10 @@ fun FilesApp(
                     appSnackbarHostState.showSnackbar(message)
                 }
             },
-            onFilesChanged = { filesRefreshNonce++ }
+            onFilesChanged = { filesRefreshNonce++ },
+            onMoveToVault = { file, handler ->
+                requestPlayerVaultMove(file, handler)
+            }
         )
         }
     }
@@ -670,7 +694,15 @@ fun FilesApp(
             onUndoSnackbar = { message, undo ->
                 showUndoSnackbar(message, undo)
             },
-            onFilesChanged = { filesRefreshNonce++ }
+            onFilesChanged = { filesRefreshNonce++ },
+            onMoveToVault = { file, handler ->
+                requestPlayerVaultMove(file, handler)
+            },
+            onToast = { message ->
+                appScope.launch {
+                    appSnackbarHostState.showSnackbar(message)
+                }
+            }
         )
     }
 
@@ -769,9 +801,9 @@ fun FilesApp(
         // move with progress; Back returns to the exact
         // folder/category/search/Recent underneath.
         val pending = vaultMoveFiles!!
-        BackHandler { vaultMoveFiles = null }
+        BackHandler { cancelVaultMove() }
         com.hizvoice.filemanger.ui.heavy.VaultScreen(
-            onBack = { vaultMoveFiles = null },
+            onBack = { cancelVaultMove() },
             pendingMoveFiles = pending,
             onMoveDone = { filesRefreshNonce++ }
         )
@@ -874,6 +906,43 @@ fun FilesApp(
         )
     }
 
+    }
+    // V1.5.5: Vault unlock/setup ON TOP of the player/photo
+    // viewer. The main overlay chain above picks the player/
+    // photo first, so the browse Vault branch can never show
+    // over them; this second overlay does. Back (or the Vault
+    // top-bar back) cancels — original untouched, player/photo
+    // exactly as left. A completed move closes this overlay
+    // and hands the outcome to the player/photo screen.
+    if (vaultMoveFiles != null &&
+        vaultMoveResultHandler != null &&
+        (openMedia != null || openImage != null)
+    ) {
+        val pending = vaultMoveFiles!!
+        val handler = vaultMoveResultHandler!!
+        BackHandler { cancelVaultMove() }
+        Box(
+            Modifier.fillMaxSize()
+                .background(overlayBackground)
+                .clickable(
+                    interactionSource = remember {
+                        MutableInteractionSource()
+                    },
+                    indication = null
+                ) { }
+        ) {
+            com.hizvoice.filemanger.ui.heavy.VaultScreen(
+                onBack = { cancelVaultMove() },
+                pendingMoveFiles = pending,
+                onMoveDone = { filesRefreshNonce++ },
+                onPendingMoveResult = { outcome ->
+                    vaultMoveFiles = null
+                    vaultMoveResultHandler = null
+                    filesRefreshNonce++
+                    handler(outcome)
+                }
+            )
+        }
     }
     // V1.5.3: app snackbar host above the overlay (Undo for
     // player/photo Delete, root-remount refusal summary).

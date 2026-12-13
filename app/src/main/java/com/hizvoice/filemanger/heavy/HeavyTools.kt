@@ -764,6 +764,24 @@ internal object VaultCrypto {
  * stored. Vaults created before V1.5.0 have no type file and are
  * legacy password vaults.
  */
+/**
+ * V1.5.5 outcome of a single-file Move to Vault requested from
+ * the player / photo viewer. [undoRestore] (blocking — call on
+ * IO) extracts the vault item back to the original path and
+ * removes the vault copy, returning the restored file; it is
+ * only set when the move completed and the original was
+ * removed. It captures a copy of the credential, wiped after
+ * use; if Undo is never pressed the copy lives only as long
+ * as the Undo snackbar.
+ */
+data class VaultMoveOutcome(
+    val file: File,
+    val moved: Boolean,
+    val originalRemoved: Boolean,
+    val message: String,
+    val undoRestore: (() -> File?)?
+)
+
 object Vault {
     enum class CredentialType { PIN, PATTERN, PASSWORD }
 
@@ -963,14 +981,45 @@ object Vault {
         return MoveResult(item, removed)
     }
 
-    fun extract(context: Context, password: CharArray, item: Item, destDir: File): File {
+    fun extract(context: Context, password: CharArray, item: Item, destDir: File): File =
+        extractInternal(context, password, item, destDir, exactDest = null)
+
+    /**
+     * V1.5.5 Undo for a player/photo Vault move: extract [item]
+     * back to its original file (exact name when free, the
+     * usual "name (1)" collision name otherwise), then remove
+     * the vault copy only after the extract succeeded. Returns
+     * the restored file.
+     */
+    fun restoreMove(
+        context: Context,
+        password: CharArray,
+        item: Item,
+        original: File
+    ): File {
+        val dest = extractInternal(
+            context, password, item,
+            original.parentFile ?: File("/"),
+            exactDest = original
+        )
+        delete(context, item)
+        return dest
+    }
+
+    private fun extractInternal(
+        context: Context,
+        password: CharArray,
+        item: Item,
+        destDir: File,
+        exactDest: File?
+    ): File {
         val stored = File(dir(context), item.storedName)
         // Pass 1: authenticate + read the original name (streaming,
         // header prefix only). A wrong credential fails here, before
         // any destination file is created.
         val (name, nameLen) = decryptHeaderWithLen(password, stored)
         destDir.mkdirs()
-        var dest = File(destDir, name)
+        var dest = exactDest ?: File(destDir, name)
         var i = 1
         while (dest.exists()) {
             val base = name.substringBeforeLast('.')

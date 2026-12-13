@@ -19,6 +19,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
@@ -35,6 +36,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bookmark
@@ -42,6 +44,9 @@ import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.FastRewind
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -77,6 +82,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -90,7 +96,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.media3.common.C
@@ -106,6 +111,8 @@ import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.data.TrashRepository
 import com.hizvoice.filemanger.media.PlaybackPositions
 import com.hizvoice.filemanger.media.PlaybackService
+import com.hizvoice.filemanger.heavy.VaultMoveOutcome
+import com.hizvoice.filemanger.media.PlayerGestures
 import com.hizvoice.filemanger.media.QueueNavigation
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -218,9 +225,24 @@ private fun ToggleMenuItem(
  * Continue play OFF pauses audio at track end (enforced in the
  * service). Resume position OFF starts tracks from the beginning.
  *
- * Fullscreen (landscape + hidden system bars) relies on the
- * manifest configChanges declaration from V1.0.5 so rotation does
- * not recreate the activity; back exits fullscreen first.
+ * Fullscreen is landscape only (V1.5.5: the status bar stays
+ * visible in the player — system bars are never hidden here);
+ * it relies on the manifest configChanges declaration from
+ * V1.0.5 so rotation does not recreate the activity; back
+ * exits fullscreen first. The top back row is inset below the
+ * always-visible status bar (statusBarsPadding).
+ *
+ * V1.5.5 gestures (audio + video): double-tap left/right
+ * seeks -/+10s with an accumulating overlay (20s, 30s… on
+ * repeat taps), swipe left/right jumps next/previous track
+ * (bad-track skipping preserved), swipe up still opens Up
+ * next, single tap still toggles controls (Compose delays it
+ * by the double-tap window so the two never both fire). The
+ * gesture layer sits below the controls, so buttons and the
+ * seek bar keep their touches. Bottom-left Vault icon moves
+ * the current track to the Vault (unlock/setup first via
+ * FilesApp's overlay), advances to the next track, and Undo
+ * restores it in place.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -235,7 +257,13 @@ fun PlayerScreen(
     // deleted) and the origin-list refresh nonce.
     onUndoSnackbar: (String, () -> Unit) -> Unit = { _, _ -> },
     onToast: (String) -> Unit = {},
-    onFilesChanged: () -> Unit = {}
+    onFilesChanged: () -> Unit = {},
+    // V1.5.5 Vault (bottom-left icon): FilesApp shows the
+    // Vault unlock/setup overlay on top of the player and
+    // reports the outcome back here; cancelling the unlock
+    // never calls it and playback is untouched.
+    onMoveToVault: (File, (VaultMoveOutcome) -> Unit) -> Unit =
+        { _, _ -> }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -371,6 +399,20 @@ fun PlayerScreen(
 
     // Latest toggle value for dispose/lifecycle callbacks, which
     // are registered once and would otherwise capture a stale one.
+    // V1.5.5 double-tap seek overlay: (direction, totalSeconds)
+    // plus a tick so repeat taps restart the hide timer.
+    var seekFeedback by remember {
+        mutableStateOf<Pair<Int, Int>?>(null)
+    }
+    var seekFeedbackTick by remember { mutableIntStateOf(0) }
+    var lastSeekTapMs by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(seekFeedbackTick) {
+        if (seekFeedback != null) {
+            delay(700)
+            seekFeedback = null
+        }
+    }
+
     val backgroundPlayNow by rememberUpdatedState(backgroundPlay)
     // V1.5.3: Undo after Delete resumes in-player only while
     // this screen is still composed; after it closed (last
@@ -600,22 +642,26 @@ fun PlayerScreen(
         durations = loaded
     }
 
+    // V1.5.5: fullscreen = landscape ONLY. The status bar (and
+    // navigation bar) stay visible in the player at all times —
+    // bars are explicitly shown on entry, on every fullscreen
+    // toggle and on exit, never hidden. Insets below
+    // (statusBarsPadding / navigationBarsPadding) keep the top
+    // back row under the status bar and the bottom block above
+    // the navigation bar in both orientations.
     DisposableEffect(fullscreen) {
-        val window = activity?.window
-        if (window != null) {
-            val controllerInsets = WindowCompat.getInsetsController(window, window.decorView)
-            if (fullscreen) {
-                controllerInsets.hide(WindowInsetsCompat.Type.systemBars())
-                controllerInsets.systemBarsBehavior =
-                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            } else {
-                controllerInsets.show(WindowInsetsCompat.Type.systemBars())
-                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            }
+        activity?.window?.let { window ->
+            WindowCompat.getInsetsController(window, window.decorView)
+                .show(WindowInsetsCompat.Type.systemBars())
+        }
+        activity?.requestedOrientation = if (fullscreen) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
         onDispose {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            activity?.requestedOrientation =
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             activity?.window?.let { window ->
                 WindowCompat.getInsetsController(window, window.decorView)
                     .show(WindowInsetsCompat.Type.systemBars())
@@ -671,8 +717,10 @@ fun PlayerScreen(
         player.play()
     }
 
-    fun previous() {
-        if (player.currentPosition > 3000) {
+    fun previous(forceTrack: Boolean = false) {
+        // Button: restart when past 3s. Swipe (forceTrack):
+        // always the previous track, as swiped for.
+        if (!forceTrack && player.currentPosition > 3000) {
             player.seekTo(0)
             return
         }
@@ -708,6 +756,90 @@ fun PlayerScreen(
         }
     }
 
+    // V1.5.5 shared removal (Delete + Vault): drop [target]
+    // from queue + service and hand playback over. Removing
+    // the current track advances to the next playable-order
+    // track auto-playing; removing the last-in-order current
+    // track (or the only track) stops and returns to the
+    // origin list. Removing a track playback already moved
+    // past (Vault unlock took a while) leaves the current
+    // track playing. Returns the removed index, or -1.
+    fun removeTrackAndAdvance(target: File): Int {
+        val removedIndex = effectiveQueue.indexOfFirst {
+            it.absolutePath == target.absolutePath
+        }
+        if (removedIndex < 0) return -1
+        val wasCurrent = removedIndex == currentIndex
+        val timeline = player.currentTimeline
+        val nextIndex = if (timeline.isEmpty) {
+            C.INDEX_UNSET
+        } else {
+            timeline.getNextWindowIndex(removedIndex, repeatMode, shuffle)
+        }
+        try {
+            player.removeMediaItem(removedIndex)
+        } catch (_: Exception) {
+            // Controller may already be gone; queue edit stands.
+        }
+        effectiveQueue = effectiveQueue.filterIndexed { index, _ ->
+            index != removedIndex
+        }
+        badIndices = emptySet()
+        when {
+            effectiveQueue.isEmpty() -> {
+                player.stop()
+                onBack()
+            }
+            wasCurrent && nextIndex == C.INDEX_UNSET -> {
+                player.stop()
+                onBack()
+            }
+            wasCurrent -> {
+                val adjustedNext =
+                    if (nextIndex > removedIndex) {
+                        nextIndex - 1
+                    } else {
+                        nextIndex
+                    }
+                currentIndex = adjustedNext
+                if (adjustedNext in effectiveQueue.indices) {
+                    player.seekTo(
+                        adjustedNext,
+                        savedPosition(effectiveQueue[adjustedNext])
+                    )
+                }
+                player.play()
+            }
+            removedIndex < currentIndex -> currentIndex--
+        }
+        return removedIndex
+    }
+
+    // Undo re-insert (Delete + Vault): restore already done by
+    // the caller; put the track back at its old index and
+    // resume it when the player is still open.
+    fun reinsertRestored(
+        restored: File,
+        insertIndex: Int,
+        positionMs: Long
+    ) {
+        if (playerDisposed || effectiveQueue.isEmpty()) return
+        val insertAt = insertIndex.coerceIn(0, effectiveQueue.size)
+        effectiveQueue = effectiveQueue.toMutableList()
+            .apply { add(insertAt, restored) }
+        try {
+            player.addMediaItem(
+                insertAt,
+                buildMediaItem(restored, withArtwork = true)
+            )
+            player.seekTo(insertAt, positionMs)
+            player.play()
+            currentIndex = insertAt
+        } catch (_: Exception) {
+            // File is restored either way.
+        }
+    }
+
     // V1.5.3 Delete (bottom-center, audio + video): straight to
     // the Recycle Bin, NO confirm dialog (Hizvoice: the bin
     // makes mistakes recoverable), Undo in the snackbar. The
@@ -715,41 +847,8 @@ fun PlayerScreen(
     // the last/only track stops and returns to the origin list.
     fun deleteCurrent() {
         val target = currentFile
-        val deletedIndex = currentIndex
         val positionAtDelete = player.currentPosition
-        val timeline = player.currentTimeline
-        val nextIndex = if (timeline.isEmpty) {
-            C.INDEX_UNSET
-        } else {
-            timeline.getNextWindowIndex(deletedIndex, repeatMode, shuffle)
-        }
-        val isLast = nextIndex == C.INDEX_UNSET
-        // Remove from the service queue first so playback hands
-        // over cleanly, then trash the file off the main thread.
-        try {
-            player.removeMediaItem(deletedIndex)
-        } catch (_: Exception) {
-            // Controller may already be gone; trashing still runs.
-        }
-        effectiveQueue = effectiveQueue.filterIndexed { index, _ ->
-            index != deletedIndex
-        }
-        badIndices = emptySet()
-        if (isLast) {
-            player.stop()
-            onBack()
-        } else {
-            val adjustedNext =
-                if (nextIndex > deletedIndex) nextIndex - 1 else nextIndex
-            currentIndex = adjustedNext
-            if (adjustedNext in effectiveQueue.indices) {
-                player.seekTo(
-                    adjustedNext,
-                    savedPosition(effectiveQueue[adjustedNext])
-                )
-            }
-            player.play()
-        }
+        val deletedIndex = removeTrackAndAdvance(target)
         scope.launch {
             val trashed = withContext(Dispatchers.IO) {
                 TrashRepository.moveToTrashItem(target)
@@ -762,27 +861,10 @@ fun PlayerScreen(
                             TrashRepository.restore(trashed)
                         }
                         onFilesChanged()
-                        if (restored && !playerDisposed &&
-                            effectiveQueue.isNotEmpty()
-                        ) {
-                            // Resume where it was: re-insert into
-                            // queue + service at the same index.
-                            val insertAt = deletedIndex
-                                .coerceIn(0, effectiveQueue.size)
-                            effectiveQueue = effectiveQueue
-                                .toMutableList()
-                                .apply { add(insertAt, target) }
-                            try {
-                                player.addMediaItem(
-                                    insertAt,
-                                    buildMediaItem(target, withArtwork = true)
-                                )
-                                player.seekTo(insertAt, positionAtDelete)
-                                player.play()
-                                currentIndex = insertAt
-                            } catch (_: Exception) {
-                                // File is restored either way.
-                            }
+                        if (restored) {
+                            reinsertRestored(
+                                target, deletedIndex, positionAtDelete
+                            )
                         }
                     }
                 }
@@ -792,6 +874,71 @@ fun PlayerScreen(
                 ) { }
             }
         }
+    }
+
+    // V1.5.5 Vault (bottom-left icon, audio + video): FilesApp
+    // shows the Vault unlock/setup overlay on top of the
+    // player (playback keeps running underneath); only a
+    // completed move with the original removed takes the
+    // track out of the queue and advances. Undo extracts it
+    // back to its original path and resumes it here.
+    fun vaultCurrent() {
+        val target = currentFile
+        val positionAtVault = player.currentPosition
+        onMoveToVault(target) { outcome ->
+            onFilesChanged()
+            if (!outcome.moved || !outcome.originalRemoved) {
+                onToast(outcome.message)
+                return@onMoveToVault
+            }
+            val removedIndex = removeTrackAndAdvance(target)
+            val undoRestore = outcome.undoRestore
+            onUndoSnackbar(outcome.message) {
+                if (undoRestore != null) {
+                    scope.launch {
+                        val restored = withContext(Dispatchers.IO) {
+                            undoRestore()
+                        }
+                        onFilesChanged()
+                        if (restored != null) {
+                            reinsertRestored(
+                                restored,
+                                removedIndex,
+                                positionAtVault
+                            )
+                        } else {
+                            onToast(
+                                "Could not restore ${target.name} " +
+                                    "from Vault"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // V1.5.5 double-tap seek: one 10s step per double-tap,
+    // overlay total accumulates on repeat taps same side.
+    fun doubleTapSeek(direction: Int) {
+        val now = System.currentTimeMillis()
+        val previous = seekFeedback
+        val total = PlayerGestures.accumulatedSeconds(
+            previousTotalSeconds = previous?.second ?: 0,
+            previousDirection = previous?.first ?: 0,
+            direction = direction,
+            elapsedMs = now - lastSeekTapMs
+        )
+        lastSeekTapMs = now
+        seekFeedback = direction to total
+        seekFeedbackTick++
+        val target = PlayerGestures.seekTargetMs(
+            positionMs = player.currentPosition,
+            direction = direction,
+            durationMs = player.duration
+        )
+        player.seekTo(target)
+        positionMs = target
     }
 
     val displayPositionMs = if (scrubbing) scrubPositionMs.toLong() else positionMs
@@ -853,28 +1000,121 @@ fun PlayerScreen(
             )
         }
 
-        // ---- Gesture layer: tap toggles controls, swipe up opens
-        // Up next. Sits above the surface, below the controls. ----
+        // ---- Gesture layer (V1.5.5): single tap toggles
+        // controls, double-tap left/right seeks -/+10s
+        // (accumulating overlay), swipe left/right jumps
+        // next/previous track, swipe up opens Up next. Sits
+        // above the surface, BELOW the controls overlay, so
+        // buttons and the seek bar (which consume their own
+        // touches) are never blocked by it. detectTapGestures
+        // with onDoubleTap delays the single tap by the
+        // double-tap window, so tap and double-tap never both
+        // fire. Drag classification (PlayerGestures) requires
+        // one axis to clearly beat the other, so a diagonal
+        // swipe cannot change track AND open Up next. ----
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(Unit) {
-                    detectTapGestures(onTap = { controlsVisible = !controlsVisible })
+                    detectTapGestures(
+                        onTap = { controlsVisible = !controlsVisible },
+                        onDoubleTap = { offset ->
+                            doubleTapSeek(
+                                if (offset.x < size.width / 2f) -1 else 1
+                            )
+                        }
+                    )
                 }
                 .pointerInput(Unit) {
-                    var totalDrag = 0f
-                    detectVerticalDragGestures(
-                        onDragStart = { totalDrag = 0f },
-                        onVerticalDrag = { change, dragAmount ->
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { totalDx = 0f; totalDy = 0f },
+                        onHorizontalDrag = { change, dragAmount ->
                             change.consume()
-                            totalDrag += dragAmount
+                            totalDx += dragAmount
+                            totalDy += change.position.y -
+                                change.previousPosition.y
                         },
                         onDragEnd = {
-                            if (totalDrag < -120f) showQueue = true
+                            when (
+                                PlayerGestures.swipeAction(
+                                    totalDx, totalDy, 120f
+                                )
+                            ) {
+                                PlayerGestures.Swipe.NEXT -> next()
+                                PlayerGestures.Swipe.PREVIOUS ->
+                                    previous(forceTrack = true)
+                                else -> Unit
+                            }
+                        }
+                    )
+                }
+                .pointerInput(Unit) {
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = { totalDx = 0f; totalDy = 0f },
+                        onVerticalDrag = { change, dragAmount ->
+                            change.consume()
+                            totalDy += dragAmount
+                            totalDx += change.position.x -
+                                change.previousPosition.x
+                        },
+                        onDragEnd = {
+                            if (PlayerGestures.swipeAction(
+                                    totalDx, totalDy, 120f
+                                ) == PlayerGestures.Swipe.UP_NEXT
+                            ) {
+                                showQueue = true
+                            }
                         }
                     )
                 }
         )
+
+        // ---- Double-tap seek overlay: accumulating total on
+        // the tapped half. No pointer input, so it never
+        // blocks the gesture layer or the controls. ----
+        seekFeedback?.let { (direction, totalSeconds) ->
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = if (direction < 0) {
+                    Alignment.CenterStart
+                } else {
+                    Alignment.CenterEnd
+                }
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .padding(horizontal = 48.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .padding(horizontal = 20.dp, vertical = 16.dp)
+                ) {
+                    Icon(
+                        if (direction < 0) {
+                            Icons.Filled.FastRewind
+                        } else {
+                            Icons.Filled.FastForward
+                        },
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(36.dp)
+                    )
+                    Text(
+                        if (direction < 0) {
+                            "-${totalSeconds}s"
+                        } else {
+                            "+${totalSeconds}s"
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White
+                    )
+                }
+            }
+        }
 
         // ---- Controls overlay (the only transport) ----
         AnimatedVisibility(
@@ -886,8 +1126,9 @@ fun PlayerScreen(
             Column(modifier = Modifier.fillMaxSize()) {
                 // Top row (V1.5.1): back button ONLY, inset
                 // below the status bar so it never overlaps it
-                // (audio + video; in fullscreen the bars are
-                // hidden and the inset is 0). Queue / ⋮ /
+                // (audio + video; V1.5.5 the status bar is
+                // always visible, fullscreen landscape included,
+                // so the inset is always real). Queue / ⋮ /
                 // bookmark live bottom-right near the transport,
                 // the Settings gear is gone, and fullscreen exit
                 // is the ⋮ Fullscreen toggle (or back).
@@ -1111,6 +1352,18 @@ fun PlayerScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
                     ) {
+                        // V1.5.5 Vault, bottom-left (same spot in
+                        // the photo viewer): move current track
+                        // to the Vault, next track plays, Undo
+                        // restores. Lock = the Vault icon used
+                        // in Categories.
+                        IconButton(onClick = { vaultCurrent() }) {
+                            Icon(
+                                Icons.Filled.Lock,
+                                contentDescription = "Move to Vault",
+                                tint = Color.White
+                            )
+                        }
                         Text(
                             bookmarkFeedback ?: "",
                             style = MaterialTheme.typography.labelMedium,

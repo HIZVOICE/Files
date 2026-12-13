@@ -31,6 +31,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -68,6 +69,7 @@ import coil3.compose.AsyncImage
 import com.hizvoice.filemanger.data.FileEntry
 import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.data.TrashRepository
+import com.hizvoice.filemanger.heavy.VaultMoveOutcome
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -106,7 +108,14 @@ fun ImageViewerScreen(
     // V1.5.3: FilesApp-owned Undo snackbar + origin refresh
     // (same Delete behaviour as the player).
     onUndoSnackbar: (String, () -> Unit) -> Unit = { _, _ -> },
-    onFilesChanged: () -> Unit = {}
+    onFilesChanged: () -> Unit = {},
+    // V1.5.5 Vault (bottom-left icon, same spot as the
+    // player): FilesApp shows the Vault unlock/setup overlay
+    // on top of the viewer and reports the outcome back;
+    // cancelling the unlock never calls it.
+    onMoveToVault: (File, (VaultMoveOutcome) -> Unit) -> Unit =
+        { _, _ -> },
+    onToast: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -178,6 +187,64 @@ fun ImageViewerScreen(
                 onUndoSnackbar(
                     "Could not move ${target.name} to Recycle Bin"
                 ) { }
+            }
+        }
+    }
+
+    // V1.5.5 Vault (bottom-left icon): move the current photo
+    // to the Vault (unlock/setup first via FilesApp), advance
+    // to the next photo (previous when last, origin when
+    // only — same ladder as Delete), Undo extracts it back to
+    // its original path and shows it again.
+    fun vaultCurrent() {
+        val target = current
+        val vaultIndex = pagerState.currentPage
+        onMoveToVault(target) { outcome ->
+            onFilesChanged()
+            if (!outcome.moved || !outcome.originalRemoved) {
+                onToast(outcome.message)
+                return@onMoveToVault
+            }
+            val removedIndex = images.indexOfFirst {
+                it.absolutePath == target.absolutePath
+            }
+            val wasOnly = images.size <= 1
+            val wasLast = removedIndex >= images.lastIndex
+            if (removedIndex >= 0) {
+                images = images.filterIndexed { index, _ ->
+                    index != removedIndex
+                }
+            }
+            when {
+                wasOnly || images.isEmpty() -> onBack()
+                wasLast && removedIndex >= 0 -> scope.launch {
+                    pagerState.scrollToPage(
+                        (removedIndex - 1).coerceAtLeast(0)
+                    )
+                }
+            }
+            val undoRestore = outcome.undoRestore
+            onUndoSnackbar(outcome.message) {
+                if (undoRestore != null) {
+                    scope.launch {
+                        val restored = withContext(Dispatchers.IO) {
+                            undoRestore()
+                        }
+                        onFilesChanged()
+                        if (restored != null && !viewerDisposed) {
+                            val insertAt = vaultIndex
+                                .coerceIn(0, images.size)
+                            images = images.toMutableList()
+                                .apply { add(insertAt, restored) }
+                            pagerState.scrollToPage(insertAt)
+                        } else if (restored == null) {
+                            onToast(
+                                "Could not restore ${target.name} " +
+                                    "from Vault"
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -275,17 +342,32 @@ fun ImageViewerScreen(
                         }
                     }
                 }
-            // Scrollable intrinsic-width pills: labels never truncate
-            // ("Properties" -> "Propert" on narrow screens, V1.2.0 fix).
+            // V1.5.5: Vault icon pinned bottom-left (same spot
+            // as the player), outside the scrollable pill row
+            // so it is always visible; pills scroll beside it.
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
                         MaterialTheme.colorScheme.surface.copy(alpha = 1f)
                     )
+                    .padding(start = 8.dp)
+            ) {
+            IconButton(onClick = { vaultCurrent() }) {
+                Icon(
+                    Icons.Filled.Lock,
+                    contentDescription = "Move to Vault"
+                )
+            }
+            // Scrollable intrinsic-width pills: labels never truncate
+            // ("Properties" -> "Propert" on narrow screens, V1.2.0 fix).
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .weight(1f)
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .padding(horizontal = 8.dp, vertical = 8.dp)
             ) {
                 PillButton(label = "Share", filled = true, onClick = {
                     try {
@@ -332,6 +414,7 @@ fun ImageViewerScreen(
                     label = "Tools",
                     onClick = { showTools = true }
                 )
+            }
             }
             }
         }

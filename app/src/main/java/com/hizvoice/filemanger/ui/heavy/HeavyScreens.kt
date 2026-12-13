@@ -74,6 +74,7 @@ import com.hizvoice.filemanger.heavy.ImgKind
 import com.hizvoice.filemanger.heavy.InfoLine
 import com.hizvoice.filemanger.heavy.ShellRunner
 import com.hizvoice.filemanger.heavy.Vault
+import com.hizvoice.filemanger.heavy.VaultMoveOutcome
 import com.hizvoice.filemanger.heavy.copyRange
 import com.hizvoice.filemanger.heavy.createModuleZip
 import com.hizvoice.filemanger.heavy.detectKind
@@ -1396,7 +1397,13 @@ fun VaultScreen(
     // with progress. Back before unlocking cancels the move —
     // originals are untouched until each encrypt verifies.
     pendingMoveFiles: List<File> = emptyList(),
-    onMoveDone: () -> Unit = {}
+    onMoveDone: () -> Unit = {},
+    // V1.5.5 player/photo Vault move: single file, and the
+    // caller (FilesApp) closes this overlay and hands the
+    // outcome back to the player/photo viewer (advance +
+    // Undo) instead of staying on the vault list. Null keeps
+    // the V1.5.3 browse behaviour (stay, show the summary).
+    onPendingMoveResult: ((VaultMoveOutcome) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1826,6 +1833,7 @@ fun VaultScreen(
         var skippedFolders = 0
         var failed = 0
         var duplicates = 0
+        var singleResult: Vault.MoveResult? = null
         pendingMoveFiles.forEachIndexed { index, file ->
             transferProgress = Triple(index, pendingMoveFiles.size, file.name)
             when {
@@ -1840,6 +1848,7 @@ fun VaultScreen(
                             null
                         }
                     }
+                    if (result != null) singleResult = result
                     when {
                         result == null -> failed++
                         result.originalRemoved -> moved++
@@ -1850,6 +1859,61 @@ fun VaultScreen(
         }
         transferProgress = null
         busy = false
+        // V1.5.5: player/photo single-file move reports back
+        // and closes (FilesApp does the closing); the vault
+        // list summary below is the browse flow only.
+        val resultCallback = onPendingMoveResult
+        if (resultCallback != null && pendingMoveFiles.size == 1) {
+            val file = pendingMoveFiles.single()
+            val result = singleResult
+            val outcome = when {
+                result == null -> VaultMoveOutcome(
+                    file = file,
+                    moved = false,
+                    originalRemoved = false,
+                    message = "Could not move ${file.name} to Vault",
+                    undoRestore = null
+                )
+                !result.originalRemoved -> VaultMoveOutcome(
+                    file = file,
+                    moved = true,
+                    originalRemoved = false,
+                    message = "Vault copy saved, but the original " +
+                        "could not be removed — kept in place",
+                    undoRestore = null
+                )
+                else -> {
+                    // Undo needs the credential after this
+                    // screen closes: capture a copy (wiped
+                    // after use) + the vault item. The
+                    // application context avoids holding the
+                    // activity in the snackbar lambda.
+                    val pwCopy = pw.copyOf()
+                    val item = result.item
+                    val appContext = context.applicationContext
+                    VaultMoveOutcome(
+                        file = file,
+                        moved = true,
+                        originalRemoved = true,
+                        message = "Moved ${file.name} to Vault",
+                        undoRestore = {
+                            try {
+                                Vault.restoreMove(
+                                    appContext, pwCopy, item, file
+                                )
+                            } catch (e: Exception) {
+                                null
+                            } finally {
+                                pwCopy.fill('\u0000')
+                            }
+                        }
+                    )
+                }
+            }
+            onMoveDone()
+            resultCallback(outcome)
+            return@LaunchedEffect
+        }
         message = buildString {
             append("Moved $moved file(s) to vault")
             if (duplicates > 0) {
