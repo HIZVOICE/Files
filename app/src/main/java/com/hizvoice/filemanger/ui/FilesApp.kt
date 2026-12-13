@@ -17,13 +17,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -41,7 +44,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import kotlinx.coroutines.launch
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -377,17 +379,30 @@ fun FilesApp(
         systemPage != null || showSettings || openConnection != null ||
         showNetwork || showTools || vaultMoveFiles != null
 
-    // V1.5.3 Undo snackbar (player/photo Delete): hosted above
-    // the overlay so it survives the player/photo closing.
+    // V1.5.6 Undo (player/photo Delete + Vault move): a small
+    // round Undo ICON bottom-center in the player's/photo
+    // viewer's Vault icon row — the old big snackbar text
+    // blocked the controls. State lives here so it survives
+    // the player/photo closing (last track deleted/vaulted):
+    // then the same small icon floats bottom-center above the
+    // tab bar. Expires after 8s; a newer Undo replaces the
+    // older one. The message is the icon's content
+    // description, not on-screen text.
+    var undoState by remember {
+        mutableStateOf<Pair<String, () -> Unit>?>(null)
+    }
+    LaunchedEffect(undoState) {
+        val current = undoState ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(8000)
+        if (undoState === current) undoState = null
+    }
     fun showUndoSnackbar(message: String, undo: () -> Unit) {
-        appScope.launch {
-            val result = appSnackbarHostState.showSnackbar(
-                message = message,
-                actionLabel = "Undo",
-                duration = SnackbarDuration.Long
-            )
-            if (result == SnackbarResult.ActionPerformed) undo()
-        }
+        undoState = message to undo
+    }
+    fun performUndo() {
+        val current = undoState ?: return
+        undoState = null
+        current.second()
     }
 
     BackHandler(
@@ -667,7 +682,11 @@ fun FilesApp(
             onFilesChanged = { filesRefreshNonce++ },
             onMoveToVault = { file, handler ->
                 requestPlayerVaultMove(file, handler)
-            }
+            },
+            undoAvailable = undoState != null,
+            undoDescription = undoState?.let { "Undo: ${it.first}" }
+                ?: "Undo",
+            onUndo = { performUndo() }
         )
         }
     }
@@ -702,7 +721,11 @@ fun FilesApp(
                 appScope.launch {
                     appSnackbarHostState.showSnackbar(message)
                 }
-            }
+            },
+            undoAvailable = undoState != null,
+            undoDescription = undoState?.let { "Undo: ${it.first}" }
+                ?: "Undo",
+            onUndo = { performUndo() }
         )
     }
 
@@ -944,8 +967,8 @@ fun FilesApp(
             )
         }
     }
-    // V1.5.3: app snackbar host above the overlay (Undo for
-    // player/photo Delete, root-remount refusal summary).
+    // App snackbar host above the overlay (toasts + root
+    // remount summary; Undo is the icon below / in-player).
     Box(modifier = Modifier.fillMaxSize()) {
         SnackbarHost(
             hostState = appSnackbarHostState,
@@ -954,6 +977,30 @@ fun FilesApp(
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 80.dp)
         )
+        // Undo fallback: player/photo closed (last track), so
+        // the same small icon floats bottom-center here.
+        val undo = undoState
+        if (undo != null && openMedia == null && openImage == null &&
+            systemPage != "vault"
+        ) {
+            IconButton(
+                onClick = { performUndo() },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 88.dp)
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(
+                        MaterialTheme.colorScheme
+                            .surfaceContainerHigh
+                    )
+            ) {
+                Icon(
+                    Icons.Filled.Undo,
+                    contentDescription = "Undo: ${undo.first}"
+                )
+            }
+        }
     }
 }
 

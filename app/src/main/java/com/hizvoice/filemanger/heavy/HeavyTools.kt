@@ -570,28 +570,53 @@ object ApkEditor {
 // ------------------------------------------------------------------ vault
 
 /**
- * FVLT1 vault crypto, streaming (V1.5.4).
+ * Vault crypto (V1.5.6 chunked AEAD).
  *
- * On-disk format is UNCHANGED from the single-shot implementation:
- *   "FVLT1" | salt(16) | iv(12) | AES-256-GCM ciphertext+tag(16)
- * GCM is a stream construction, so encrypting/decrypting in chunks
- * via Cipher.update produces byte-identical ciphertext to one
- * doFinal over the whole plaintext — existing vault items decrypt
- * here, and items written here decrypt in older app versions. No
- * format v2 needed. Memory is O(chunk), not O(file).
+ * Why not one AES-GCM stream? The V1.5.4 code fed Cipher.update()
+ * in 64 KiB pieces believing memory was O(chunk). On Android,
+ * Conscrypt's OpenSSLAeadCipher buffers the ENTIRE input
+ * internally and doFinal() then allocates a whole-file output
+ * array — moving a 62 MB video to the Vault OOM-crashed on
+ * Hizvoice's phone (2026-12-13, 61,992,976-byte allocation).
+ * update() streaming is not bounded for AEAD on Android.
  *
- * Authentication note: GCM decrypt releases plaintext from update()
- * before the tag is checked in doFinal(). Callers therefore write
- * to a temp file / discardable sink and only expose the result
- * after decryptStream/transformStream returns normally; on tag
- * failure (wrong credential, tampering) it throws and the caller
- * deletes the partial output.
+ * New format FVLT2 — independent 1 MiB chunks, each sealed with
+ * its own AES-256-GCM tag, so every Cipher call is bounded by
+ * ~1 MiB no matter how large the file is:
+ *   "FVLT2" | salt(16) | baseNonce(12) | chunkSize u32BE
+ *   frames: frameLen u32BE | ciphertext+tag(16)
+ * Chunk i uses nonce = baseNonce with its last 4 bytes XORed
+ * with i, and AAD = header | i u64BE | finalFlag, so chunks
+ * cannot be reordered, duplicated or spliced across items.
+ * The stream ends with an explicit final frame (empty
+ * plaintext, finalFlag=1) followed by EOF; a truncated file
+ * (missing final frame / trailing bytes) is rejected, never
+ * silently accepted as a shorter file.
+ *
+ * Legacy format FVLT1 ("FVLT1" | salt | iv | one GCM blob) is
+ * still READ, including large items, without whole-file
+ * allocation: GCM is CTR + GHASH, so decryption streams the
+ * CTR keystream (AES/ECB counter blocks, native) and verifies
+ * the tag with a table-driven GHASH, holding back only the
+ * final 16 tag bytes. Plaintext is written to the caller's
+ * temp/discardable sink and only exposed after the tag
+ * verifies; on failure this throws and the caller deletes the
+ * partial output (same contract as before). New items are
+ * FVLT2, so an older app version cannot open them — that is
+ * the price of per-chunk tags; old items keep working here,
+ * and [encryptLegacyStream] (test/downgrade proof) shows the
+ * FVLT1 writer still round-trips with the old single-shot
+ * reader for files small enough for the old code.
  */
 internal object VaultCrypto {
     private const val ITERATIONS = 120_000
-    private const val CHUNK = 64 * 1024
-    val MAGIC = "FVLT1".toByteArray(Charsets.US_ASCII)
-    private val HEADER_SIZE = MAGIC.size + 16 + 12
+    const val CHUNK_SIZE = 1024 * 1024
+    private const val IO_CHUNK = 64 * 1024
+    private const val TAG_SIZE = 16
+    val MAGIC_V1 = "FVLT1".toByteArray(Charsets.US_ASCII)
+    val MAGIC_V2 = "FVLT2".toByteArray(Charsets.US_ASCII)
+    private const val HEADER_V1 = 5 + 16 + 12
+    private const val HEADER_V2 = 5 + 16 + 12 + 4
 
     private fun key(password: CharArray, salt: ByteArray): SecretKeySpec {
         val spec = PBEKeySpec(password, salt, ITERATIONS, 256)
@@ -599,60 +624,191 @@ internal object VaultCrypto {
         return SecretKeySpec(factory.generateSecret(spec).encoded, "AES")
     }
 
-    private fun cipher(
-        mode: Int, password: CharArray, salt: ByteArray, iv: ByteArray
+    private fun gcmCipher(
+        mode: Int, key: SecretKeySpec, iv: ByteArray
     ): Cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
-        init(mode, key(password, salt), GCMParameterSpec(128, iv))
+        init(mode, key, GCMParameterSpec(128, iv))
     }
 
-    /** Write header + streamed ciphertext of [plain] to [out]. */
+    private fun readFully(
+        input: java.io.InputStream, buf: ByteArray, off: Int, len: Int
+    ): Int {
+        var got = 0
+        while (got < len) {
+            val n = input.read(buf, off + got, len - got)
+            if (n < 0) break
+            got += n
+        }
+        return got
+    }
+
+    private fun u32be(bytes: ByteArray, off: Int): Long =
+        ((bytes[off].toLong() and 0xFF) shl 24) or
+            ((bytes[off + 1].toLong() and 0xFF) shl 16) or
+            ((bytes[off + 2].toLong() and 0xFF) shl 8) or
+            (bytes[off + 3].toLong() and 0xFF)
+
+    private fun writeU32be(out: java.io.OutputStream, value: Long) {
+        out.write((value ushr 24).toInt() and 0xFF)
+        out.write((value ushr 16).toInt() and 0xFF)
+        out.write((value ushr 8).toInt() and 0xFF)
+        out.write(value.toInt() and 0xFF)
+    }
+
+    private fun chunkNonce(baseNonce: ByteArray, index: Long): ByteArray {
+        val nonce = baseNonce.copyOf()
+        var v = index
+        for (i in 11 downTo 8) {
+            nonce[i] = (nonce[i].toInt() xor (v and 0xFF).toInt()).toByte()
+            v = v ushr 8
+        }
+        return nonce
+    }
+
+    private fun chunkAad(
+        header: ByteArray, index: Long, final: Boolean
+    ): ByteArray {
+        val aad = ByteArray(header.size + 9)
+        header.copyInto(aad)
+        var v = index
+        for (i in 7 downTo 0) {
+            aad[header.size + i] = (v and 0xFF).toByte()
+            v = v ushr 8
+        }
+        aad[header.size + 8] = if (final) 1 else 0
+        return aad
+    }
+
+    /**
+     * Streaming FVLT2 encryptor: plaintext in, sealed 1 MiB
+     * frames out. Memory is one chunk buffer plus one sealed
+     * frame, regardless of file size.
+     */
+    class ChunkedEncryptor(
+        password: CharArray,
+        private val out: java.io.OutputStream
+    ) : java.io.OutputStream() {
+        private val random = SecureRandom()
+        private val salt = ByteArray(16).also { random.nextBytes(it) }
+        private val baseNonce = ByteArray(12).also { random.nextBytes(it) }
+        private val header = ByteArray(HEADER_V2)
+        private val key = key(password, salt)
+        private val buffer = ByteArray(CHUNK_SIZE)
+        private var filled = 0
+        private var index = 0L
+        private var finished = false
+
+        init {
+            MAGIC_V2.copyInto(header)
+            salt.copyInto(header, 5)
+            baseNonce.copyInto(header, 21)
+            header[33] = (CHUNK_SIZE ushr 24).toByte()
+            header[34] = (CHUNK_SIZE ushr 16).toByte()
+            header[35] = (CHUNK_SIZE ushr 8).toByte()
+            header[36] = CHUNK_SIZE.toByte()
+            out.write(header)
+        }
+
+        private fun seal(plainLen: Int, final: Boolean) {
+            val cipher = gcmCipher(
+                Cipher.ENCRYPT_MODE, key, chunkNonce(baseNonce, index)
+            )
+            cipher.updateAAD(chunkAad(header, index, final))
+            val sealed = cipher.doFinal(buffer, 0, plainLen)
+            writeU32be(out, sealed.size.toLong())
+            out.write(sealed)
+            index++
+            filled = 0
+        }
+
+        override fun write(b: Int) {
+            write(byteArrayOf(b.toByte()), 0, 1)
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            check(!finished) { "vault encryptor already finished" }
+            var o = off
+            var left = len
+            while (left > 0) {
+                val take = minOf(left, CHUNK_SIZE - filled)
+                b.copyInto(buffer, filled, o, o + take)
+                filled += take
+                o += take
+                left -= take
+                if (filled == CHUNK_SIZE) seal(CHUNK_SIZE, final = false)
+            }
+        }
+
+        /** Seal any partial chunk + the final frame. Call once. */
+        fun finish() {
+            if (finished) return
+            finished = true
+            if (filled > 0) seal(filled, final = false)
+            seal(0, final = true)
+            out.flush()
+        }
+
+        override fun flush() = out.flush()
+    }
+
+    /** Write FVLT2 header + sealed chunks of [plain] to [out]. */
     fun encryptStream(
         password: CharArray,
         plain: java.io.InputStream,
         out: java.io.OutputStream
     ) {
-        val random = SecureRandom()
-        val salt = ByteArray(16).also { random.nextBytes(it) }
-        val iv = ByteArray(12).also { random.nextBytes(it) }
-        out.write(MAGIC); out.write(salt); out.write(iv)
-        val cipher = cipher(Cipher.ENCRYPT_MODE, password, salt, iv)
-        val buf = ByteArray(CHUNK)
+        val encryptor = ChunkedEncryptor(password, out)
+        val buf = ByteArray(IO_CHUNK)
         while (true) {
             val n = plain.read(buf)
             if (n < 0) break
-            if (n == 0) continue
-            val enc = cipher.update(buf, 0, n)
-            if (enc != null && enc.isNotEmpty()) out.write(enc)
+            if (n > 0) encryptor.write(buf, 0, n)
         }
-        out.write(cipher.doFinal())
-        out.flush()
+        encryptor.finish()
     }
 
-    private fun readHeader(input: java.io.InputStream): Pair<ByteArray, ByteArray> {
-        val header = ByteArray(HEADER_SIZE)
-        var got = 0
-        while (got < header.size) {
-            val n = input.read(header, got, header.size - got)
-            if (n < 0) break
-            got += n
+    /** Capture-prefix / skip sink shared by both decrypt paths. */
+    private class PlainSink(
+        private val out: java.io.OutputStream?,
+        private val capturePrefix: Int,
+        skipPlainBytes: Long
+    ) {
+        private val prefix = java.io.ByteArrayOutputStream(
+            minOf(capturePrefix, IO_CHUNK).coerceAtLeast(0)
+        )
+        private var skipLeft = skipPlainBytes
+
+        fun write(bytes: ByteArray, off: Int, len: Int) {
+            if (len <= 0) return
+            var o = off
+            var l = len
+            if (prefix.size() < capturePrefix) {
+                val take = minOf(l, capturePrefix - prefix.size())
+                prefix.write(bytes, o, take)
+            }
+            if (skipLeft > 0) {
+                val skipped = minOf(skipLeft, l.toLong()).toInt()
+                o += skipped; l -= skipped; skipLeft -= skipped
+            }
+            if (l > 0) out?.write(bytes, o, l)
         }
-        require(got == header.size &&
-            header.copyOfRange(0, MAGIC.size).contentEquals(MAGIC)) {
-            "not a vault file"
+
+        fun finish(): ByteArray {
+            out?.flush()
+            return prefix.toByteArray()
         }
-        return header.copyOfRange(MAGIC.size, MAGIC.size + 16) to
-            header.copyOfRange(MAGIC.size + 16, HEADER_SIZE)
     }
 
     /**
-     * Stream-decrypt a FVLT1 blob from [input]. Plaintext after the
-     * first [skipPlainBytes] bytes goes to [out] (null = discard);
-     * the first [capturePrefix] plaintext bytes are returned (for
-     * the item name header). The whole stream is always consumed
-     * and the GCM tag verified, even when only a prefix is wanted —
-     * otherwise a wrong credential would yield garbage instead of
-     * an error. Throws on wrong credential / tampering; any bytes
-     * already written to [out] are then unauthenticated and must be
+     * Stream-decrypt a FVLT2 or legacy FVLT1 blob from [input].
+     * Plaintext after the first [skipPlainBytes] bytes goes to
+     * [out] (null = discard); the first [capturePrefix]
+     * plaintext bytes are returned (for the item name header).
+     * The whole stream is always consumed and authenticated
+     * (per-chunk tags for FVLT2, the single tag for FVLT1),
+     * even when only a prefix is wanted. Throws on wrong
+     * credential / tampering / truncation; any bytes already
+     * written to [out] are then unauthenticated and must be
      * discarded by the caller.
      */
     fun decryptStream(
@@ -662,46 +818,413 @@ internal object VaultCrypto {
         capturePrefix: Int = 0,
         skipPlainBytes: Long = 0
     ): ByteArray {
-        val (salt, iv) = readHeader(input)
-        val cipher = cipher(Cipher.DECRYPT_MODE, password, salt, iv)
-        val prefix = java.io.ByteArrayOutputStream(
-            minOf(capturePrefix, CHUNK).coerceAtLeast(0)
-        )
-        var skipLeft = skipPlainBytes
-        fun handlePlain(bytes: ByteArray?, off: Int, len: Int) {
-            if (bytes == null || len <= 0) return
-            var o = off
-            var l = len
-            if (prefix.size() < capturePrefix) {
-                val take = minOf(l, capturePrefix - prefix.size())
-                prefix.write(bytes, o, take)
-                // Captured bytes still count toward skip/output below.
-            }
-            if (skipLeft > 0) {
-                val skipped = minOf(skipLeft, l.toLong()).toInt()
-                o += skipped; l -= skipped; skipLeft -= skipped
-            }
-            if (l > 0) out?.write(bytes, o, l)
+        val magic = ByteArray(5)
+        require(readFully(input, magic, 0, 5) == 5) { "not a vault file" }
+        val sink = PlainSink(out, capturePrefix, skipPlainBytes)
+        when {
+            magic.contentEquals(MAGIC_V2) ->
+                decryptV2(password, input, magic, sink)
+            magic.contentEquals(MAGIC_V1) ->
+                decryptV1(password, input, sink)
+            else -> throw IllegalArgumentException("not a vault file")
         }
-        val buf = ByteArray(CHUNK)
+        return sink.finish()
+    }
+
+    private fun decryptV2(
+        password: CharArray,
+        input: java.io.InputStream,
+        magic: ByteArray,
+        sink: PlainSink
+    ) {
+        val rest = ByteArray(HEADER_V2 - 5)
+        require(readFully(input, rest, 0, rest.size) == rest.size) {
+            "vault file truncated (header)"
+        }
+        val header = magic + rest
+        val salt = header.copyOfRange(5, 21)
+        val baseNonce = header.copyOfRange(21, 33)
+        val chunkSize = u32be(header, 33)
+        require(chunkSize in 1024..(4L * 1024 * 1024)) {
+            "vault chunk size out of range"
+        }
+        val key = key(password, salt)
+        var index = 0L
+        val lenBuf = ByteArray(4)
+        while (true) {
+            val got = readFully(input, lenBuf, 0, 4)
+            require(got == 4) { "vault file truncated (no final chunk)" }
+            val frameLen = u32be(lenBuf, 0)
+            require(frameLen in TAG_SIZE..(chunkSize + TAG_SIZE)) {
+                "vault frame size out of range"
+            }
+            val frame = ByteArray(frameLen.toInt())
+            require(readFully(input, frame, 0, frame.size) == frame.size) {
+                "vault file truncated (chunk $index)"
+            }
+            if (frameLen == TAG_SIZE.toLong()) {
+                // Final frame: empty plaintext, finalFlag=1 in AAD,
+                // then EOF exactly — anything else is truncation
+                // or appended garbage.
+                val cipher = gcmCipher(
+                    Cipher.DECRYPT_MODE, key, chunkNonce(baseNonce, index)
+                )
+                cipher.updateAAD(chunkAad(header, index, final = true))
+                val plain = cipher.doFinal(frame)
+                require(plain.isEmpty()) { "vault final chunk not empty" }
+                require(input.read() < 0) {
+                    "vault file has trailing bytes after final chunk"
+                }
+                return
+            }
+            val cipher = gcmCipher(
+                Cipher.DECRYPT_MODE, key, chunkNonce(baseNonce, index)
+            )
+            cipher.updateAAD(chunkAad(header, index, final = false))
+            val plain = cipher.doFinal(frame)
+            sink.write(plain, 0, plain.size)
+            index++
+        }
+    }
+
+    // ---- Legacy FVLT1: manual GCM (CTR + GHASH), bounded memory ----
+
+    /** AES-ECB counter-block keystream for GCM's CTR mode. */
+    private class GcmCtr(key: SecretKeySpec, iv: ByteArray) {
+        private val ecb = Cipher.getInstance("AES/ECB/NoPadding")
+            .apply { init(Cipher.ENCRYPT_MODE, key) }
+        // J0 = iv || 1; plaintext counters start at inc32(J0) = iv || 2.
+        private var counter = 2L
+        private val ivPrefix = iv.copyOf()
+        private var keystream = ByteArray(0)
+        private var keystreamOff = 0
+
+        private fun refill() {
+            val blocks = IO_CHUNK / 16
+            val counters = ByteArray(blocks * 16)
+            for (b in 0 until blocks) {
+                ivPrefix.copyInto(counters, b * 16)
+                val c = counter + b
+                counters[b * 16 + 12] = (c ushr 24).toByte()
+                counters[b * 16 + 13] = (c ushr 16).toByte()
+                counters[b * 16 + 14] = (c ushr 8).toByte()
+                counters[b * 16 + 15] = c.toByte()
+            }
+            counter += blocks
+            keystream = ecb.doFinal(counters)
+            keystreamOff = 0
+        }
+
+        /** XOR [len] bytes at [off] in place with the keystream. */
+        fun xorInPlace(bytes: ByteArray, off: Int, len: Int) {
+            var o = off
+            var left = len
+            while (left > 0) {
+                if (keystreamOff >= keystream.size) refill()
+                val take = minOf(left, keystream.size - keystreamOff)
+                for (i in 0 until take) {
+                    bytes[o + i] = (bytes[o + i].toInt() xor
+                        keystream[keystreamOff + i].toInt()).toByte()
+                }
+                keystreamOff += take
+                o += take
+                left -= take
+            }
+        }
+    }
+
+    /**
+     * GHASH over ciphertext (no AAD in FVLT1), table-driven:
+     * 16 byte-position tables of 256 entries built from the
+     * successive V shifts of H, so each 16-byte block costs 16
+     * lookups instead of the 128-step bit loop — a 62 MB legacy
+     * item verifies in well under a second, in bounded memory.
+     */
+    private class GHash(key: SecretKeySpec) {
+        private val tableHi = Array(16) { LongArray(256) }
+        private val tableLo = Array(16) { LongArray(256) }
+        private var yHi = 0L
+        private var yLo = 0L
+        private val partial = ByteArray(16)
+        private var partialLen = 0
+        var totalBytes = 0L
+            private set
+
+        init {
+            val ecb = Cipher.getInstance("AES/ECB/NoPadding")
+                .apply { init(Cipher.ENCRYPT_MODE, key) }
+            val h = ecb.doFinal(ByteArray(16))
+            // V[i] = H shifted i times by the GCM V-update rule.
+            val vHi = LongArray(128)
+            val vLo = LongArray(128)
+            var hi = bytesToLong(h, 0)
+            var lo = bytesToLong(h, 8)
+            for (i in 0 until 128) {
+                vHi[i] = hi; vLo[i] = lo
+                val lsb = lo and 1L
+                lo = (lo ushr 1) or (hi shl 63)
+                hi = hi ushr 1
+                if (lsb == 1L) hi = hi xor R_HI
+            }
+            for (pos in 0 until 16) {
+                for (value in 1 until 256) {
+                    var tHi = 0L
+                    var tLo = 0L
+                    for (bit in 0 until 8) {
+                        if (value and (1 shl (7 - bit)) != 0) {
+                            tHi = tHi xor vHi[pos * 8 + bit]
+                            tLo = tLo xor vLo[pos * 8 + bit]
+                        }
+                    }
+                    tableHi[pos][value] = tHi
+                    tableLo[pos][value] = tLo
+                }
+            }
+        }
+
+        private fun multiply() {
+            var zHi = 0L
+            var zLo = 0L
+            for (pos in 0 until 8) {
+                val b = ((yHi ushr (56 - pos * 8)) and 0xFF).toInt()
+                zHi = zHi xor tableHi[pos][b]
+                zLo = zLo xor tableLo[pos][b]
+            }
+            for (pos in 8 until 16) {
+                val b = ((yLo ushr (56 - (pos - 8) * 8)) and 0xFF).toInt()
+                zHi = zHi xor tableHi[pos][b]
+                zLo = zLo xor tableLo[pos][b]
+            }
+            yHi = zHi; yLo = zLo
+        }
+
+        private fun absorbBlock(block: ByteArray, off: Int) {
+            yHi = yHi xor bytesToLong(block, off)
+            yLo = yLo xor bytesToLong(block, off + 8)
+            multiply()
+        }
+
+        fun update(bytes: ByteArray, off: Int, len: Int) {
+            totalBytes += len
+            var o = off
+            var left = len
+            if (partialLen > 0) {
+                val take = minOf(left, 16 - partialLen)
+                bytes.copyInto(partial, partialLen, o, o + take)
+                partialLen += take
+                o += take; left -= take
+                if (partialLen == 16) {
+                    absorbBlock(partial, 0)
+                    partialLen = 0
+                }
+            }
+            while (left >= 16) {
+                absorbBlock(bytes, o)
+                o += 16; left -= 16
+            }
+            if (left > 0) {
+                bytes.copyInto(partial, 0, o, o + left)
+                partialLen = left
+            }
+        }
+
+        /** GHASH result for the ciphertext fed so far. */
+        fun finish(): ByteArray {
+            if (partialLen > 0) {
+                partial.fill(0, partialLen, 16)
+                absorbBlock(partial, 0)
+                partialLen = 0
+            }
+            // Length block: [len(AAD) bits = 0][len(ciphertext) bits].
+            yLo = yLo xor (totalBytes * 8)
+            multiply()
+            val out = ByteArray(16)
+            longToBytes(yHi, out, 0)
+            longToBytes(yLo, out, 8)
+            return out
+        }
+
+        companion object {
+            // R = 11100001 || 0^120 in the high word.
+            private val R_HI = 0xE100000000000000uL.toLong()
+
+            fun bytesToLong(bytes: ByteArray, off: Int): Long {
+                var v = 0L
+                for (i in 0 until 8) {
+                    v = (v shl 8) or (bytes[off + i].toLong() and 0xFF)
+                }
+                return v
+            }
+
+            fun longToBytes(value: Long, out: ByteArray, off: Int) {
+                for (i in 0 until 8) {
+                    out[off + i] = (value ushr (56 - i * 8)).toByte()
+                }
+            }
+        }
+    }
+
+    private fun gcmTagMask(key: SecretKeySpec, iv: ByteArray): ByteArray {
+        val j0 = ByteArray(16)
+        iv.copyInto(j0)
+        j0[15] = 1
+        val ecb = Cipher.getInstance("AES/ECB/NoPadding")
+            .apply { init(Cipher.ENCRYPT_MODE, key) }
+        return ecb.doFinal(j0)
+    }
+
+    private fun decryptV1(
+        password: CharArray,
+        input: java.io.InputStream,
+        sink: PlainSink
+    ) {
+        val rest = ByteArray(HEADER_V1 - 5)
+        require(readFully(input, rest, 0, rest.size) == rest.size) {
+            "vault file truncated (header)"
+        }
+        val salt = rest.copyOfRange(0, 16)
+        val iv = rest.copyOfRange(16, 28)
+        val key = key(password, salt)
+        val ctr = GcmCtr(key, iv)
+        val ghash = GHash(key)
+        // Hold back the last 16 bytes: they are the tag, not
+        // ciphertext. Everything before them streams through
+        // GHASH (over ciphertext) + CTR (to plaintext).
+        var hold = ByteArray(0)
+        val buf = ByteArray(IO_CHUNK)
         while (true) {
             val n = input.read(buf)
             if (n < 0) break
             if (n == 0) continue
-            val dec = cipher.update(buf, 0, n)
-            if (dec != null) handlePlain(dec, 0, dec.size)
+            val combined = hold + buf.copyOf(n)
+            if (combined.size <= TAG_SIZE) {
+                hold = combined
+                continue
+            }
+            val cipherLen = combined.size - TAG_SIZE
+            ghash.update(combined, 0, cipherLen)
+            ctr.xorInPlace(combined, 0, cipherLen)
+            sink.write(combined, 0, cipherLen)
+            hold = combined.copyOfRange(cipherLen, combined.size)
         }
-        val tail = cipher.doFinal() // throws on bad tag / wrong credential
-        handlePlain(tail, 0, tail.size)
-        out?.flush()
-        return prefix.toByteArray()
+        require(hold.size == TAG_SIZE) { "vault file truncated (tag)" }
+        val expected = ghash.finish()
+        val mask = gcmTagMask(key, iv)
+        for (i in 0 until TAG_SIZE) {
+            expected[i] = (expected[i].toInt() xor mask[i].toInt()).toByte()
+        }
+        if (!java.security.MessageDigest.isEqual(expected, hold)) {
+            throw javax.crypto.AEADBadTagException(
+                "vault authentication failed (wrong credential or tampered)"
+            )
+        }
     }
 
     /**
-     * Re-encrypt a FVLT1 stream from [oldPassword] to [newPassword]
-     * chunk by chunk (credential change) — plaintext never lands in
-     * RAM as a whole or on disk. Throws on bad tag; partial output
-     * must be discarded by the caller.
+     * Legacy FVLT1 writer (manual GCM, bounded memory). Not used
+     * for new vault items — those are FVLT2 — but kept so the
+     * both-directions compatibility is provable in tests: what
+     * this writes, the old single-shot reader decrypts, and
+     * what the old writer wrote, [decryptStream] reads at any
+     * size without the old whole-file allocation.
+     */
+    fun encryptLegacyStream(
+        password: CharArray,
+        plain: java.io.InputStream,
+        out: java.io.OutputStream
+    ) {
+        val random = SecureRandom()
+        val salt = ByteArray(16).also { random.nextBytes(it) }
+        val iv = ByteArray(12).also { random.nextBytes(it) }
+        out.write(MAGIC_V1); out.write(salt); out.write(iv)
+        val key = key(password, salt)
+        val ctr = GcmCtr(key, iv)
+        val ghash = GHash(key)
+        val buf = ByteArray(IO_CHUNK)
+        while (true) {
+            val n = plain.read(buf)
+            if (n < 0) break
+            if (n == 0) continue
+            ctr.xorInPlace(buf, 0, n)
+            ghash.update(buf, 0, n)
+            out.write(buf, 0, n)
+        }
+        val tag = ghash.finish()
+        val mask = gcmTagMask(key, iv)
+        for (i in 0 until TAG_SIZE) {
+            tag[i] = (tag[i].toInt() xor mask[i].toInt()).toByte()
+        }
+        out.write(tag)
+        out.flush()
+    }
+
+    /**
+     * Decrypt only the first [maxPlain] plaintext bytes (item
+     * name header for the vault list — no need to stream a
+     * 62 MB video just to show its name). FVLT2: the first
+     * chunk is fully authenticated. FVLT1: CTR prefix only,
+     * tag NOT verified — callers use this only for the display
+     * name after the credential already unlocked the verifier,
+     * and full extraction always authenticates the whole item.
+     */
+    fun decryptPrefix(
+        password: CharArray,
+        input: java.io.InputStream,
+        maxPlain: Int
+    ): ByteArray {
+        val magic = ByteArray(5)
+        require(readFully(input, magic, 0, 5) == 5) { "not a vault file" }
+        return when {
+            magic.contentEquals(MAGIC_V2) -> {
+                val rest = ByteArray(HEADER_V2 - 5)
+                require(readFully(input, rest, 0, rest.size) == rest.size) {
+                    "vault file truncated (header)"
+                }
+                val header = magic + rest
+                val lenBuf = ByteArray(4)
+                require(readFully(input, lenBuf, 0, 4) == 4) {
+                    "vault file truncated (no chunks)"
+                }
+                val frameLen = u32be(lenBuf, 0)
+                require(frameLen in TAG_SIZE..(CHUNK_SIZE + TAG_SIZE)) {
+                    "vault frame size out of range"
+                }
+                val frame = ByteArray(frameLen.toInt())
+                require(
+                    readFully(input, frame, 0, frame.size) == frame.size
+                ) { "vault file truncated (chunk 0)" }
+                val key = key(password, header.copyOfRange(5, 21))
+                val baseNonce = header.copyOfRange(21, 33)
+                val isFinal = frameLen == TAG_SIZE.toLong()
+                val cipher = gcmCipher(
+                    Cipher.DECRYPT_MODE, key, chunkNonce(baseNonce, 0)
+                )
+                cipher.updateAAD(chunkAad(header, 0, final = isFinal))
+                val plain = cipher.doFinal(frame)
+                plain.copyOf(minOf(plain.size, maxPlain))
+            }
+            magic.contentEquals(MAGIC_V1) -> {
+                val rest = ByteArray(HEADER_V1 - 5)
+                require(readFully(input, rest, 0, rest.size) == rest.size) {
+                    "vault file truncated (header)"
+                }
+                val key = key(password, rest.copyOfRange(0, 16))
+                val ctr = GcmCtr(key, rest.copyOfRange(16, 28))
+                val buf = ByteArray(maxPlain)
+                val got = readFully(input, buf, 0, maxPlain)
+                ctr.xorInPlace(buf, 0, got)
+                buf.copyOf(got)
+            }
+            else -> throw IllegalArgumentException("not a vault file")
+        }
+    }
+
+    /**
+     * Re-encrypt a vault stream (either format) from
+     * [oldPassword] to [newPassword] as FVLT2, chunk by chunk
+     * (credential change) — plaintext never lands in RAM as a
+     * whole or on disk. Throws on bad tag; partial output must
+     * be discarded by the caller.
      */
     fun transformStream(
         oldPassword: CharArray,
@@ -709,28 +1232,9 @@ internal object VaultCrypto {
         newPassword: CharArray,
         out: java.io.OutputStream
     ) {
-        val (salt, iv) = readHeader(input)
-        val decrypt = cipher(Cipher.DECRYPT_MODE, oldPassword, salt, iv)
-        val random = SecureRandom()
-        val newSalt = ByteArray(16).also { random.nextBytes(it) }
-        val newIv = ByteArray(12).also { random.nextBytes(it) }
-        out.write(MAGIC); out.write(newSalt); out.write(newIv)
-        val encrypt = cipher(Cipher.ENCRYPT_MODE, newPassword, newSalt, newIv)
-        fun feedPlain(bytes: ByteArray?) {
-            if (bytes == null || bytes.isEmpty()) return
-            val enc = encrypt.update(bytes, 0, bytes.size)
-            if (enc != null && enc.isNotEmpty()) out.write(enc)
-        }
-        val buf = ByteArray(CHUNK)
-        while (true) {
-            val n = input.read(buf)
-            if (n < 0) break
-            if (n == 0) continue
-            feedPlain(decrypt.update(buf, 0, n))
-        }
-        feedPlain(decrypt.doFinal()) // throws on bad tag / wrong credential
-        out.write(encrypt.doFinal())
-        out.flush()
+        val encryptor = ChunkedEncryptor(newPassword, out)
+        decryptStream(oldPassword, input, encryptor)
+        encryptor.finish()
     }
 
     /** Small-blob helpers (verifier only — never whole user files). */
@@ -757,8 +1261,9 @@ internal object VaultCrypto {
  * V1.5.0 credential types: PIN, pattern and password are all just
  * credential strings feeding the same KDF — PIN is its digits
  * ("1234"), pattern is its 3x3 dot indices in draw order ("01258"),
- * password is the typed text. The on-disk FVLT1 format is unchanged,
- * so existing encrypted items keep working. Only the credential
+ * password is the typed text. Existing FVLT1 items keep working
+ * (legacy reader in VaultCrypto); new items are chunked FVLT2.
+ * Only the credential
  * *type* is recorded, in plaintext `.credential-type`, so the UI can
  * preselect the right entry method; the credential itself is never
  * stored. Vaults created before V1.5.0 have no type file and are
@@ -827,8 +1332,8 @@ object Vault {
     /**
      * Change the credential (and its type) after unlock: every item
      * and the verifier are re-encrypted under [newPassword],
-     * streaming chunk by chunk (V1.5.4 — no whole-file plaintext in
-     * RAM, FVLT1 format unchanged). Every item is staged to a
+     * streaming chunk by chunk (V1.5.6 — no whole-file plaintext in
+     * RAM; items come out as chunked FVLT2). Every item is staged to a
      * same-directory temp file first (each fully authenticated
      * during its transform), so a failure before the rename phase
      * changes nothing and staged temps are removed; renames then
@@ -896,25 +1401,35 @@ object Vault {
             }?.sortedBy { it.originalName } ?: emptyList()
 
     // Item format: encrypted blob of [nameLen u16][name][content].
-    // Streams the whole item (tag verified) but only captures the
-    // header prefix — nameLen is u16, so 2 + 65535 bytes at most.
+    // V1.5.6: only the header prefix is decrypted to read the
+    // name (FVLT2 first chunk, authenticated; FVLT1 CTR prefix —
+    // see VaultCrypto.decryptPrefix), so listing the vault no
+    // longer streams every large item end to end.
     private fun decryptHeader(password: CharArray, file: File): String =
         decryptHeaderWithLen(password, file).first
+
+    private fun parseHeader(plain: ByteArray): Pair<String, Int> {
+        require(plain.size >= 2) { "vault item too short" }
+        val nameLen = (plain[0].toInt() and 0xFF) or
+            ((plain[1].toInt() and 0xFF) shl 8)
+        require(nameLen in 1..4096 && plain.size >= 2 + nameLen) {
+            "vault item header truncated"
+        }
+        val name = String(plain, 2, nameLen, Charsets.UTF_8)
+        require(name.isNotBlank() && '/' !in name && '\\' !in name) {
+            "vault item name invalid"
+        }
+        return name to nameLen
+    }
 
     /** Original name + its exact header byte length. */
     private fun decryptHeaderWithLen(
         password: CharArray, file: File
     ): Pair<String, Int> {
         val plain = file.inputStream().buffered().use { input ->
-            VaultCrypto.decryptStream(
-                password, input, null, capturePrefix = 2 + 65535
-            )
+            VaultCrypto.decryptPrefix(password, input, 2 + 4096)
         }
-        require(plain.size >= 2) { "vault item too short" }
-        val nameLen = (plain[0].toInt() and 0xFF) or
-            ((plain[1].toInt() and 0xFF) shl 8)
-        require(plain.size >= 2 + nameLen) { "vault item header truncated" }
-        return String(plain, 2, nameLen, Charsets.UTF_8) to nameLen
+        return parseHeader(plain)
     }
 
     fun add(context: Context, password: CharArray, src: File): Item {
@@ -939,8 +1454,10 @@ object Vault {
         } while (dest.exists())
         val tmp = File(dir(context), "$stored.tmp")
         try {
-            // Stream [header][content] through the cipher (V1.5.4):
-            // a large file is never loaded whole to encrypt it.
+            // Stream [header][content] into sealed 1 MiB chunks
+            // (V1.5.6 FVLT2): a large file is never loaded whole,
+            // and no Cipher call ever sees more than one chunk —
+            // the 62 MB doFinal OOM cannot recur at any size.
             java.io.SequenceInputStream(
                 java.io.ByteArrayInputStream(header),
                 src.inputStream().buffered()
@@ -949,7 +1466,16 @@ object Vault {
                     VaultCrypto.encryptStream(password, plain, out)
                 }
             }
-            check(decryptHeader(password, tmp) == src.name) {
+            // Verify before the original may be removed: decrypt
+            // the whole stored item back (chunk by chunk, discard
+            // sink) so every chunk tag is checked, not just the
+            // name header.
+            val captured = tmp.inputStream().buffered().use { input ->
+                VaultCrypto.decryptStream(
+                    password, input, null, capturePrefix = 2 + 4096
+                )
+            }
+            check(parseHeader(captured).first == src.name) {
                 "vault verify failed for ${src.name}"
             }
             check(tmp.renameTo(dest)) { "could not store ${src.name}" }
@@ -1014,9 +1540,9 @@ object Vault {
         exactDest: File?
     ): File {
         val stored = File(dir(context), item.storedName)
-        // Pass 1: authenticate + read the original name (streaming,
-        // header prefix only). A wrong credential fails here, before
-        // any destination file is created.
+        // Pass 1: read the original name from the header prefix.
+        // Pass 2 authenticates the whole item before the result
+        // is exposed; a failure deletes the partial output.
         val (name, nameLen) = decryptHeaderWithLen(password, stored)
         destDir.mkdirs()
         var dest = exactDest ?: File(destDir, name)
@@ -1048,6 +1574,65 @@ object Vault {
 
     fun delete(context: Context, item: Item) {
         File(dir(context), item.storedName).delete()
+    }
+
+    // ---- V1.5.6 private-folder viewing ----
+    // Opening an item inside the Vault decrypts it (streaming,
+    // chunk by chunk) into app-private storage under
+    // filesDir/vault-tmp — never Download, never shared storage,
+    // no FileProvider grant. The existing player/viewers read
+    // that temp file; leaving the viewer, locking, exiting the
+    // Vault or the app going to background/screen-off stops
+    // playback and wipes the temp tree (see VaultScreen).
+
+    fun tempDir(context: Context) =
+        File(context.filesDir, "vault-tmp").apply { mkdirs() }
+
+    /**
+     * Decrypt [item] into [destDir] (a per-item folder inside
+     * [tempDir], so duplicate original names never collide and
+     * the temp file keeps its real name/extension for the
+     * player/viewers). Fully authenticated; a failure deletes
+     * the partial temp file.
+     */
+    fun decryptToTemp(
+        context: Context,
+        password: CharArray,
+        item: Item,
+        destDir: File
+    ): File = extractInternal(context, password, item, destDir, null)
+
+    /**
+     * Wipe every decrypted temp copy: overwrite with zeros in
+     * bounded chunks, then delete. (Flash wear-levelling means
+     * overwrite is best-effort, not a guarantee — stated
+     * honestly; the copies live in app-private storage, are
+     * excluded from sharing, and exist only while viewing.)
+     * Safe to call when nothing is open; callers stop playback
+     * first so no player holds the files.
+     */
+    fun wipeTemp(context: Context) {
+        val root = File(context.filesDir, "vault-tmp")
+        if (!root.exists()) return
+        root.walkBottomUp().forEach { file ->
+            if (file.isFile) {
+                try {
+                    java.io.RandomAccessFile(file, "rw").use { raf ->
+                        val zeros = ByteArray(64 * 1024)
+                        var left = raf.length()
+                        raf.seek(0)
+                        while (left > 0) {
+                            val n = minOf(left, zeros.size.toLong()).toInt()
+                            raf.write(zeros, 0, n)
+                            left -= n
+                        }
+                    }
+                } catch (_: Exception) {
+                    // Best effort; deletion below still runs.
+                }
+            }
+            file.delete()
+        }
     }
 }
 

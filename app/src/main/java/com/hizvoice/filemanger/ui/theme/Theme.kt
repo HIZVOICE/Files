@@ -11,8 +11,14 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import android.app.Activity
+import android.view.Window
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -163,6 +169,28 @@ fun FilesTheme(
         liquidGlass -> baseScheme.toLiquidGlass(darkTheme)
         else -> baseScheme
     }
+    // V1.5.6 status-bar root cause: enableEdgeToEdge() picks
+    // status/navigation icon colour from the SYSTEM light/dark
+    // setting, but Files has its own theme (Dark / Pure black /
+    // Liquid Glass Dark on a light-mode phone, or vice versa).
+    // Dark icons on the player's black background were simply
+    // invisible — the bar looked hidden even though V1.5.5
+    // explicitly showed it. Icon appearance now follows the
+    // APP theme everywhere; the player/photo viewer additionally
+    // force white icons over their black surfaces (see
+    // forceShowSystemBarsOnDark) and restore this on exit.
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            (view.context as? Activity)?.window?.let { window ->
+                applySystemBarAppearance(
+                    window,
+                    darkBackground = darkTheme ||
+                        SystemBarOverride.darkSurfaceActive
+                )
+            }
+        }
+    }
     MaterialTheme(colorScheme = colorScheme) {
         if (liquidGlass) {
             // Aurora backdrop the frosted surfaces float over.
@@ -174,5 +202,63 @@ fun FilesTheme(
         } else {
             content()
         }
+    }
+}
+
+/**
+ * Show the system bars and set icon appearance for the surface
+ * behind them: [darkBackground] = white icons, light background
+ * = dark icons. Also clears every legacy fullscreen flag that
+ * could keep the bars hidden (FLAG_FULLSCREEN from any earlier
+ * immersive code, layout-no-limits) and keeps edge-to-edge
+ * (decorFitsSystemWindows=false, matching enableEdgeToEdge and
+ * targetSdk 35) so insets padding — not bar hiding — is what
+ * keeps content clear of the bars.
+ */
+fun applySystemBarAppearance(window: Window, darkBackground: Boolean) {
+    @Suppress("DEPRECATION")
+    window.clearFlags(
+        android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN or
+            android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+    )
+    WindowCompat.setDecorFitsSystemWindows(window, false)
+    val controller = WindowCompat.getInsetsController(window, window.decorView)
+    controller.isAppearanceLightStatusBars = !darkBackground
+    controller.isAppearanceLightNavigationBars = !darkBackground
+    controller.show(WindowInsetsCompat.Type.systemBars())
+}
+
+/**
+ * Player/photo surfaces are always black, whatever the app
+ * theme: force the bars visible with white icons. Callers
+ * restore the theme appearance on exit via
+ * [applySystemBarAppearance] with the app theme's darkness.
+ */
+fun forceShowSystemBarsOnDark(window: Window) =
+    applySystemBarAppearance(window, darkBackground = true)
+
+/**
+ * While a black surface (player / photo viewer) is open, the
+ * theme SideEffect above must not repaint dark icons over it
+ * on an unrelated recomposition. The surface sets this on
+ * entry and clears it (restoring theme appearance) on exit.
+ */
+object SystemBarOverride {
+    var darkSurfaceActive: Boolean = false
+}
+
+/** App-theme darkness outside composition (for bar restore). */
+fun isAppDarkTheme(context: android.content.Context): Boolean {
+    val systemDark = (context.resources.configuration.uiMode and
+        android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+        android.content.res.Configuration.UI_MODE_NIGHT_YES
+    return when (com.hizvoice.filemanger.data.Settings.themeMode(context)) {
+        com.hizvoice.filemanger.data.ThemeMode.SYSTEM -> systemDark
+        com.hizvoice.filemanger.data.ThemeMode.LIGHT -> false
+        com.hizvoice.filemanger.data.ThemeMode.DARK -> true
+        com.hizvoice.filemanger.data.ThemeMode.PURE_BLACK -> true
+        com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS -> systemDark
+        com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS_LIGHT -> false
+        com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS_DARK -> true
     }
 }

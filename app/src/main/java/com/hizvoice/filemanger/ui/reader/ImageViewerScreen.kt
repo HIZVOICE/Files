@@ -32,6 +32,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -66,10 +67,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import coil3.compose.AsyncImage
+import coil3.request.CachePolicy
+import coil3.request.ImageRequest
 import com.hizvoice.filemanger.data.FileEntry
 import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.data.TrashRepository
 import com.hizvoice.filemanger.heavy.VaultMoveOutcome
+import com.hizvoice.filemanger.ui.theme.SystemBarOverride
+import com.hizvoice.filemanger.ui.theme.applySystemBarAppearance
+import com.hizvoice.filemanger.ui.theme.forceShowSystemBarsOnDark
+import com.hizvoice.filemanger.ui.theme.isAppDarkTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -115,7 +122,17 @@ fun ImageViewerScreen(
     // cancelling the unlock never calls it.
     onMoveToVault: (File, (VaultMoveOutcome) -> Unit) -> Unit =
         { _, _ -> },
-    onToast: (String) -> Unit = {}
+    onToast: (String) -> Unit = {},
+    // V1.5.6 Vault private-folder viewing: queue files are
+    // decrypted temps in app-private storage. No Share /
+    // Bookmark / Delete / Tools / Vault-move on the temp, and
+    // Coil disk+memory caches are disabled so no decrypted
+    // copy survives in a cache.
+    vaultMode: Boolean = false,
+    // V1.5.6 Undo small icon bottom-center (see PlayerScreen).
+    undoAvailable: Boolean = false,
+    undoDescription: String = "Undo",
+    onUndo: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -134,6 +151,22 @@ fun ImageViewerScreen(
     var viewerDisposed by remember { mutableStateOf(false) }
     androidx.compose.runtime.DisposableEffect(Unit) {
         onDispose { viewerDisposed = true }
+    }
+    // Black surface: status bar visible with white icons
+    // whatever the app/system theme (V1.5.6 root-cause fix,
+    // same as the player); restore theme appearance on exit.
+    val activity = context as? android.app.Activity
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        SystemBarOverride.darkSurfaceActive = true
+        activity?.window?.let { forceShowSystemBarsOnDark(it) }
+        onDispose {
+            SystemBarOverride.darkSurfaceActive = false
+            activity?.window?.let { window ->
+                applySystemBarAppearance(
+                    window, darkBackground = isAppDarkTheme(context)
+                )
+            }
+        }
     }
     var infoMessage by remember { mutableStateOf<String?>(null) }
     var showTools by remember { mutableStateOf(false) }
@@ -318,7 +351,19 @@ fun ImageViewerScreen(
                         ) { index, file ->
                             val isCurrent = index == pagerState.currentPage
                             AsyncImage(
-                                model = file,
+                                model = if (vaultMode) {
+                                    ImageRequest.Builder(context)
+                                        .data(file)
+                                        .diskCachePolicy(
+                                            CachePolicy.DISABLED
+                                        )
+                                        .memoryCachePolicy(
+                                            CachePolicy.DISABLED
+                                        )
+                                        .build()
+                                } else {
+                                    file
+                                },
                                 contentDescription = file.name,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
@@ -345,20 +390,42 @@ fun ImageViewerScreen(
             // V1.5.5: Vault icon pinned bottom-left (same spot
             // as the player), outside the scrollable pill row
             // so it is always visible; pills scroll beside it.
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
                         MaterialTheme.colorScheme.surface.copy(alpha = 1f)
                     )
+            ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
                     .padding(start = 8.dp)
             ) {
-            IconButton(onClick = { vaultCurrent() }) {
-                Icon(
-                    Icons.Filled.Lock,
-                    contentDescription = "Move to Vault"
-                )
+            if (vaultMode) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(start = 4.dp, end = 8.dp)
+                ) {
+                    Icon(
+                        Icons.Filled.Lock,
+                        contentDescription = "Vault",
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.size(6.dp))
+                    Text(
+                        "Vault",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+            } else {
+                IconButton(onClick = { vaultCurrent() }) {
+                    Icon(
+                        Icons.Filled.Lock,
+                        contentDescription = "Move to Vault"
+                    )
+                }
             }
             // Scrollable intrinsic-width pills: labels never truncate
             // ("Properties" -> "Propert" on narrow screens, V1.2.0 fix).
@@ -369,7 +436,7 @@ fun ImageViewerScreen(
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 8.dp, vertical = 8.dp)
             ) {
-                PillButton(label = "Share", filled = true, onClick = {
+                if (!vaultMode) PillButton(label = "Share", filled = true, onClick = {
                     try {
                         val uri = FileProvider.getUriForFile(
                             context,
@@ -392,7 +459,7 @@ fun ImageViewerScreen(
                 })
                 // Label + filled state are the feedback (no
                 // dialog to dismiss while browsing photos).
-                PillButton(
+                if (!vaultMode) PillButton(
                     label = if (bookmarked) "Bookmarked" else "Bookmark",
                     filled = bookmarked,
                     onClick = {
@@ -401,7 +468,7 @@ fun ImageViewerScreen(
                         )
                     }
                 )
-                PillButton(
+                if (!vaultMode) PillButton(
                     label = "Delete",
                     destructive = true,
                     onClick = { deleteCurrent() }
@@ -410,10 +477,34 @@ fun ImageViewerScreen(
                     label = "Properties",
                     onClick = { showProperties = true }
                 )
-                PillButton(
+                if (!vaultMode) PillButton(
                     label = "Tools",
                     onClick = { showTools = true }
                 )
+            }
+            }
+            // Undo (V1.5.6): small round icon bottom-center in
+            // the Vault icon row, no blocking text.
+            if (undoAvailable) {
+                IconButton(
+                    onClick = onUndo,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(44.dp)
+                        .clip(
+                            androidx.compose.foundation.shape
+                                .CircleShape
+                        )
+                        .background(
+                            MaterialTheme.colorScheme
+                                .surfaceContainerHigh
+                        )
+                ) {
+                    Icon(
+                        Icons.Filled.Undo,
+                        contentDescription = undoDescription
+                    )
+                }
             }
             }
             }
@@ -433,7 +524,7 @@ fun ImageViewerScreen(
                 // under the pager for a frame — never index crash.
                 val file = images.getOrNull(page)
                 if (file != null) {
-                    ZoomableImage(file = file)
+                    ZoomableImage(file = file, vaultMode = vaultMode)
                 } else {
                     Box(Modifier.fillMaxSize().background(Color.Black))
                 }
@@ -464,7 +555,7 @@ fun ImageViewerScreen(
             text = {
                 Column {
                     Text("Name: ${current.name}")
-                    Text("Path: ${current.absolutePath}")
+                    if (!vaultMode) Text("Path: ${current.absolutePath}")
                     Text("Size: ${FileEntry.formatSize(current.length())}")
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(exifText)
@@ -494,7 +585,7 @@ fun ImageViewerScreen(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ZoomableImage(file: File) {
+private fun ZoomableImage(file: File, vaultMode: Boolean = false) {
     var scale by remember(file.absolutePath) { mutableFloatStateOf(1f) }
     var offset by remember(file.absolutePath) {
         mutableStateOf(Offset.Zero)
@@ -523,8 +614,17 @@ private fun ZoomableImage(file: File) {
         modifier = Modifier.fillMaxSize().background(Color.Black),
         contentAlignment = Alignment.Center
     ) {
+        val context = LocalContext.current
         AsyncImage(
-            model = file,
+            model = if (vaultMode) {
+                ImageRequest.Builder(context)
+                    .data(file)
+                    .diskCachePolicy(CachePolicy.DISABLED)
+                    .memoryCachePolicy(CachePolicy.DISABLED)
+                    .build()
+            } else {
+                file
+            },
             contentDescription = file.name,
             contentScale = ContentScale.Fit,
             modifier = Modifier

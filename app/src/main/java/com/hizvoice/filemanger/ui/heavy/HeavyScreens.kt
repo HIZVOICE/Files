@@ -3,6 +3,7 @@ package com.hizvoice.filemanger.ui.heavy
 import android.net.Uri
 import android.os.Environment
 import android.util.Base64
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
@@ -96,6 +97,12 @@ import com.hizvoice.filemanger.heavy.vbmetaInfo
 import com.hizvoice.filemanger.heavy.vendorBootInfo
 import com.hizvoice.filemanger.system.loadApkDetails
 import com.hizvoice.filemanger.ui.components.PillButton
+import com.hizvoice.filemanger.ui.player.PlayerScreen
+import com.hizvoice.filemanger.ui.player.isMediaFile
+import com.hizvoice.filemanger.ui.reader.ImageViewerScreen
+import com.hizvoice.filemanger.ui.reader.PdfReaderScreen
+import com.hizvoice.filemanger.ui.reader.TextReaderScreen
+import com.hizvoice.filemanger.ui.reader.isImageFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -1386,6 +1393,21 @@ private fun VaultCredentialEntry(
     }
 }
 
+private enum class VaultViewerKind { MEDIA, IMAGE, PDF, TEXT }
+
+private data class VaultViewerState(
+    val kind: VaultViewerKind,
+    val queue: List<File>,
+    val start: File
+)
+
+private val VAULT_TEXT_EXTENSIONS = setOf(
+    "txt", "md", "log", "sh", "prop", "ini", "cfg", "conf", "csv",
+    "yml", "yaml", "toml", "kt", "java", "c", "h", "cpp", "py",
+    "js", "html", "css", "bat", "cmd", "ps1", "json", "xml",
+    "srt", "vtt", "properties", "env"
+)
+
 @Composable
 fun VaultScreen(
     onBack: () -> Unit,
@@ -1448,6 +1470,12 @@ fun VaultScreen(
         mutableStateOf<Triple<Int, Int, String>?>(null)
     }
     var pendingMoveHandled by remember { mutableStateOf(false) }
+    // V1.5.6 private-folder viewing: decrypted-temp viewer
+    // state + decrypt progress (done, total, name).
+    var vaultViewer by remember { mutableStateOf<VaultViewerState?>(null) }
+    var openingProgress by remember {
+        mutableStateOf<Triple<Int, Int, String>?>(null)
+    }
     var changeType by remember { mutableStateOf(credType) }
     var changeEntry by remember { mutableStateOf("") }
     var changePending by remember { mutableStateOf<String?>(null) }
@@ -1457,7 +1485,23 @@ fun VaultScreen(
         ) == BiometricManager.BIOMETRIC_SUCCESS
     }
 
+    fun wipeVaultTemp() {
+        // Thread, not the composition scope: exit/dispose must
+        // still wipe after this screen leaves composition.
+        Thread { Vault.wipeTemp(context.applicationContext) }.start()
+    }
+
+    fun closeVaultViewer() {
+        vaultViewer = null
+        wipeVaultTemp()
+    }
+
     fun lock() {
+        // Locking (button, background, screen-off) stops any
+        // vault playback by disposing the viewer and wipes
+        // every decrypted temp copy.
+        vaultViewer = null
+        wipeVaultTemp()
         unlocked?.fill('\u0000')
         unlocked = null
         entry = ""
@@ -1476,6 +1520,27 @@ fun VaultScreen(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // FLAG_SECURE while the Vault screen is open (list,
+    // unlock, viewer): screenshots and the recents thumbnail
+    // are blocked. Honest trade-off: Hizvoice cannot screenshot
+    // the Vault either while it is open — that is the point of
+    // a private folder. Cleared on exit; decrypted temps are
+    // wiped on exit whatever route was taken.
+    DisposableEffect(Unit) {
+        val window = (context as? android.app.Activity)?.window
+        window?.addFlags(
+            android.view.WindowManager.LayoutParams.FLAG_SECURE
+        )
+        onDispose {
+            window?.clearFlags(
+                android.view.WindowManager.LayoutParams.FLAG_SECURE
+            )
+            Thread {
+                Vault.wipeTemp(context.applicationContext)
+            }.start()
+        }
     }
 
     fun refresh(pw: CharArray) {
@@ -1937,6 +2002,100 @@ fun VaultScreen(
         onMoveDone()
     }
 
+    // V1.5.6: tap an item = open it INSIDE the Vault. The
+    // item (plus its same-kind queue for media/images) is
+    // decrypted streaming into app-private vault-tmp and the
+    // existing player/viewers play that temp — never extracted
+    // to Download. Queue cap: decrypting a whole huge vault to
+    // play one video would waste storage/time, so past ~1 GB
+    // total (or 100 items) the queue is previous/tapped/next.
+    fun openVaultItem(item: Vault.Item) {
+        val pw = unlocked ?: return
+        if (busy || vaultViewer != null) return
+        val probe = File(item.originalName)
+        val kind = when {
+            isMediaFile(probe) -> VaultViewerKind.MEDIA
+            isImageFile(probe) -> VaultViewerKind.IMAGE
+            probe.extension.lowercase() == "pdf" -> VaultViewerKind.PDF
+            probe.extension.lowercase() in VAULT_TEXT_EXTENSIONS ->
+                VaultViewerKind.TEXT
+            else -> null
+        }
+        if (kind == null) {
+            message = "No built-in viewer for ${item.originalName} " +
+                "inside the Vault yet — Extract to Download to " +
+                "open it with another app."
+            return
+        }
+        val sameKind = items.filter { other ->
+            val f = File(other.originalName)
+            when (kind) {
+                VaultViewerKind.MEDIA -> isMediaFile(f)
+                VaultViewerKind.IMAGE -> isImageFile(f)
+                else -> other.storedName == item.storedName
+            }
+        }
+        val totalSize = sameKind.sumOf { it.size }
+        val queueItems = if (sameKind.size > 100 ||
+            totalSize > 1_000_000_000L
+        ) {
+            val index = sameKind.indexOfFirst {
+                it.storedName == item.storedName
+            }.coerceAtLeast(0)
+            sameKind.subList(
+                (index - 1).coerceAtLeast(0),
+                minOf(sameKind.size, index + 2)
+            )
+        } else {
+            sameKind
+        }
+        scope.launch {
+            busy = true
+            error = null
+            try {
+                val session = File(
+                    Vault.tempDir(context),
+                    "session-${System.nanoTime()}"
+                )
+                val files = mutableListOf<File>()
+                for ((index, queueItem) in queueItems.withIndex()) {
+                    // Locked/backgrounded mid-decrypt: abort and
+                    // wipe rather than leaving plaintext behind.
+                    if (unlocked == null) {
+                        wipeVaultTemp()
+                        return@launch
+                    }
+                    openingProgress = Triple(
+                        index, queueItems.size, queueItem.originalName
+                    )
+                    files += withContext(Dispatchers.IO) {
+                        Vault.decryptToTemp(
+                            context, pw, queueItem,
+                            File(session, index.toString())
+                        )
+                    }
+                }
+                val startIndex = queueItems.indexOfFirst {
+                    it.storedName == item.storedName
+                }.coerceAtLeast(0)
+                if (unlocked != null) {
+                    vaultViewer = VaultViewerState(
+                        kind, files, files[startIndex]
+                    )
+                } else {
+                    wipeVaultTemp()
+                }
+            } catch (e: Exception) {
+                message = "Could not open ${item.originalName} " +
+                    "in the Vault: ${e.message}"
+                wipeVaultTemp()
+            } finally {
+                openingProgress = null
+                busy = false
+            }
+        }
+    }
+
     Scaffold(topBar = { HeavyTopBar("Vault", onBack) }) { padding ->
         Column(
             Modifier.fillMaxSize().padding(padding)
@@ -1962,6 +2121,18 @@ fun VaultScreen(
             transferProgress?.let { (done, total, name) ->
                 Text(
                     "Encrypting ${done + 1} of $total: $name",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Spacer(Modifier.height(8.dp))
+                LinearProgressIndicator(
+                    progress = { if (total == 0) 0f else done.toFloat() / total },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(16.dp))
+            }
+            openingProgress?.let { (done, total, name) ->
+                Text(
+                    "Decrypting ${done + 1} of $total: $name",
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Spacer(Modifier.height(8.dp))
@@ -2214,11 +2385,29 @@ fun VaultScreen(
                     }
                 }
                 Spacer(Modifier.height(16.dp))
+                Text(
+                    "Tap a file to play/open it inside the Vault — " +
+                        "it is decrypted only into private app " +
+                        "storage, never to Download. Leaving the " +
+                        "viewer, locking, exiting the Vault or " +
+                        "turning the screen off stops playback, " +
+                        "locks the Vault and wipes the decrypted " +
+                        "copy. Screenshots are blocked while the " +
+                        "Vault is open. Extract stays optional.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(12.dp))
                 if (items.isEmpty()) {
                     Text("Vault is empty.", style = MaterialTheme.typography.bodyMedium)
                 }
                 items.forEach { item ->
-                    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                    Card(
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                            .clickable(enabled = !busy) {
+                                openVaultItem(item)
+                            }
+                    ) {
                         Column(Modifier.padding(12.dp)) {
                             Text(item.originalName,
                                 style = MaterialTheme.typography.bodyLarge)
@@ -2228,6 +2417,11 @@ fun VaultScreen(
                             )
                             Spacer(Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                PillButton(
+                                    "Open in Vault", filled = true,
+                                    enabled = !busy,
+                                    onClick = { openVaultItem(item) }
+                                )
                                 PillButton("Extract to Download", onClick = {
                                     scope.launch {
                                         message = withContext(Dispatchers.IO) {
@@ -2267,6 +2461,44 @@ fun VaultScreen(
             message?.let {
                 Spacer(Modifier.height(16.dp))
                 Text(it, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+
+    // V1.5.6 vault viewer overlay: existing player/viewers on
+    // the decrypted temp queue, vault-scoped. Back closes the
+    // viewer (wipe temps, stay in the unlocked vault list);
+    // lock/background/screen-off dispose it via lock().
+    vaultViewer?.let { viewer ->
+        BackHandler { closeVaultViewer() }
+        Box(
+            Modifier.fillMaxSize().background(
+                MaterialTheme.colorScheme.surface.copy(alpha = 1f)
+            )
+        ) {
+            when (viewer.kind) {
+                VaultViewerKind.MEDIA -> PlayerScreen(
+                    queue = viewer.queue,
+                    startFile = viewer.start,
+                    onBack = { closeVaultViewer() },
+                    vaultMode = true,
+                    onToast = { message = it }
+                )
+                VaultViewerKind.IMAGE -> ImageViewerScreen(
+                    queue = viewer.queue,
+                    startFile = viewer.start,
+                    onBack = { closeVaultViewer() },
+                    vaultMode = true,
+                    onToast = { message = it }
+                )
+                VaultViewerKind.PDF -> PdfReaderScreen(
+                    file = viewer.start,
+                    onBack = { closeVaultViewer() }
+                )
+                VaultViewerKind.TEXT -> TextReaderScreen(
+                    file = viewer.start,
+                    onBack = { closeVaultViewer() }
+                )
             }
         }
     }

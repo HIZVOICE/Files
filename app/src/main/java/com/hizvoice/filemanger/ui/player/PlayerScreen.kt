@@ -18,6 +18,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -53,6 +54,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -83,6 +85,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -114,6 +117,10 @@ import com.hizvoice.filemanger.media.PlaybackService
 import com.hizvoice.filemanger.heavy.VaultMoveOutcome
 import com.hizvoice.filemanger.media.PlayerGestures
 import com.hizvoice.filemanger.media.QueueNavigation
+import com.hizvoice.filemanger.ui.theme.SystemBarOverride
+import com.hizvoice.filemanger.ui.theme.applySystemBarAppearance
+import com.hizvoice.filemanger.ui.theme.forceShowSystemBarsOnDark
+import com.hizvoice.filemanger.ui.theme.isAppDarkTheme
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -149,9 +156,15 @@ private fun formatTime(durationMs: Long): String {
  * so the media notification shows them; extraction is capped by the
  * caller for very long queues.
  */
-private fun buildMediaItem(file: File, withArtwork: Boolean): MediaItem {
-    val metadata = MediaMetadata.Builder().setTitle(file.name)
-    if (withArtwork && isAudioFile(file)) {
+private fun buildMediaItem(
+    file: File, withArtwork: Boolean, vaultMode: Boolean = false
+): MediaItem {
+    // V1.5.6 vault playback: the media notification must not
+    // leak the private file's name/artwork — generic title,
+    // no artwork, whatever the queue item really is.
+    val metadata = MediaMetadata.Builder()
+        .setTitle(if (vaultMode) "Vault" else file.name)
+    if (withArtwork && !vaultMode && isAudioFile(file)) {
         try {
             val retriever = MediaMetadataRetriever()
             retriever.setDataSource(file.absolutePath)
@@ -263,7 +276,19 @@ fun PlayerScreen(
     // reports the outcome back here; cancelling the unlock
     // never calls it and playback is untouched.
     onMoveToVault: (File, (VaultMoveOutcome) -> Unit) -> Unit =
-        { _, _ -> }
+        { _, _ -> },
+    // V1.5.6 Vault private-folder playback: queue files are
+    // decrypted temps in app-private storage. No background
+    // play (leaving/background/screen-off stops + clears the
+    // service queue), no Delete/Vault/bookmark/Open-with on
+    // the temp file, no resume/history, generic notification.
+    vaultMode: Boolean = false,
+    // V1.5.6 Undo: small icon bottom-center in the Vault icon
+    // row instead of the big blocking snackbar text. FilesApp
+    // owns the action + expiry; this screen only renders it.
+    undoAvailable: Boolean = false,
+    undoDescription: String = "Undo",
+    onUndo: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -293,7 +318,9 @@ fun PlayerScreen(
     // (read live from Settings so a mid-session toggle applies
     // to the next track/jump immediately).
     fun savedPosition(file: File): Long =
-        if (Settings.resumePosition(context)) {
+        if (vaultMode) {
+            0L
+        } else if (Settings.resumePosition(context)) {
             PlaybackPositions.get(context, file)
         } else {
             0L
@@ -305,7 +332,7 @@ fun PlayerScreen(
         ActivityResultContracts.RequestPermission()
     ) { }
     LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= 33 &&
+        if (!vaultMode && Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(
                 context, Manifest.permission.POST_NOTIFICATIONS
             ) != PackageManager.PERMISSION_GRANTED
@@ -413,7 +440,7 @@ fun PlayerScreen(
         }
     }
 
-    val backgroundPlayNow by rememberUpdatedState(backgroundPlay)
+    val backgroundPlayNow by rememberUpdatedState(backgroundPlay && !vaultMode)
     // V1.5.3: Undo after Delete resumes in-player only while
     // this screen is still composed; after it closed (last
     // track deleted) Undo just restores the file.
@@ -439,7 +466,7 @@ fun PlayerScreen(
         } else {
             val items = withContext(Dispatchers.IO) {
                 effectiveQueue.mapIndexed { index, file ->
-                    buildMediaItem(file, withArtwork = index < 60)
+                    buildMediaItem(file, withArtwork = index < 60, vaultMode = vaultMode)
                 }
             }
             p.setMediaItems(
@@ -562,7 +589,29 @@ fun PlayerScreen(
     // App to background (Home / recents) pauses only when
     // background play is off.
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
-        if (!backgroundPlayNow) player?.pause()
+        // V1.5.6 vault: background/screen-off stops playback
+        // outright and clears the service queue (the Vault also
+        // locks + wipes the decrypted temps on ON_STOP).
+        if (vaultMode) {
+            player?.pause()
+            player?.stop()
+            player?.clearMediaItems()
+        } else if (!backgroundPlayNow) {
+            player?.pause()
+        }
+    }
+
+    // Leaving the vault player (back to the vault list, lock,
+    // exit) must not leave the service holding decrypted-temp
+    // queue items or a notification behind.
+    DisposableEffect(player, vaultMode) {
+        onDispose {
+            if (vaultMode) {
+                player?.pause()
+                player?.stop()
+                player?.clearMediaItems()
+            }
+        }
     }
 
     // Back exits fullscreen before leaving the player.
@@ -582,8 +631,15 @@ fun PlayerScreen(
 
     // Controls auto-hide while playing (never while the ⋮ menu or
     // the Up next sheet is open, and never while paused).
-    LaunchedEffect(controlsVisible, isPlaying, menuExpanded, showQueue) {
-        if (controlsVisible && isPlaying && !menuExpanded && !showQueue) {
+    LaunchedEffect(undoAvailable) {
+        if (undoAvailable) controlsVisible = true
+    }
+    LaunchedEffect(
+        controlsVisible, isPlaying, menuExpanded, showQueue, undoAvailable
+    ) {
+        if (controlsVisible && isPlaying && !menuExpanded &&
+            !showQueue && !undoAvailable
+        ) {
             delay(4000)
             controlsVisible = false
         }
@@ -650,10 +706,15 @@ fun PlayerScreen(
     // back row under the status bar and the bottom block above
     // the navigation bar in both orientations.
     DisposableEffect(fullscreen) {
-        activity?.window?.let { window ->
-            WindowCompat.getInsetsController(window, window.decorView)
-                .show(WindowInsetsCompat.Type.systemBars())
-        }
+        // V1.5.6: show() alone was not enough — with
+        // enableEdgeToEdge the bar is transparent and its icon
+        // colour came from the SYSTEM theme, so dark icons on
+        // this black surface were invisible (bar looked hidden
+        // on the phone despite V1.5.5). Force visible + white
+        // icons + clear legacy fullscreen flags, portrait and
+        // landscape, audio and video; restore app theme on exit.
+        SystemBarOverride.darkSurfaceActive = true
+        activity?.window?.let { forceShowSystemBarsOnDark(it) }
         activity?.requestedOrientation = if (fullscreen) {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         } else {
@@ -662,9 +723,11 @@ fun PlayerScreen(
         onDispose {
             activity?.requestedOrientation =
                 ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            SystemBarOverride.darkSurfaceActive = false
             activity?.window?.let { window ->
-                WindowCompat.getInsetsController(window, window.decorView)
-                    .show(WindowInsetsCompat.Type.systemBars())
+                applySystemBarAppearance(
+                    window, darkBackground = isAppDarkTheme(context)
+                )
             }
         }
     }
@@ -1073,6 +1136,18 @@ fun PlayerScreen(
                 }
         )
 
+        // Status-bar scrim (V1.5.6): always present, even with
+        // controls hidden, so the forced white status icons stay
+        // readable over bright video/artwork. Height is exactly
+        // the status-bar inset (background before padding).
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .background(Color.Black.copy(alpha = 0.55f))
+                .statusBarsPadding()
+        )
+
         // ---- Double-tap seek overlay: accumulating total on
         // the tapped half. No pointer input, so it never
         // blocks the gesture layer or the controls. ----
@@ -1176,7 +1251,9 @@ fun PlayerScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(modifier = Modifier.height(8.dp))
-                        Button(onClick = {
+                        // Vault: never hand the decrypted temp
+                        // file to another app.
+                        if (!vaultMode) Button(onClick = {
                             try {
                                 val uri = androidx.core.content.FileProvider
                                     .getUriForFile(
@@ -1255,6 +1332,24 @@ fun PlayerScreen(
                             activeTrackColor = Color.White,
                             inactiveTrackColor = Color.White.copy(alpha = 0.35f)
                         ),
+                        // V1.5.6: Material3's default slider thumb
+                        // is a narrow vertical bar (looked broken
+                        // in Hizvoice's screenshot) — normal round
+                        // thumb, scrub behaviour unchanged.
+                        thumb = {
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .shadow(3.dp, CircleShape)
+                                    .clip(CircleShape)
+                                    .background(Color.White)
+                                    .border(
+                                        1.dp,
+                                        Color.Black.copy(alpha = 0.35f),
+                                        CircleShape
+                                    )
+                            )
+                        },
                         modifier = Modifier.fillMaxWidth()
                     )
                     Row(modifier = Modifier.fillMaxWidth()) {
@@ -1317,8 +1412,10 @@ fun PlayerScreen(
 
                     // V1.5.3 Delete, bottom-center (audio +
                     // video): no confirm, straight to Recycle
-                    // Bin with Undo (see deleteCurrent).
-                    Row(
+                    // Bin with Undo (see deleteCurrent). Hidden
+                    // in the Vault — the temp file is not the
+                    // vault item; delete from the vault list.
+                    if (!vaultMode) Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement =
                             androidx.compose.foundation.layout
@@ -1345,9 +1442,11 @@ fun PlayerScreen(
                         }
                     }
 
-                    // Bottom-right cluster (V1.5.1) near the
-                    // transport: bookmark current track, queue,
-                    // ⋮ menu (moved intact from the old top row).
+                    // Bottom row: Vault bottom-left, Undo small
+                    // icon bottom-CENTER (V1.5.6, replaces the
+                    // big blocking snackbar), bookmark/queue/⋮
+                    // bottom-right.
+                    Box(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
@@ -1355,14 +1454,36 @@ fun PlayerScreen(
                         // V1.5.5 Vault, bottom-left (same spot in
                         // the photo viewer): move current track
                         // to the Vault, next track plays, Undo
-                        // restores. Lock = the Vault icon used
-                        // in Categories.
-                        IconButton(onClick = { vaultCurrent() }) {
-                            Icon(
-                                Icons.Filled.Lock,
-                                contentDescription = "Move to Vault",
-                                tint = Color.White
-                            )
+                        // restores. In vault playback it is a
+                        // static Vault marker instead.
+                        if (vaultMode) {
+                            Row(
+                                verticalAlignment =
+                                    Alignment.CenterVertically,
+                                modifier = Modifier.padding(start = 12.dp)
+                            ) {
+                                Icon(
+                                    Icons.Filled.Lock,
+                                    contentDescription = "Vault",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.size(6.dp))
+                                Text(
+                                    "Vault",
+                                    style = MaterialTheme
+                                        .typography.labelMedium,
+                                    color = Color.White
+                                )
+                            }
+                        } else {
+                            IconButton(onClick = { vaultCurrent() }) {
+                                Icon(
+                                    Icons.Filled.Lock,
+                                    contentDescription = "Move to Vault",
+                                    tint = Color.White
+                                )
+                            }
                         }
                         Text(
                             bookmarkFeedback ?: "",
@@ -1371,7 +1492,7 @@ fun PlayerScreen(
                             maxLines = 1,
                             modifier = Modifier.weight(1f)
                         )
-                        IconButton(onClick = {
+                        if (!vaultMode) IconButton(onClick = {
                             bookmarked = Settings.toggleBookmark(
                                 context, currentFile.absolutePath
                             )
@@ -1435,7 +1556,7 @@ fun PlayerScreen(
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Picture-in-picture") },
-                                    enabled = isVideo,
+                                    enabled = isVideo && !vaultMode,
                                     onClick = {
                                         menuExpanded = false
                                         try {
@@ -1458,7 +1579,7 @@ fun PlayerScreen(
                                     menuExpanded = false
                                 }
                                 HorizontalDivider()
-                                ToggleMenuItem("Background play", backgroundPlay) {
+                                if (!vaultMode) ToggleMenuItem("Background play", backgroundPlay) {
                                     backgroundPlay = !backgroundPlay
                                     Settings.setBackgroundPlay(context, backgroundPlay)
                                 }
@@ -1466,12 +1587,41 @@ fun PlayerScreen(
                                     continuePlay = !continuePlay
                                     Settings.setContinuePlay(context, continuePlay)
                                 }
-                                ToggleMenuItem("Resume position", resumePosition) {
+                                if (!vaultMode) ToggleMenuItem(
+                                    "Resume position", resumePosition
+                                ) {
                                     resumePosition = !resumePosition
                                     Settings.setResumePosition(context, resumePosition)
                                 }
                             }
                         }
+                    }
+                    // Undo (V1.5.6): small round icon, exact
+                    // bottom-center of the Vault icon row, no
+                    // text blocking the controls. The message
+                    // lives in the content description.
+                    if (undoAvailable) {
+                        IconButton(
+                            onClick = onUndo,
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .size(44.dp)
+                                .shadow(4.dp, CircleShape)
+                                .clip(CircleShape)
+                                .background(
+                                    MaterialTheme.colorScheme
+                                        .surfaceContainerHigh
+                                        .copy(alpha = 0.95f)
+                                )
+                        ) {
+                            Icon(
+                                Icons.Filled.Undo,
+                                contentDescription = undoDescription,
+                                tint = MaterialTheme.colorScheme
+                                    .onSurface
+                            )
+                        }
+                    }
                     }
                 }
             }

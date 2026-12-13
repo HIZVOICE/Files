@@ -21,7 +21,8 @@ import javax.crypto.spec.SecretKeySpec
 /**
  * V1.5.4 streaming fixes: the TWRP .img OOM (89 MB allocation on a
  * 256 MB heap) must not come back — ramdisk listing, kernel scan and
- * repack stream; vault crypto streams in the unchanged FVLT1 format.
+ * repack stream; V1.5.6 vault crypto is chunked FVLT2 (1 MiB
+ * per-chunk tags) with a bounded-memory legacy FVLT1 reader.
  */
 class StreamingFormatsTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -213,7 +214,7 @@ class StreamingFormatsTest {
         return SecretKeySpec(factory.generateSecret(spec).encoded, "AES")
     }
 
-    /** Pre-V1.5.4 single-shot FVLT1 encryption, as old app versions did. */
+    /** Pre-V1.5.6 single-shot FVLT1 encryption, as old app versions did. */
     private fun legacyEncrypt(password: CharArray, plain: ByteArray): ByteArray {
         val salt = ByteArray(16) { it.toByte() }
         val iv = ByteArray(12) { (it + 40).toByte() }
@@ -226,7 +227,7 @@ class StreamingFormatsTest {
             cipher.doFinal(plain)
     }
 
-    /** Pre-V1.5.4 single-shot FVLT1 decryption. */
+    /** Pre-V1.5.6 single-shot FVLT1 decryption. */
     private fun legacyDecrypt(password: CharArray, blob: ByteArray): ByteArray {
         val salt = blob.copyOfRange(5, 21)
         val iv = blob.copyOfRange(21, 33)
@@ -239,7 +240,7 @@ class StreamingFormatsTest {
     }
 
     @Test
-    fun vaultStreamingReadsLegacyFormat() {
+    fun vaultReadsLegacyFormat() {
         val password = "1234".toCharArray()
         val plain = ByteArray(3 * 1024 * 1024) { (it % 253).toByte() }
         val blob = legacyEncrypt(password, plain)
@@ -249,11 +250,15 @@ class StreamingFormatsTest {
     }
 
     @Test
-    fun vaultStreamingWritesLegacyReadableFormat() {
+    fun vaultLegacyWriterReadableByOldSingleShot() {
+        // Both directions: old writer -> new reader (above) and
+        // new legacy writer -> old single-shot reader (here).
+        // Production writes FVLT2; this proves the FVLT1 manual
+        // GCM (CTR + GHASH) is byte-compatible with real GCM.
         val password = "hunter2".toCharArray()
-        val plain = ByteArray(3 * 1024 * 1024) { (it % 241).toByte() }
+        val plain = ByteArray(3 * 1024 * 1024 + 17) { (it % 241).toByte() }
         val blob = ByteArrayOutputStream().also { out ->
-            VaultCrypto.encryptStream(
+            VaultCrypto.encryptLegacyStream(
                 password, ByteArrayInputStream(plain), out
             )
         }.toByteArray()
@@ -265,6 +270,97 @@ class StreamingFormatsTest {
     }
 
     @Test
+    fun vaultChunkedRoundTripBoundarySizes() {
+        val password = "1234".toCharArray()
+        val chunk = VaultCrypto.CHUNK_SIZE
+        for (size in listOf(0, 1, chunk - 1, chunk, chunk + 1, 3 * chunk + 123)) {
+            val plain = ByteArray(size) { (it % 251).toByte() }
+            val blob = ByteArrayOutputStream().also { out ->
+                VaultCrypto.encryptStream(
+                    password, ByteArrayInputStream(plain), out
+                )
+            }.toByteArray()
+            assertTrue(
+                "size $size must be FVLT2",
+                blob.copyOfRange(0, 5)
+                    .contentEquals("FVLT2".toByteArray(Charsets.US_ASCII))
+            )
+            val out = ByteArrayOutputStream()
+            VaultCrypto.decryptStream(password, ByteArrayInputStream(blob), out)
+            assertArrayEquals("size $size round-trip", plain, out.toByteArray())
+        }
+    }
+
+    /** Deterministic generating stream: never holds the plaintext. */
+    private class PatternStream(private val total: Long) :
+        java.io.InputStream() {
+        private var pos = 0L
+        override fun read(): Int {
+            if (pos >= total) return -1
+            return ((pos++ * 31 + 7) % 251).toInt()
+        }
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (pos >= total) return -1
+            val n = minOf(len.toLong(), total - pos).toInt()
+            for (i in 0 until n) {
+                b[off + i] = (((pos + i) * 31 + 7) % 251).toByte()
+            }
+            pos += n
+            return n
+        }
+    }
+
+    private fun patternHash(total: Long): ByteArray {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        PatternStream(total).use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return digest.digest()
+    }
+
+    private fun decryptHash(password: CharArray, blob: File): ByteArray {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        val sink = object : java.io.OutputStream() {
+            override fun write(b: Int) = digest.update(b.toByte())
+            override fun write(b: ByteArray, off: Int, len: Int) =
+                digest.update(b, off, len)
+        }
+        blob.inputStream().buffered().use { input ->
+            VaultCrypto.decryptStream(password, input, sink)
+        }
+        return digest.digest()
+    }
+
+    @Test
+    fun vaultLargeFileStreamsBothFormats() {
+        // 70 MiB > the 62 MB video that OOM-crashed V1.5.5 in
+        // Cipher.doFinal. Plaintext is generated + hashed as a
+        // stream and the blob lives in a file, so the test
+        // itself never holds the whole file either — the same
+        // bounded-memory shape the phone path now has.
+        val total = 70L * 1024 * 1024 + 12345
+        val expected = patternHash(total)
+        val password = "1234".toCharArray()
+
+        val fvlt2 = tmp.newFile("large.fvlt2")
+        fvlt2.outputStream().buffered().use { out ->
+            VaultCrypto.encryptStream(password, PatternStream(total), out)
+        }
+        assertArrayEquals(expected, decryptHash(password, fvlt2))
+
+        val fvlt1 = tmp.newFile("large.fvlt1")
+        fvlt1.outputStream().buffered().use { out ->
+            VaultCrypto.encryptLegacyStream(password, PatternStream(total), out)
+        }
+        assertArrayEquals(expected, decryptHash(password, fvlt1))
+    }
+
+    @Test
     fun vaultPrefixCaptureAndSkip() {
         val password = "01258".toCharArray()
         val name = "photo.jpg".toByteArray(Charsets.UTF_8)
@@ -273,63 +369,141 @@ class StreamingFormatsTest {
             (name.size and 0xFF).toByte(),
             ((name.size shr 8) and 0xFF).toByte()
         ) + name + content
-        val blob = legacyEncrypt(password, plain)
-
-        val prefix = VaultCrypto.decryptStream(
-            password, ByteArrayInputStream(blob), null,
-            capturePrefix = 2 + 65535
-        )
-        val nameLen = (prefix[0].toInt() and 0xFF) or
-            ((prefix[1].toInt() and 0xFF) shl 8)
-        assertEquals("photo.jpg", String(prefix, 2, nameLen, Charsets.UTF_8))
-
-        val out = ByteArrayOutputStream()
-        VaultCrypto.decryptStream(
-            password, ByteArrayInputStream(blob), out,
-            skipPlainBytes = 2L + nameLen
-        )
-        assertArrayEquals(content, out.toByteArray())
+        // Both formats: legacy blob and new chunked blob.
+        val chunked = ByteArrayOutputStream().also { out ->
+            VaultCrypto.encryptStream(
+                password, ByteArrayInputStream(plain), out
+            )
+        }.toByteArray()
+        for (blob in listOf(legacyEncrypt(password, plain), chunked)) {
+            val prefix = VaultCrypto.decryptStream(
+                password, ByteArrayInputStream(blob), null,
+                capturePrefix = 2 + 65535
+            )
+            val nameLen = (prefix[0].toInt() and 0xFF) or
+                ((prefix[1].toInt() and 0xFF) shl 8)
+            assertEquals(
+                "photo.jpg", String(prefix, 2, nameLen, Charsets.UTF_8)
+            )
+            val headerOnly = VaultCrypto.decryptPrefix(
+                password, ByteArrayInputStream(blob), 2 + 4096
+            )
+            assertEquals(
+                "photo.jpg", String(headerOnly, 2, nameLen, Charsets.UTF_8)
+            )
+            val out = ByteArrayOutputStream()
+            VaultCrypto.decryptStream(
+                password, ByteArrayInputStream(blob), out,
+                skipPlainBytes = 2L + nameLen
+            )
+            assertArrayEquals(content, out.toByteArray())
+        }
     }
 
     @Test
     fun vaultWrongPasswordAndTamperThrow() {
-        val blob = legacyEncrypt(
-            "right".toCharArray(), ByteArray(100_000) { 1 }
-        )
-        try {
-            VaultCrypto.decryptStream(
-                "wrong".toCharArray(), ByteArrayInputStream(blob),
-                ByteArrayOutputStream()
-            )
-            fail("wrong password must throw")
-        } catch (e: Exception) {
-            // AEADBadTagException expected
+        for (blob in listOf(
+            legacyEncrypt("right".toCharArray(), ByteArray(100_000) { 1 }),
+            ByteArrayOutputStream().also { out ->
+                VaultCrypto.encryptStream(
+                    "right".toCharArray(),
+                    ByteArrayInputStream(ByteArray(2 * 1024 * 1024) { 1 }),
+                    out
+                )
+            }.toByteArray()
+        )) {
+            try {
+                VaultCrypto.decryptStream(
+                    "wrong".toCharArray(), ByteArrayInputStream(blob),
+                    ByteArrayOutputStream()
+                )
+                fail("wrong password must throw")
+            } catch (e: Exception) {
+                // AEADBadTagException expected
+            }
+            val tampered = blob.copyOf()
+            tampered[tampered.size - 20] =
+                (tampered[tampered.size - 20].toInt() xor 1).toByte()
+            try {
+                VaultCrypto.decryptStream(
+                    "right".toCharArray(), ByteArrayInputStream(tampered),
+                    ByteArrayOutputStream()
+                )
+                fail("tampered blob must throw")
+            } catch (e: Exception) {
+                // AEADBadTagException expected
+            }
         }
-        val tampered = blob.copyOf()
-        tampered[tampered.size - 20] =
-            (tampered[tampered.size - 20].toInt() xor 1).toByte()
+    }
+
+    @Test
+    fun vaultChunkedTruncationAndReorderThrow() {
+        val password = "1234".toCharArray()
+        val plain = ByteArray(2 * VaultCrypto.CHUNK_SIZE + 10) { 3 }
+        val blob = ByteArrayOutputStream().also { out ->
+            VaultCrypto.encryptStream(
+                password, ByteArrayInputStream(plain), out
+            )
+        }.toByteArray()
+        // Truncated: final frame cut off.
         try {
             VaultCrypto.decryptStream(
-                "right".toCharArray(), ByteArrayInputStream(tampered),
+                password,
+                ByteArrayInputStream(blob.copyOf(blob.size - 10)),
                 ByteArrayOutputStream()
             )
-            fail("tampered blob must throw")
+            fail("truncated FVLT2 must throw")
         } catch (e: Exception) {
-            // AEADBadTagException expected
+            // expected
+        }
+        // Appended garbage after the final frame.
+        try {
+            VaultCrypto.decryptStream(
+                password,
+                ByteArrayInputStream(blob + byteArrayOf(1, 2, 3)),
+                ByteArrayOutputStream()
+            )
+            fail("trailing bytes must throw")
+        } catch (e: Exception) {
+            // expected
+        }
+        // Reordered chunks: swap frame 0 and frame 1 (header is
+        // 37 bytes; each full frame is 4 + 1 MiB + 16).
+        val headerLen = 37
+        val frameLen = 4 + VaultCrypto.CHUNK_SIZE + 16
+        val reordered = blob.copyOf()
+        blob.copyInto(reordered, headerLen, headerLen + frameLen, headerLen + 2 * frameLen)
+        blob.copyInto(reordered, headerLen + frameLen, headerLen, headerLen + frameLen)
+        try {
+            VaultCrypto.decryptStream(
+                password, ByteArrayInputStream(reordered),
+                ByteArrayOutputStream()
+            )
+            fail("reordered chunks must throw")
+        } catch (e: Exception) {
+            // expected: chunk index is in nonce + AAD
         }
     }
 
     @Test
     fun vaultTransformReencrypts() {
         val plain = ByteArray(1024 * 1024) { (it % 239).toByte() }
-        val blob = legacyEncrypt("old-pin".toCharArray(), plain)
+        // Legacy in -> FVLT2 out under the new credential.
+        val legacy = legacyEncrypt("old-pin".toCharArray(), plain)
         val out = ByteArrayOutputStream()
         VaultCrypto.transformStream(
-            "old-pin".toCharArray(), ByteArrayInputStream(blob),
+            "old-pin".toCharArray(), ByteArrayInputStream(legacy),
             "new-pin".toCharArray(), out
         )
-        assertArrayEquals(
-            plain, legacyDecrypt("new-pin".toCharArray(), out.toByteArray())
+        val transformed = out.toByteArray()
+        assertTrue(
+            transformed.copyOfRange(0, 5)
+                .contentEquals("FVLT2".toByteArray(Charsets.US_ASCII))
         )
+        val back = ByteArrayOutputStream()
+        VaultCrypto.decryptStream(
+            "new-pin".toCharArray(), ByteArrayInputStream(transformed), back
+        )
+        assertArrayEquals(plain, back.toByteArray())
     }
 }

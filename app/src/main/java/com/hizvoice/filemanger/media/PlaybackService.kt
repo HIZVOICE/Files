@@ -251,6 +251,11 @@ class PlaybackService : MediaSessionService() {
         // Media ids carry the file path (set when the queue is built).
         val path = player.currentMediaItem?.mediaId ?: return
         if (path.isEmpty()) return
+        // V1.5.6 vault playback: decrypted temps live under
+        // files/vault-tmp — never record their paths (which
+        // carry the private file name) in resume positions or
+        // playback history / Smart Cleaner.
+        if ("/vault-tmp/" in path) return
         PlaybackPositions.saveLive(this, File(path), player.currentPosition, player.duration)
     }
 }
