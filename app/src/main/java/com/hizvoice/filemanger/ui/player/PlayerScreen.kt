@@ -1453,42 +1453,13 @@ fun PlayerScreen(
                         Spacer(modifier = Modifier.weight(1f))
                     }
 
-                    // V1.5.3 Delete, bottom-center (audio +
-                    // video): no confirm, straight to Recycle
-                    // Bin with Undo (see deleteCurrent). Hidden
-                    // in the Vault — the temp file is not the
-                    // vault item; delete from the vault list.
-                    if (!vaultMode) Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement =
-                            androidx.compose.foundation.layout
-                                .Arrangement.Center,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Button(
-                            onClick = { deleteCurrent() },
-                            colors = androidx.compose.material3
-                                .ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme
-                                        .colorScheme.errorContainer,
-                                    contentColor = MaterialTheme
-                                        .colorScheme.onErrorContainer
-                                )
-                        ) {
-                            Icon(
-                                Icons.Filled.Delete,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.size(6.dp))
-                            Text("Delete")
-                        }
-                    }
-
-                    // Bottom row: Vault bottom-left, Undo small
-                    // icon bottom-CENTER (V1.5.6, replaces the
-                    // big blocking snackbar), bookmark/queue/⋮
-                    // bottom-right.
+                    // Bottom row (V1.5.11): Vault bottom-left,
+                    // Restore/Undo small icon left beside it,
+                    // Delete bottom-CENTER in this row (moved
+                    // down from under the transport — the old
+                    // Delete pill sat right below pause and
+                    // Hizvoice deleted files aiming for pause),
+                    // bookmark/queue/⋮ bottom-right.
                     Box(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1525,6 +1496,32 @@ fun PlayerScreen(
                                     Icons.Filled.Lock,
                                     contentDescription = "Move to Vault",
                                     tint = Color.White
+                                )
+                            }
+                        }
+                        // Restore/Undo (V1.5.11): small round
+                        // icon on the LEFT of the icon row,
+                        // beside the Vault lock. Message lives
+                        // in the content description.
+                        if (undoAvailable) {
+                            IconButton(
+                                onClick = onUndo,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .shadow(4.dp, CircleShape)
+                                    .clip(CircleShape)
+                                    .background(
+                                        MaterialTheme.colorScheme
+                                            .surfaceContainerHigh
+                                            .copy(alpha = 0.95f)
+                                    )
+                            ) {
+                                Icon(
+                                    Icons.Filled.Undo,
+                                    contentDescription = undoDescription,
+                                    tint = MaterialTheme.colorScheme
+                                        .onSurface,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
@@ -1639,29 +1636,29 @@ fun PlayerScreen(
                             }
                         }
                     }
-                    // Undo (V1.5.6): small round icon, exact
-                    // bottom-center of the Vault icon row, no
-                    // text blocking the controls. The message
-                    // lives in the content description.
-                    if (undoAvailable) {
+                    // Delete (V1.5.11): bottom-center of the
+                    // icon row, well below pause — no confirm,
+                    // straight to Recycle Bin, Restore/Undo
+                    // small icon on the left. Hidden in the
+                    // Vault (temp file is not the vault item).
+                    if (!vaultMode) {
                         IconButton(
-                            onClick = onUndo,
+                            onClick = { deleteCurrent() },
                             modifier = Modifier
                                 .align(Alignment.Center)
-                                .size(44.dp)
+                                .size(48.dp)
                                 .shadow(4.dp, CircleShape)
                                 .clip(CircleShape)
                                 .background(
                                     MaterialTheme.colorScheme
-                                        .surfaceContainerHigh
-                                        .copy(alpha = 0.95f)
+                                        .errorContainer
                                 )
                         ) {
                             Icon(
-                                Icons.Filled.Undo,
-                                contentDescription = undoDescription,
+                                Icons.Filled.Delete,
+                                contentDescription = "Delete",
                                 tint = MaterialTheme.colorScheme
-                                    .onSurface
+                                    .onErrorContainer
                             )
                         }
                     }
