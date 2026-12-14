@@ -3,13 +3,18 @@ package com.hizvoice.filemanger.ui.player
 import android.Manifest
 import android.app.Activity
 import android.app.PictureInPictureParams
+import android.content.BroadcastReceiver
 import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.util.Rational
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -438,6 +443,51 @@ fun PlayerScreen(
     }
 
     val backgroundPlayNow by rememberUpdatedState(backgroundPlay && !vaultMode)
+
+    // V1.5.10: a playing movie must keep the screen awake.
+    // Before this, nothing set FLAG_KEEP_SCREEN_ON, so the
+    // display timed out mid-movie while the service player
+    // kept the audio going. Flag is held only while a video
+    // is actually playing on this screen; paused, audio-only,
+    // or leaving the player releases it (normal timeout).
+    DisposableEffect(activity, isVideo, isPlaying) {
+        val window = activity?.window
+        if (isVideo && isPlaying) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    // V1.5.10: manual screen-off (power button) pauses a
+    // movie instead of leaving audio playing to a dark
+    // screen. Audio tracks keep playing screen-off (music);
+    // Home/background video behaviour is unchanged.
+    val isVideoNow by rememberUpdatedState(isVideo)
+    val playerNow by rememberUpdatedState(player)
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                if (intent?.action == Intent.ACTION_SCREEN_OFF &&
+                    isVideoNow
+                ) {
+                    playerNow?.pause()
+                }
+            }
+        }
+        context.registerReceiver(
+            receiver, IntentFilter(Intent.ACTION_SCREEN_OFF)
+        )
+        onDispose {
+            try {
+                context.unregisterReceiver(receiver)
+            } catch (_: Exception) {
+            }
+        }
+    }
     // V1.5.3: Undo after Delete resumes in-player only while
     // this screen is still composed; after it closed (last
     // track deleted) Undo just restores the file.
