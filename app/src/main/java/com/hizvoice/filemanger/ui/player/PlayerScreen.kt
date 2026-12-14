@@ -57,6 +57,9 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Undo
@@ -1402,12 +1405,29 @@ fun PlayerScreen(
                         )
                     }
 
-                    // The one transport: previous / play-pause / next.
+                    // Transport (V1.5.11): shuffle / previous / play-pause /
+                    // next / repeat — one each side of the controls.
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Spacer(modifier = Modifier.weight(1f))
+                        IconButton(onClick = {
+                            shuffle = !shuffle
+                            player.shuffleModeEnabled = shuffle
+                        }) {
+                            Icon(
+                                Icons.Filled.Shuffle,
+                                contentDescription =
+                                    if (shuffle) "Shuffle on" else "Shuffle off",
+                                tint = if (shuffle) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    Color.White.copy(alpha = 0.45f)
+                                },
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
                         IconButton(onClick = { previous() }) {
                             Icon(
                                 Icons.Filled.SkipPrevious,
@@ -1448,6 +1468,33 @@ fun PlayerScreen(
                                 contentDescription = "Next",
                                 tint = Color.White,
                                 modifier = Modifier.size(40.dp)
+                            )
+                        }
+                        IconButton(onClick = {
+                            repeatMode = when (repeatMode) {
+                                Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                                Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                                else -> Player.REPEAT_MODE_OFF
+                            }
+                            player.repeatMode = repeatMode
+                        }) {
+                            Icon(
+                                if (repeatMode == Player.REPEAT_MODE_ONE) {
+                                    Icons.Filled.RepeatOne
+                                } else {
+                                    Icons.Filled.Repeat
+                                },
+                                contentDescription = when (repeatMode) {
+                                    Player.REPEAT_MODE_ALL -> "Repeat all"
+                                    Player.REPEAT_MODE_ONE -> "Repeat one"
+                                    else -> "Repeat off"
+                                },
+                                tint = if (repeatMode == Player.REPEAT_MODE_OFF) {
+                                    Color.White.copy(alpha = 0.45f)
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                                modifier = Modifier.size(26.dp)
                             )
                         }
                         Spacer(modifier = Modifier.weight(1f))
@@ -1569,31 +1616,6 @@ fun PlayerScreen(
                                 expanded = menuExpanded,
                                 onDismissRequest = { menuExpanded = false }
                             ) {
-                                ToggleMenuItem("Shuffle", shuffle) {
-                                    shuffle = !shuffle
-                                    player.shuffleModeEnabled = shuffle
-                                }
-                                DropdownMenuItem(
-                                    text = { Text("Repeat") },
-                                    trailingIcon = {
-                                        Text(
-                                            when (repeatMode) {
-                                                Player.REPEAT_MODE_ALL -> "All"
-                                                Player.REPEAT_MODE_ONE -> "One"
-                                                else -> "Off"
-                                            },
-                                            style = MaterialTheme.typography.labelMedium
-                                        )
-                                    },
-                                    onClick = {
-                                        repeatMode = when (repeatMode) {
-                                            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
-                                            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
-                                            else -> Player.REPEAT_MODE_OFF
-                                        }
-                                        player.repeatMode = repeatMode
-                                    }
-                                )
                                 DropdownMenuItem(
                                     text = { Text("Picture-in-picture") },
                                     enabled = isVideo && !vaultMode,
