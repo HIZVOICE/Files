@@ -23,7 +23,6 @@ import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,7 +55,6 @@ import com.hizvoice.filemanger.data.ThemeMode
 import com.hizvoice.filemanger.data.TrashRepository
 import com.hizvoice.filemanger.ui.browse.BrowseScreen
 import com.hizvoice.filemanger.ui.browse.OpenHandlers
-import com.hizvoice.filemanger.ui.browse.RecentScreen
 import com.hizvoice.filemanger.ui.archive.ArchiveScreen
 import com.hizvoice.filemanger.ui.install.SplitInstallScreen
 import com.hizvoice.filemanger.ui.player.PlayerScreen
@@ -84,7 +82,6 @@ private enum class Tab(val label: String, val icon: ImageVector) {
     // on (Settings.rootEnabled); content is BrowseScreen rooted
     // at "/". TOOLS keeps its internal name; the label is Dev.
     ROOT("Root", Icons.Filled.AdminPanelSettings),
-    RECENT("Recent", Icons.Filled.Schedule),
     CLEAN("Clean", Icons.Filled.CleaningServices),
     TOOLS("Dev", Icons.Filled.Build)
 }
@@ -306,7 +303,6 @@ fun FilesApp(
     // V1.5.1: Root re-tap = one Back step in the Root instance,
     // with its own nonce so it never fires in Browse (or back).
     var rootRetapNonce by remember { mutableIntStateOf(0) }
-    var recentResetNonce by remember { mutableIntStateOf(0) }
     var cleanResetNonce by remember { mutableIntStateOf(0) }
     // V1.4.3: Dev tab is opt-in (default off). Unpinned, Dev is
     // a full-screen route opened from the Browse top ⋮ menu
@@ -449,7 +445,6 @@ fun FilesApp(
                             when (selected) {
                                 Tab.BROWSE -> browseRetapNonce++
                                 Tab.ROOT -> rootRetapNonce++
-                                Tab.RECENT -> recentResetNonce++
                                 Tab.CLEAN -> cleanResetNonce++
                                 Tab.TOOLS -> Unit
                             }
@@ -510,23 +505,6 @@ fun FilesApp(
                     inputEnabled = !overlayOpen,
                     externalRefreshNonce = filesRefreshNonce
                 )
-                // key(nonce): a Recent/Clean re-tap bumps the
-                // nonce and the screen recomposes fresh at its
-                // root. Ordinary tab switches already dispose
-                // these screens, so the key only bites on re-tap.
-                Tab.RECENT -> key(recentResetNonce) {
-                    RecentScreen(
-                        handlers = handlers,
-                        onBarVisibilityChange = { barVisible = it },
-                        onOpenLocation = { file ->
-                            tab = Tab.BROWSE
-                            browseJumpFile = file
-                        },
-                        onMoveToVault = { vaultMoveFiles = it },
-                        inputEnabled = !overlayOpen,
-                        externalRefreshNonce = filesRefreshNonce
-                    )
-                }
                 Tab.CLEAN -> key(cleanResetNonce) {
                     CleanScreen(
                         onBarVisibilityChange = { barVisible = it },

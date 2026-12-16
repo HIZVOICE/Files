@@ -96,7 +96,7 @@ class FtpService : Service() {
     companion object {
         private const val CHANNEL_ID = "ftp_share"
         private const val NOTIFICATION_ID = 4201
-        const val ACTION_STOP = "com.hizvoice.filemanger.FTP_STOP"
+        const val ACTION_STOP = "com.hizvoice.filemanger.test.FTP_STOP"
 
         const val EXTRA_ROOT = "ftp_root_path"
 
