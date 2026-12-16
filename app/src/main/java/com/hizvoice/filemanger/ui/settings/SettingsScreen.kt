@@ -194,7 +194,7 @@ fun SettingsScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Show hidden files", style = MaterialTheme.typography.bodyLarge)
                     Text(
-                        "Show dot files and hidden folders in Browse, Recent, Search and Categories",
+                        "Show dot files and hidden folders in Browse, Search and Categories",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
