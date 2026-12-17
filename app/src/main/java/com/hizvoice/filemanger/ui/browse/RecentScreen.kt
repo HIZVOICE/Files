@@ -14,7 +14,9 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.filled.MoreVert
@@ -1168,6 +1170,7 @@ private fun RecentVisual(entry: FileEntry, size: androidx.compose.ui.unit.Dp) {
 }
 
 /** Recent timeline list row: 64dp visual, name, size + time. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RecentRow(
     entry: FileEntry,
@@ -1228,6 +1231,7 @@ private fun RecentRow(
 }
 
 /** Recent timeline grid cell: 96dp visual is the card. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RecentGridCell(
     entry: FileEntry,
