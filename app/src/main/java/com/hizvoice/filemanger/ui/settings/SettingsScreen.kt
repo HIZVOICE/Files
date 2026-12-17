@@ -363,18 +363,25 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(8.dp))
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp)) {
-                Text("Files 1.5.14", style = MaterialTheme.typography.bodyLarge)
+                Text("Files Test 1.5.14-test-manrope", style = MaterialTheme.typography.bodyLarge)
                 Text(
-                    "com.hizvoice.filemanger — open-source file manager by Hizvoice",
+                    "com.hizvoice.filemanger.test — Manrope font test build by Hizvoice",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    "Font: Manrope (SIL Open Font License)",
                     style = MaterialTheme.typography.bodySmall
                 )
                 Spacer(modifier = Modifier.height(12.dp))
-                OutlinedButton(
-                    onClick = { checkForUpdates() },
-                    enabled = !updateChecking && !updateDownloading
-                ) {
-                    Text(if (updateChecking) "Checking…" else "Check for updates")
-                }
+                // Test build: update checker hidden/disabled so this
+                // side-by-side variant never offers to update into the
+                // original app.
+                Text(
+                    "Updates disabled in test build",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 updateMessage?.let { message ->
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(message, style = MaterialTheme.typography.bodySmall)

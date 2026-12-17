@@ -22,6 +22,11 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material3.Typography
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import com.hizvoice.filemanger.R
 
 // Material 3 Expressive — main UI style for Files.
 // All theming lives here in Kotlin. NO XML themes, NO XML layouts.
@@ -128,6 +133,38 @@ private fun liquidGlassBackdrop(dark: Boolean): Brush = if (dark) {
     )
 }
 
+// TEST variant (1.5.14-test-manrope): Manrope across UI typography.
+// Manrope is SIL OFL 1.1 (see licenses/MANROPE-OFL.txt); static
+// Regular/Medium/SemiBold/Bold instances in res/font, derived from
+// the official Google Fonts variable font. Monospace surfaces
+// (code/hex/terminal) keep FontFamily.Monospace explicitly.
+private val ManropeFamily = FontFamily(
+    Font(R.font.manrope_regular, FontWeight.Normal),
+    Font(R.font.manrope_medium, FontWeight.Medium),
+    Font(R.font.manrope_semibold, FontWeight.SemiBold),
+    Font(R.font.manrope_bold, FontWeight.Bold)
+)
+
+private val FilesTypography: Typography = Typography().let { d ->
+    Typography(
+        displayLarge = d.displayLarge.copy(fontFamily = ManropeFamily),
+        displayMedium = d.displayMedium.copy(fontFamily = ManropeFamily),
+        displaySmall = d.displaySmall.copy(fontFamily = ManropeFamily),
+        headlineLarge = d.headlineLarge.copy(fontFamily = ManropeFamily),
+        headlineMedium = d.headlineMedium.copy(fontFamily = ManropeFamily),
+        headlineSmall = d.headlineSmall.copy(fontFamily = ManropeFamily),
+        titleLarge = d.titleLarge.copy(fontFamily = ManropeFamily),
+        titleMedium = d.titleMedium.copy(fontFamily = ManropeFamily),
+        titleSmall = d.titleSmall.copy(fontFamily = ManropeFamily),
+        bodyLarge = d.bodyLarge.copy(fontFamily = ManropeFamily),
+        bodyMedium = d.bodyMedium.copy(fontFamily = ManropeFamily),
+        bodySmall = d.bodySmall.copy(fontFamily = ManropeFamily),
+        labelLarge = d.labelLarge.copy(fontFamily = ManropeFamily),
+        labelMedium = d.labelMedium.copy(fontFamily = ManropeFamily),
+        labelSmall = d.labelSmall.copy(fontFamily = ManropeFamily)
+    )
+}
+
 @Composable
 fun FilesTheme(
     themeMode: com.hizvoice.filemanger.data.ThemeMode =
@@ -191,7 +228,7 @@ fun FilesTheme(
             }
         }
     }
-    MaterialTheme(colorScheme = colorScheme) {
+    MaterialTheme(colorScheme = colorScheme, typography = FilesTypography) {
         if (liquidGlass) {
             // Aurora backdrop the frosted surfaces float over.
             Box(

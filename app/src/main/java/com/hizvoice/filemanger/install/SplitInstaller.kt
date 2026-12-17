@@ -66,7 +66,7 @@ class InstallResultReceiver : BroadcastReceiver() {
  */
 object SplitInstaller {
 
-    const val ACTION_INSTALL_RESULT = "com.hizvoice.filemanger.INSTALL_RESULT"
+    const val ACTION_INSTALL_RESULT = "com.hizvoice.filemanger.test.INSTALL_RESULT"
 
     private fun packageNameFromManifest(json: String): String? =
         Regex(""""package_name"\s*:\s*"([^"]+)"""").find(json)?.groupValues?.get(1)
