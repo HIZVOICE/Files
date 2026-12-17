@@ -5,6 +5,14 @@ on:
     branches: [ main ]
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish_tag:
+        description: 'Publish public GitHub release with this tag (e.g. v1.5.13); empty = build only'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -137,3 +145,45 @@ jobs:
         with:
           name: Files-release-mapping
           path: app/build/outputs/mapping/release/mapping.txt
+
+      # V1.5.13: first public release route. Dispatch with
+      # publish_tag=v1.5.13 and this run's verified release APK
+      # becomes the public release asset (predictable name for the
+      # in-app update checker), SHA-256 written into the notes.
+      - name: Publish public GitHub release
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.publish_tag }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          ASSET="Files-V${VERSION}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$ASSET"
+          SHA=$(sha256sum "$ASSET" | awk '{print $1}')
+          echo "asset $ASSET sha256 $SHA"
+          cat > release-notes.md <<EOF
+          Files ${VERSION} — open-source Android file manager by Hizvoice.
+
+          ## What's new in ${VERSION}
+          - Recent no longer shows anything from the Android folder (WhatsApp media under Android/media/... was flooding Recent with small pictures). Browse, Categories and Search still find those files.
+          - In-app update checker: Settings → About → Check for updates reads GitHub Releases, downloads the new APK in-app with progress, then opens the Android installer.
+          - First public release. Files has matured and is usable.
+
+          ## Also in this line (V1.5.12)
+          - Tapping the media notification opens the current playing media in the player, without restarting it.
+          - Recent rebuilt alive: Today / Yesterday / This week / Earlier thumbnail timeline, filter chips (All / Images / Videos / Audio / Docs / Downloads), live refresh when a screenshot or download lands.
+
+          ## Install
+          Download ${ASSET} below and install it (allow install from your browser/file manager when Android asks). It installs over earlier Files builds — same signing key, no uninstall needed. arm64-v8a, Android 11+.
+
+          SHA-256 (${ASSET}): ${SHA}
+          EOF
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ASSET" --clobber
+            gh release edit "$TAG" --title "Files ${VERSION}" --notes-file release-notes.md
+          else
+            gh release create "$TAG" "$ASSET" --target "$GITHUB_SHA" \
+              --title "Files ${VERSION}" --notes-file release-notes.md
+          fi
+          gh release view "$TAG" --json url,assets

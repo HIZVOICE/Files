@@ -1,5 +1,6 @@
 package com.hizvoice.filemanger.ui.settings
 
+import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -12,7 +13,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -23,7 +27,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import com.hizvoice.filemanger.data.Permissions
 import com.hizvoice.filemanger.data.Settings
+import com.hizvoice.filemanger.data.UpdateChecker
+import java.io.File
 import com.hizvoice.filemanger.data.ThemeMode
 import com.hizvoice.filemanger.root.RootShell
 import androidx.compose.runtime.getValue
@@ -60,6 +68,78 @@ fun SettingsScreen(
     // V1.4.3: pin Tools as a bottom tab (default off; FilesApp
     // re-syncs the bar/route when Settings closes).
     var toolsTabPinned by remember { mutableStateOf(Settings.toolsTabPinned(context)) }
+    // V1.5.13 update checker state (manual, one check per tap).
+    var updateChecking by remember { mutableStateOf(false) }
+    var updateMessage by remember { mutableStateOf<String?>(null) }
+    var updateAvailable by remember { mutableStateOf<UpdateChecker.ReleaseInfo?>(null) }
+    var updateDownloading by remember { mutableStateOf(false) }
+    var updateProgress by remember { mutableStateOf<Float?>(null) }
+    var downloadedApk by remember { mutableStateOf<File?>(null) }
+
+    fun checkForUpdates() {
+        if (updateChecking || updateDownloading) return
+        updateChecking = true
+        updateMessage = "Checking GitHub Releases…"
+        updateAvailable = null
+        downloadedApk = null
+        scope.launch {
+            when (val result = UpdateChecker.check(context)) {
+                is UpdateChecker.Result.UpToDate ->
+                    updateMessage = "Files is up to date (latest ${result.latestVersion})."
+                is UpdateChecker.Result.Available -> {
+                    updateAvailable = result.info
+                    updateMessage = "Files ${result.info.version} is available."
+                }
+                is UpdateChecker.Result.Error -> updateMessage = result.message
+            }
+            updateChecking = false
+        }
+    }
+
+    fun downloadUpdate() {
+        val info = updateAvailable ?: return
+        if (updateDownloading) return
+        updateDownloading = true
+        updateProgress = null
+        updateMessage = "Downloading Files ${info.version}…"
+        scope.launch {
+            try {
+                val apk = UpdateChecker.download(context, info) { done, total ->
+                    updateProgress = if (total > 0) done.toFloat() / total else null
+                }
+                downloadedApk = apk
+                updateMessage = "Downloaded ${apk.name}. Tap Install to update."
+            } catch (e: Throwable) {
+                updateMessage = e.message ?: "Download failed — try again."
+            }
+            updateDownloading = false
+        }
+    }
+
+    fun installUpdate() {
+        val apk = downloadedApk ?: return
+        if (!Permissions.canInstallUnknownApps(context)) {
+            updateMessage = "Allow Files to install unknown apps, then tap Install again."
+            context.startActivity(Permissions.installUnknownAppsIntent(context))
+            return
+        }
+        try {
+            val uri = FileProvider.getUriForFile(
+                context, "${context.packageName}.fileprovider", apk
+            )
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "application/vnd.android.package-archive")
+                    addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_ACTIVITY_NEW_TASK
+                    )
+                }
+            )
+        } catch (_: Throwable) {
+            updateMessage = "Could not open the installer for ${apk.name}."
+        }
+    }
 
     fun setRoot(enabled: Boolean) {
         if (rootChecking) return
@@ -283,11 +363,64 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(8.dp))
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp)) {
-                Text("Files 1.5.12", style = MaterialTheme.typography.bodyLarge)
+                Text("Files 1.5.13", style = MaterialTheme.typography.bodyLarge)
                 Text(
                     "com.hizvoice.filemanger — open-source file manager by Hizvoice",
                     style = MaterialTheme.typography.bodySmall
                 )
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = { checkForUpdates() },
+                    enabled = !updateChecking && !updateDownloading
+                ) {
+                    Text(if (updateChecking) "Checking…" else "Check for updates")
+                }
+                updateMessage?.let { message ->
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(message, style = MaterialTheme.typography.bodySmall)
+                }
+                updateAvailable?.let { info ->
+                    if (info.notes.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            info.notes,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    if (downloadedApk == null) {
+                        Button(
+                            onClick = { downloadUpdate() },
+                            enabled = !updateDownloading
+                        ) {
+                            Text(
+                                if (updateDownloading) "Downloading…"
+                                else "Download Files ${info.version}"
+                            )
+                        }
+                    } else {
+                        Button(onClick = { installUpdate() }) {
+                            Text("Install Files ${info.version}")
+                        }
+                    }
+                }
+                if (updateDownloading) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    val progress = updateProgress
+                    if (progress != null) {
+                        LinearProgressIndicator(
+                            progress = { progress.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            "${(progress * 100).toInt()}%",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
             }
         }
     }

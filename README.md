@@ -13,6 +13,14 @@ else's app. Copy *features / ideas* only, reimplement them your way.
 - **Min SDK:** 30 (Android 11+), **Target SDK:** 35, **Compile SDK:** 35
 - **UI style:** Material 3 Expressive (dynamic colour on Android 12+)
 
+## Updates (V1.5.13)
+
+- Files is public and releases are published on GitHub Releases.
+  Settings → About → **Check for updates** checks the latest release,
+  downloads the APK in-app and opens the Android installer.
+- Recent hides everything under an `Android` folder (WhatsApp media
+  flood); Browse, Categories and Search still find those files.
+
 ## Network (V1.2.0)
 
 - **SMB / SFTP / WebDAV clients** — Categories → Network: saved

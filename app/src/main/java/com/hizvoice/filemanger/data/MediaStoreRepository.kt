@@ -51,7 +51,8 @@ object MediaStoreRepository {
         args: Array<String>?,
         limit: Int,
         showHidden: Boolean,
-        minBytes: Long = 0L
+        minBytes: Long = 0L,
+        excludeAndroidFolder: Boolean = false
     ): List<FileEntry> {
         val out = mutableListOf<FileEntry>()
         val nomediaCache = mutableMapOf<String, Boolean>()
@@ -72,6 +73,12 @@ object MediaStoreRepository {
                     // whole category list.
                     try {
                         val path = cursor.getString(dataIdx) ?: continue
+                        // V1.5.13 Recent only: hide Android-folder
+                        // rows (WhatsApp flood) before they can fill
+                        // the bounded latest-300 window.
+                        if (excludeAndroidFolder &&
+                            FileRepository.isInAndroidFolder(path)
+                        ) continue
                         if (!seenPaths.add(path)) continue
                         if (sizeIdx >= 0 && cursor.getLong(sizeIdx) < minBytes) continue
                         val file = File(path)
@@ -176,7 +183,8 @@ object MediaStoreRepository {
         query(
             context, MediaStore.Files.getContentUri("external"),
             "${MediaStore.MediaColumns.MIME_TYPE} IS NOT NULL", null, limit,
-            showHidden, minBytes = FileRepository.RECENT_MIN_BYTES
+            showHidden, minBytes = FileRepository.RECENT_MIN_BYTES,
+            excludeAndroidFolder = true
         ).distinctBy { it.file.absolutePath }
 
     fun search(context: Context, queryText: String, limit: Int = 100, showHidden: Boolean = false): List<FileEntry> {

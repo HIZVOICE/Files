@@ -126,6 +126,18 @@ object FileRepository {
     /** Recent ignores junk below this size (thumbnails, 0-byte markers). */
     const val RECENT_MIN_BYTES = 1024L
 
+    /**
+     * V1.5.13: true when any path segment is an "Android" folder
+     * (case-insensitive) — internal /storage/emulated/0/Android/...,
+     * SD-card /storage/<id>/Android/... and any deeper Android folder.
+     * Recent hides these (WhatsApp media under Android/media/... flooded
+     * it with small pictures); Browse/categories/search are unaffected.
+     */
+    fun isInAndroidFolder(path: String): Boolean =
+        path.split('/', '\\').any { it.equals("Android", ignoreCase = true) }
+
+    fun isInAndroidFolder(file: File): Boolean = isInAndroidFolder(file.absolutePath)
+
     fun internalStorageRoot(): File =
         Environment.getExternalStorageDirectory()
 
@@ -217,7 +229,10 @@ object FileRepository {
             val children = try { dir.listFiles() } catch (_: SecurityException) { null } ?: return
             for (child in children) {
                 if (child.isDirectory) {
+                    // V1.5.13: never walk into an Android folder for
+                    // Recent (WhatsApp flood); Browse still can.
                     if (child.name != TrashRepository.TRASH_DIR_NAME &&
+                        !child.name.equals("Android", ignoreCase = true) &&
                         (showHidden || !isHiddenName(child.name))
                     ) walk(child, depth + 1)
                 } else if (child.length() >= RECENT_MIN_BYTES &&
