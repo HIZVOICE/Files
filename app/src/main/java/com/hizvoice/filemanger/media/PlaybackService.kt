@@ -187,6 +187,57 @@ internal object PlaybackHistory {
 @UnstableApi
 class PlaybackService : MediaSessionService() {
 
+    companion object {
+        // V1.5.12: media-notification tap must reopen the player
+        // on the CURRENT queue item. The session-activity intent
+        // carries this action/extra; MainActivity routes it to
+        // FilesApp, which rebuilds the player from [snapshot]
+        // (the service queue is adopted, never restarted).
+        const val ACTION_OPEN_PLAYER =
+            "com.hizvoice.filemanger.OPEN_PLAYER"
+        const val EXTRA_OPEN_PLAYER = "open_player"
+
+        /** Live service queue: paths in order + current path. */
+        data class Snapshot(
+            val queuePaths: List<String>,
+            val currentPath: String
+        )
+
+        @Volatile
+        private var snapshot: Snapshot? = null
+
+        /**
+         * Current queue snapshot, or null when nothing is loaded
+         * (process killed / queue empty / Vault playback — Vault
+         * temps must never reopen outside the Vault, so a vault
+         * queue reads as no snapshot and the tap lands home).
+         */
+        fun currentSnapshot(): Snapshot? =
+            snapshot?.takeIf { snap ->
+                snap.queuePaths.isNotEmpty() &&
+                    snap.currentPath in snap.queuePaths &&
+                    snap.queuePaths.none { "/vault-tmp/" in it }
+            }
+    }
+
+    /** Refresh the companion snapshot from the live player. */
+    private fun publishSnapshot() {
+        val player = exoPlayer
+        if (player == null || player.mediaItemCount == 0) {
+            snapshot = null
+            return
+        }
+        val paths = (0 until player.mediaItemCount).map {
+            player.getMediaItemAt(it).mediaId
+        }
+        val current = player.currentMediaItem?.mediaId
+        snapshot = if (current.isNullOrEmpty() || paths.any { it.isEmpty() }) {
+            null
+        } else {
+            Snapshot(paths, current)
+        }
+    }
+
     private var mediaSession: MediaSession? = null
     private var exoPlayer: ExoPlayer? = null
     private val handler = Handler(Looper.getMainLooper())
@@ -210,6 +261,7 @@ class PlaybackService : MediaSessionService() {
     // (or the app being killed) still resumes correctly.
     private val saveRunnable = object : Runnable {
         override fun run() {
+            publishSnapshot()
             savePosition()
             syncContinuePlay()
             clearSilentRetryOnProgress()
@@ -361,7 +413,15 @@ class PlaybackService : MediaSessionService() {
         exoPlayer = player
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                publishSnapshot()
                 if (!isPlaying) savePosition()
+            }
+
+            override fun onTimelineChanged(
+                timeline: androidx.media3.common.Timeline,
+                reason: Int
+            ) {
+                publishSnapshot()
             }
 
             override fun onMediaItemTransition(
@@ -370,6 +430,7 @@ class PlaybackService : MediaSessionService() {
             ) {
                 // Save the item being left, not the new item at 0.
                 saveLastKnownPosition()
+                publishSnapshot()
                 val newMediaId = mediaItem?.mediaId
                 lastMediaId = newMediaId
                 lastPositionMs = player.currentPosition.coerceAtLeast(0L)
@@ -576,10 +637,20 @@ class PlaybackService : MediaSessionService() {
                 )
             }
         }
+        // V1.5.12: unique action + extra + request code, so the
+        // notification tap is distinguishable from a plain app
+        // launch and always routes to the current player.
         val sessionActivity = PendingIntent.getActivity(
             this,
-            0,
-            Intent(this, MainActivity::class.java),
+            1512,
+            Intent(this, MainActivity::class.java).apply {
+                action = ACTION_OPEN_PLAYER
+                putExtra(EXTRA_OPEN_PLAYER, true)
+                addFlags(
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP
+                )
+            },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         mediaSession = MediaSession.Builder(this, sessionPlayer)
@@ -595,6 +666,7 @@ class PlaybackService : MediaSessionService() {
         mediaSession
 
     override fun onDestroy() {
+        snapshot = null
         handler.removeCallbacks(saveRunnable)
         savePosition()
         mediaSession?.run {

@@ -8,7 +8,23 @@ import com.hizvoice.filemanger.ui.components.dragSelectKey
 import com.hizvoice.filemanger.ui.components.dragSelectList
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.database.ContentObserver
+import android.media.MediaMetadataRetriever
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
 import android.webkit.MimeTypeMap
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
+import com.hizvoice.filemanger.ui.components.FileLeadingVisual
+import com.hizvoice.filemanger.ui.components.RoundCheckbox
+import java.util.Calendar
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.clickable
@@ -87,15 +103,25 @@ import com.hizvoice.filemanger.ui.share.copyPathToClipboard
 import com.hizvoice.filemanger.ui.share.shareFilesDirect
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Recent tab (V0.1.6) — Recent graduated from a Browse-home section to
- * its own bottom tab. Full-screen MediaStore recent list (File-walk
- * fallback), same rows / chip-grid actions / multi-select / clipboard
- * as Browse; Paste here lands in internal storage root and says so.
- * Sort chips share the persisted sort order with Browse.
+ * Recent tab — rebuilt alive in V1.5.12 (Hizvoice: the old Recent
+ * was a dead list he barely opened; HyperOS Recent feels alive).
+ * Own UI, not a copy: a visual thumbnail timeline grouped
+ * Today / Yesterday / This week / Earlier, newest first, with
+ * filter chips (All / Images / Videos / Audio / Docs / Downloads,
+ * counts shown), big thumbnails, video duration badges, and live
+ * refresh (MediaStore content observer + refresh on resume, so a
+ * new screenshot/download appears without restarting the app).
+ * Bounded query: latest 300 files (MediaStore, File-walk
+ * fallback), hidden rules + 1 KB floor preserved, Vault temps
+ * never listed. Same actions / multi-select / drag-select /
+ * clipboard / player queue as Browse; Paste lands in internal
+ * storage root and says so.
  */
 @Composable
 fun RecentScreen(
@@ -114,7 +140,7 @@ fun RecentScreen(
 
     var refreshKey by remember { mutableIntStateOf(0) }
     val internalRoot = remember { FileRepository.internalStorageRoot() }
-    var sort by remember { mutableStateOf(Settings.sortOrder(context)) }
+    var filter by remember { mutableStateOf(RecentFilter.ALL) }
     var viewMode by remember {
         mutableStateOf(
             Settings.viewMode(context, ViewContexts.RECENT, ViewMode.GRID)
@@ -127,7 +153,7 @@ fun RecentScreen(
     // (bottom of file) keeps the last list per (sort, showHidden) for
     // the process; shownEntries is only ever that key's list, and
     // "No recent files" renders only after a load for the key.
-    var loadedKey by remember { mutableStateOf<Pair<SortOrder, Boolean>?>(null) }
+    var loadedKey by remember { mutableStateOf<Boolean?>(null) }
 
     val selected = remember { mutableStateListOf<File>() }
     // Drag-select (V1.2.0) pre-drag selection snapshot (see Browse).
@@ -215,42 +241,100 @@ fun RecentScreen(
         pasteHidden = false
     }
 
-    // Re-check All Files Access on resume; only a change reloads
-    // (banner + entries), so no refresh loop and no reload on
-    // ordinary resumes. Observer removed on dispose.
+    // V1.5.12 live refresh, two surfaces:
+    // 1) ON_RESUME always reloads (returning from Camera /
+    //    Downloads / another app shows new files at once) and
+    //    re-checks All Files Access for the banner. The old
+    //    list stays on screen until the fresh query lands, so
+    //    there is no empty flash.
+    // 2) A MediaStore content observer reloads (debounced)
+    //    while Recent is open, so a download finishing or a
+    //    screenshot landing appears without leaving the tab.
     val lifecycleOwner = LocalLifecycleOwner.current
-    val hasAccessNow by rememberUpdatedState(hasAccess)
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                val granted = Permissions.hasAllFilesAccess()
-                if (granted != hasAccessNow) {
-                    hasAccess = granted
-                    refresh()
-                }
+                hasAccess = Permissions.hasAllFilesAccess()
+                refresh()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+    var observerJob by remember { mutableStateOf<Job?>(null) }
+    DisposableEffect(context) {
+        val contentObserver = object : ContentObserver(
+            Handler(Looper.getMainLooper())
+        ) {
+            override fun onChange(selfChange: Boolean) {
+                observerJob?.cancel()
+                observerJob = scope.launch {
+                    delay(700)
+                    refresh()
+                }
+            }
+        }
+        val resolver = context.contentResolver
+        listOf(
+            MediaStore.Files.getContentUri("external"),
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        ).forEach { uri ->
+            try {
+                resolver.registerContentObserver(
+                    uri, true, contentObserver
+                )
+            } catch (_: Throwable) {
+                // A provider refusing registration only loses
+                // live refresh; resume refresh still covers it.
+            }
+        }
+        onDispose {
+            observerJob?.cancel()
+            try {
+                resolver.unregisterContentObserver(contentObserver)
+            } catch (_: Throwable) {
+            }
+        }
+    }
 
     // V1.0: hidden files off by default (Settings toggle reveals them);
     // Recent also applies the 1 KB floor inside both repositories.
     val showHidden = remember { Settings.showHidden(context) }
-    val entriesKey = sort to showHidden
+    val entriesKey = showHidden
     val cachedEntries = RecentEntriesCache.get(entriesKey)
     val entriesLoaded = loadedKey == entriesKey || cachedEntries != null
     val shownEntries =
         if (loadedKey == entriesKey) entries else cachedEntries ?: emptyList()
     LaunchedEffect(entriesKey, refreshKey) {
         val fresh = withContext(Dispatchers.IO) {
-            val recent = MediaStoreRepository.recent(context, 100, showHidden)
-                .ifEmpty { FileRepository.recentFiles(internalRoot, 100, showHidden) }
-            FileRepository.sortEntries(recent, sort)
+            // Bounded: latest 300 only, newest first. Vault
+            // decrypted temps are excluded explicitly so private
+            // files can never surface here.
+            val recent = MediaStoreRepository.recent(context, 300, showHidden)
+                .ifEmpty { FileRepository.recentFiles(internalRoot, 300, showHidden) }
+                .filter { "/vault-tmp/" !in it.file.absolutePath }
+            FileRepository.sortEntries(recent, SortOrder.DATE_NEWEST)
         }
         RecentEntriesCache.put(entriesKey, fresh)
         entries = fresh
         loadedKey = entriesKey
+    }
+    // Filter + timeline sections over the loaded bound. Counts
+    // are counts within the latest-300 window, labelled as such
+    // by the chips sitting over that same list.
+    val filterCounts = remember(shownEntries) {
+        RecentFilter.values().associateWith { f ->
+            shownEntries.count { recentMatches(it, f) }
+        }
+    }
+    val displayEntries = remember(shownEntries, filter) {
+        shownEntries.filter { recentMatches(it, filter) }
+    }
+    val sections = remember(displayEntries) {
+        recentSections(displayEntries)
     }
 
     BackHandler(
@@ -373,11 +457,11 @@ fun RecentScreen(
     fun rowActions(entry: FileEntry) = RowActions(
         onOpen = {
             // Queue = Recent's media files in displayed order (V1.0.1).
-            val mediaQueue = shownEntries.filter { !it.isDirectory && isMediaFile(it.file) }
+            val mediaQueue = displayEntries.filter { !it.isDirectory && isMediaFile(it.file) }
                 .map { it.file }
             openFile(
                 context, entry, handlers, { infoMessage = it }, mediaQueue,
-                shownEntries.filter {
+                displayEntries.filter {
                     !it.isDirectory &&
                         com.hizvoice.filemanger.ui.reader.isImageFile(it.file)
                 }.map { it.file }
@@ -440,7 +524,7 @@ fun RecentScreen(
 
     // Drag-select range application (see BrowseScreen).
     val onDragSelectRange: (IntRange, Boolean) -> Unit = { range, select ->
-        val rangeFiles = range.mapNotNull { shownEntries.getOrNull(it)?.file }
+        val rangeFiles = range.mapNotNull { displayEntries.getOrNull(it)?.file }
         val rangeSet = rangeFiles.toSet()
         selected.clear()
         selected.addAll(
@@ -459,26 +543,25 @@ fun RecentScreen(
                 style = MaterialTheme.typography.headlineSmall,
                 modifier = Modifier.weight(1f)
             )
+            PillButton(label = "Refresh", onClick = { refresh() })
             ViewModeToggle(viewMode, ViewContexts.RECENT) { viewMode = it }
         }
 
-        // Scrollable: sort + New folder + List/Grid pills overflow
-        // phone width; without scroll List/Grid sat off-screen
-        // (Hizvoice: "Recent tab has no Grid option").
+        // V1.5.12 filter chips with counts (within the
+        // latest-300 window). Timeline is always newest first,
+        // so the old Name/Newest/Largest sort row is gone from
+        // Recent; Browse keeps its persisted sort untouched.
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
-            SortChip("Name", sort == SortOrder.NAME) {
-                sort = SortOrder.NAME; Settings.setSortOrder(context, SortOrder.NAME)
-            }
-            SortChip("Newest", sort == SortOrder.DATE_NEWEST) {
-                sort = SortOrder.DATE_NEWEST; Settings.setSortOrder(context, SortOrder.DATE_NEWEST)
-            }
-            SortChip("Largest", sort == SortOrder.SIZE) {
-                sort = SortOrder.SIZE; Settings.setSortOrder(context, SortOrder.SIZE)
+            RecentFilter.values().forEach { f ->
+                SortChip(
+                    "${f.label} ${filterCounts[f] ?: 0}",
+                    filter == f
+                ) { filter = f }
             }
             PillButton(label = "New folder", onClick = { showNewFolder = true })
         }
@@ -490,11 +573,11 @@ fun RecentScreen(
                     .nestedScroll(tabBarScrollConnection)
                     .dragSelectList(
                     state = listState,
-                    totalCount = shownEntries.size,
+                    totalCount = displayEntries.size,
                     columns = if (viewMode == ViewMode.GRID) 3 else 1,
                     horizontalPadding = 16.dp,
                     isSelected = { index ->
-                        shownEntries.getOrNull(index)?.file?.let { it in selected } == true
+                        displayEntries.getOrNull(index)?.file?.let { it in selected } == true
                     },
                     onDragStart = { _, _ -> dragSnapshot = selected.toList() },
                     onDragRange = onDragSelectRange
@@ -532,12 +615,14 @@ fun RecentScreen(
 
                 // V1.0.9: floating Paste pill overlay below.
 
-                if (shownEntries.isEmpty()) {
+                if (displayEntries.isEmpty()) {
                     item {
                         Text(
                             when {
                                 !hasAccess -> "Grant All Files Access to see recent files"
                                 !entriesLoaded -> "Loading…"
+                                filter != RecentFilter.ALL ->
+                                    "No recent ${filter.label.lowercase()} files"
                                 else -> "No recent files"
                             },
                             style = MaterialTheme.typography.bodyMedium,
@@ -546,50 +631,78 @@ fun RecentScreen(
                     }
                 }
 
-                if (viewMode == ViewMode.GRID) {
-                    itemsIndexed(
-                        shownEntries.chunked(3),
-                        key = { index, _ -> dragSelectKey(index * 3) }
-                    ) { _, rowEntries ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            for (entry in rowEntries) {
-                                Box(modifier = Modifier.weight(1f)) {
-                                    FileGridCell(
-                                        entry = entry,
-                                        isSelected = selected.contains(entry.file),
-                                        selectionMode = selected.isNotEmpty(),
-                                        onToggleSelect = {
-                                            if (selected.contains(entry.file)) selected.remove(entry.file)
-                                            else selected.add(entry.file)
-                                        },
-                                        showHidden = showHidden,
-                                        actions = rowActions(entry),
-                                        onPill = { pillEntry = it }
-                                    )
-                                }
-                            }
-                            repeat(3 - rowEntries.size) {
-                                Spacer(modifier = Modifier.weight(1f))
-                            }
+                // V1.5.12 timeline sections. Headers carry no
+                // drag-select key; rows/cells key on their
+                // GLOBAL display index, so drag-select ranges
+                // flow across section boundaries correctly.
+                var sectionOffset = 0
+                for ((sectionTitle, sectionEntries) in sections) {
+                    val offset = sectionOffset
+                    sectionOffset += sectionEntries.size
+                    item(key = "recent-section-$sectionTitle") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp, bottom = 2.dp)
+                        ) {
+                            Text(
+                                sectionTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                "${sectionEntries.size}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
-                } else {
-                    itemsIndexed(
-                        shownEntries,
-                        key = { index, _ -> dragSelectKey(index) }
-                    ) { _, entry ->
-                        FileRow(
-                            entry = entry,
-                            isSelected = selected.contains(entry.file),
-                            selectionMode = selected.isNotEmpty(),
-                            onToggleSelect = {
-                                if (selected.contains(entry.file)) selected.remove(entry.file)
-                                else selected.add(entry.file)
-                            },
-                            showHidden = showHidden,
-                            actions = rowActions(entry),
-                            onPill = { pillEntry = it }
-                        )
+                    if (viewMode == ViewMode.GRID) {
+                        itemsIndexed(
+                            sectionEntries.chunked(3),
+                            key = { index, _ ->
+                                dragSelectKey(offset + index * 3)
+                            }
+                        ) { _, rowEntries ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                for (entry in rowEntries) {
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        RecentGridCell(
+                                            entry = entry,
+                                            isSelected = selected.contains(entry.file),
+                                            selectionMode = selected.isNotEmpty(),
+                                            onToggleSelect = {
+                                                if (selected.contains(entry.file)) selected.remove(entry.file)
+                                                else selected.add(entry.file)
+                                            },
+                                            actions = rowActions(entry),
+                                            onPill = { pillEntry = it }
+                                        )
+                                    }
+                                }
+                                repeat(3 - rowEntries.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    } else {
+                        itemsIndexed(
+                            sectionEntries,
+                            key = { index, _ -> dragSelectKey(offset + index) }
+                        ) { _, entry ->
+                            RecentRow(
+                                entry = entry,
+                                isSelected = selected.contains(entry.file),
+                                selectionMode = selected.isNotEmpty(),
+                                onToggleSelect = {
+                                    if (selected.contains(entry.file)) selected.remove(entry.file)
+                                    else selected.add(entry.file)
+                                },
+                                actions = rowActions(entry),
+                                onPill = { pillEntry = it }
+                            )
+                        }
                     }
                 }
             }
@@ -621,7 +734,7 @@ fun RecentScreen(
                 FloatingSelectionBar(
                     count = selected.size,
                     onSelectAll = {
-                        shownEntries.forEach { if (!selected.contains(it.file)) selected.add(it.file) }
+                        displayEntries.forEach { if (!selected.contains(it.file)) selected.add(it.file) }
                     },
                     onCopy = {
                         clipboard = selected.toList(); clipboardMove = false
@@ -662,7 +775,7 @@ fun RecentScreen(
 
     // V1.0.9: Compare picker from Recent list.
     compareFirst?.let { first ->
-        val candidates = shownEntries.filter {
+        val candidates = displayEntries.filter {
             !it.isDirectory && it.file.absolutePath != first.absolutePath
         }
         AlertDialog(
@@ -863,19 +976,321 @@ fun RecentScreen(
 }
 
 /**
- * Last-known Recent lists for this process, keyed by (sort,
- * showHidden) — the only inputs the Recent load depends on. An
+ * Last-known Recent lists for this process, keyed by
+ * showHidden — the only input the Recent load depends on
+ * (V1.5.12: always newest-first timeline). An
  * object so it survives Recent leaving composition on tab
  * switches. Main-thread access only, like BrowseEntriesCache.
  */
 private object RecentEntriesCache {
-    private val cache = linkedMapOf<Pair<SortOrder, Boolean>, List<FileEntry>>()
+    private val cache = linkedMapOf<Boolean, List<FileEntry>>()
 
-    fun get(key: Pair<SortOrder, Boolean>): List<FileEntry>? = cache[key]
+    fun get(key: Boolean): List<FileEntry>? = cache[key]
 
-    fun put(key: Pair<SortOrder, Boolean>, entries: List<FileEntry>) {
+    fun put(key: Boolean, entries: List<FileEntry>) {
         cache[key] = entries
     }
 
     fun clear() = cache.clear()
+}
+
+/** V1.5.12 Recent filter chips. */
+private enum class RecentFilter(val label: String) {
+    ALL("All"),
+    IMAGES("Images"),
+    VIDEOS("Videos"),
+    AUDIO("Audio"),
+    DOCS("Docs"),
+    DOWNLOADS("Downloads")
+}
+
+private val RECENT_IMAGE_EXT = setOf(
+    "jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "bmp",
+    "avif", "svg", "ico", "tif", "tiff", "dng"
+)
+private val RECENT_VIDEO_EXT = setOf(
+    "mp4", "mkv", "webm", "mov", "avi", "3gp", "3gpp", "m4v",
+    "mpg", "mpeg", "wmv", "flv", "ts", "m2ts"
+)
+private val RECENT_AUDIO_EXT = setOf(
+    "mp3", "flac", "wav", "ogg", "m4a", "aac", "opus", "wma",
+    "amr", "aiff", "aif", "mid", "midi", "mka", "weba", "caf"
+)
+private val RECENT_DOC_EXT = setOf(
+    "pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "odt",
+    "ods", "odp", "rtf", "epub", "txt", "md", "csv"
+)
+
+private fun recentMatches(entry: FileEntry, filter: RecentFilter): Boolean =
+    when (filter) {
+        RecentFilter.ALL -> true
+        RecentFilter.IMAGES -> entry.extension in RECENT_IMAGE_EXT
+        RecentFilter.VIDEOS -> entry.extension in RECENT_VIDEO_EXT
+        RecentFilter.AUDIO -> entry.extension in RECENT_AUDIO_EXT
+        RecentFilter.DOCS -> entry.extension in RECENT_DOC_EXT
+        RecentFilter.DOWNLOADS -> {
+            val path = entry.file.absolutePath
+            "/Download/" in path || path.endsWith("/Download")
+        }
+    }
+
+/**
+ * Timeline sections, newest first inside each: Today /
+ * Yesterday / This week (last 7 days) / Earlier. Calendar-day
+ * boundaries, so "Today" means since local midnight, not the
+ * last 24 hours. Future timestamps (clock skew) read Today.
+ */
+private fun recentSections(
+    entries: List<FileEntry>
+): List<Pair<String, List<FileEntry>>> {
+    if (entries.isEmpty()) return emptyList()
+    val cal = Calendar.getInstance()
+    cal.set(Calendar.HOUR_OF_DAY, 0)
+    cal.set(Calendar.MINUTE, 0)
+    cal.set(Calendar.SECOND, 0)
+    cal.set(Calendar.MILLISECOND, 0)
+    val todayStart = cal.timeInMillis
+    val dayMs = 24L * 60 * 60 * 1000
+    val yesterdayStart = todayStart - dayMs
+    val weekStart = todayStart - 6 * dayMs
+    val today = mutableListOf<FileEntry>()
+    val yesterday = mutableListOf<FileEntry>()
+    val week = mutableListOf<FileEntry>()
+    val earlier = mutableListOf<FileEntry>()
+    for (entry in entries) {
+        when {
+            entry.lastModified >= todayStart -> today += entry
+            entry.lastModified >= yesterdayStart -> yesterday += entry
+            entry.lastModified >= weekStart -> week += entry
+            else -> earlier += entry
+        }
+    }
+    return listOf(
+        "Today" to today,
+        "Yesterday" to yesterday,
+        "This week" to week,
+        "Earlier" to earlier
+    ).filter { it.second.isNotEmpty() }
+}
+
+/** Video durations for Recent badges, path -> ms (null = unknown). */
+private object RecentDurationCache {
+    private const val MAX_ENTRIES = 120
+    private val cache = LinkedHashMap<String, Long?>()
+
+    @Synchronized
+    fun get(path: String): Long?? =
+        if (cache.containsKey(path)) cache[path] else null
+
+    @Synchronized
+    fun has(path: String): Boolean = cache.containsKey(path)
+
+    @Synchronized
+    fun put(path: String, durationMs: Long?) {
+        cache[path] = durationMs
+        while (cache.size > MAX_ENTRIES) {
+            cache.remove(cache.keys.first())
+        }
+    }
+}
+
+private fun loadVideoDurationMs(file: File): Long? {
+    val retriever = try {
+        MediaMetadataRetriever()
+    } catch (_: Throwable) {
+        return null
+    }
+    return try {
+        retriever.setDataSource(file.absolutePath)
+        retriever.extractMetadata(
+            MediaMetadataRetriever.METADATA_KEY_DURATION
+        )?.toLongOrNull()?.takeIf { it > 0 }
+    } catch (_: Throwable) {
+        null
+    } finally {
+        try {
+            retriever.release()
+        } catch (_: Throwable) {
+        }
+    }
+}
+
+private fun formatDurationBadge(durationMs: Long): String {
+    val totalSeconds = durationMs / 1000
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
+    val seconds = totalSeconds % 60
+    return if (hours > 0) {
+        "%d:%02d:%02d".format(hours, minutes, seconds)
+    } else {
+        "%d:%02d".format(minutes, seconds)
+    }
+}
+
+/**
+ * Big Recent visual: shared thumbnail/artwork/icon rendering
+ * (cached, capped) at timeline size, plus a video duration
+ * badge bottom-start (the play badge stays bottom-end).
+ */
+@Composable
+private fun RecentVisual(entry: FileEntry, size: androidx.compose.ui.unit.Dp) {
+    Box(modifier = Modifier.size(size)) {
+        FileLeadingVisual(entry, size = size)
+        if (entry.extension in RECENT_VIDEO_EXT) {
+            val path = entry.file.absolutePath
+            val durationMs by produceState<Long?>(
+                initialValue = RecentDurationCache.get(path),
+                key1 = path
+            ) {
+                if (!RecentDurationCache.has(path)) {
+                    val loaded = withContext(Dispatchers.IO) {
+                        loadVideoDurationMs(entry.file)
+                    }
+                    RecentDurationCache.put(path, loaded)
+                    value = loaded
+                }
+            }
+            durationMs?.let { ms ->
+                Text(
+                    formatDurationBadge(ms),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(4.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color.Black.copy(alpha = 0.65f))
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                )
+            }
+        }
+    }
+}
+
+/** Recent timeline list row: 64dp visual, name, size + time. */
+@Composable
+private fun RecentRow(
+    entry: FileEntry,
+    isSelected: Boolean,
+    selectionMode: Boolean,
+    onToggleSelect: () -> Unit,
+    actions: RowActions,
+    onPill: (FileEntry) -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(
+                onClick = {
+                    if (selectionMode) onToggleSelect()
+                    else actions.onOpen()
+                }
+            )
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(
+                start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp
+            )
+        ) {
+            if (selectionMode) {
+                RoundCheckbox(
+                    checked = isSelected,
+                    onCheckedChange = { onToggleSelect() }
+                )
+            }
+            RecentVisual(entry, 64.dp)
+            Column(
+                modifier = Modifier.weight(1f).padding(start = 12.dp)
+            ) {
+                Text(
+                    entry.name,
+                    style = MaterialTheme.typography.bodyLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    "${entry.sizeText} • ${entry.relativeDateText}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (!selectionMode) {
+                IconButton(onClick = { onPill(entry) }) {
+                    Icon(
+                        Icons.Filled.MoreVert,
+                        contentDescription = "More options for ${entry.name}"
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Recent timeline grid cell: 96dp visual is the card. */
+@Composable
+private fun RecentGridCell(
+    entry: FileEntry,
+    isSelected: Boolean,
+    selectionMode: Boolean,
+    onToggleSelect: () -> Unit,
+    actions: RowActions,
+    onPill: (FileEntry) -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(
+                onClick = {
+                    if (selectionMode) onToggleSelect()
+                    else actions.onOpen()
+                }
+            )
+    ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = 8.dp, end = 8.dp,
+                        top = 14.dp, bottom = 12.dp
+                    )
+            ) {
+                RecentVisual(entry, 96.dp)
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    entry.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+                Text(
+                    "${entry.sizeText} • ${entry.relativeDateText}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (selectionMode) {
+                RoundCheckbox(
+                    checked = isSelected,
+                    onCheckedChange = { onToggleSelect() },
+                    modifier = Modifier.align(Alignment.TopStart)
+                )
+            } else {
+                IconButton(
+                    onClick = { onPill(entry) },
+                    modifier = Modifier.align(Alignment.TopEnd)
+                ) {
+                    Icon(
+                        Icons.Filled.MoreVert,
+                        contentDescription = "More options for ${entry.name}"
+                    )
+                }
+            }
+        }
+    }
 }

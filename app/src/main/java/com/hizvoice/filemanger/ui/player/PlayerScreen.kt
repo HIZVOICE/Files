@@ -296,7 +296,12 @@ fun PlayerScreen(
     // owns the action + expiry; this screen only renders it.
     undoAvailable: Boolean = false,
     undoDescription: String = "Undo",
-    onUndo: () -> Unit = {}
+    onUndo: () -> Unit = {},
+    // V1.5.12: reopened from the media notification. Adopt the
+    // service queue exactly as it is: same item, same position,
+    // paused stays paused (Play resumes), playing keeps playing.
+    // A normal list tap keeps the old open-and-play behaviour.
+    resumeExistingPlayback: Boolean = false
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -508,8 +513,18 @@ fun PlayerScreen(
             p.getMediaItemAt(it).mediaId
         }
         if (existingIds == queuePaths) {
+            val wasPlaying = p.isPlaying || p.playWhenReady
             currentIndex = p.currentMediaItemIndex
-            if (p.currentMediaItemIndex != targetIndex ||
+            if (resumeExistingPlayback &&
+                p.currentMediaItemIndex == targetIndex
+            ) {
+                // Notification return: no seek, no restart, no
+                // forced play. prepare() only rebinds a surface
+                // after an error; a paused video stays paused
+                // on its frame until Play is tapped.
+                fileError = null
+                if (p.playerError != null) p.prepare()
+            } else if (p.currentMediaItemIndex != targetIndex ||
                 p.playerError != null
             ) {
                 // Manual selection (or re-opening after a
@@ -528,7 +543,9 @@ fun PlayerScreen(
                 }
                 p.prepare()
             }
-            p.play()
+            // Notification return preserves the transport state;
+            // every other open plays, as before.
+            if (!resumeExistingPlayback || wasPlaying) p.play()
         } else {
             val items = withContext(Dispatchers.IO) {
                 effectiveQueue.mapIndexed { index, file ->

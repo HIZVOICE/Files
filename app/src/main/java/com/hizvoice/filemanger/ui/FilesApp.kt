@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.hizvoice.filemanger.data.Permissions
+import com.hizvoice.filemanger.media.PlaybackService
 import com.hizvoice.filemanger.data.ThemeMode
 import com.hizvoice.filemanger.data.TrashRepository
 import com.hizvoice.filemanger.ui.browse.BrowseScreen
@@ -110,6 +111,9 @@ fun FilesApp(
     // TASK-C: home-screen shortcut request (path to nonce).
     openPathRequest: Pair<String, Long>? = null,
     onOpenPathConsumed: () -> Unit = {},
+    // V1.5.12: media-notification tap nonce (see MainActivity).
+    openPlayerRequest: Long? = null,
+    onOpenPlayerConsumed: () -> Unit = {},
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     dynamicColor: Boolean = true,
     onThemeModeChange: (ThemeMode) -> Unit = {},
@@ -189,6 +193,9 @@ fun FilesApp(
     }
     // When the player was opened, for the stray-Back guard below.
     var mediaOpenedAtMs by remember { mutableStateOf(0L) }
+    // V1.5.12: true only for the player instance reopened from
+    // the media notification (adopt queue, preserve pause).
+    var mediaResumeExisting by remember { mutableStateOf(false) }
     var openPayloadFile by remember { mutableStateOf<File?>(null) }
     var installSplitFile by remember { mutableStateOf<File?>(null) }
     var openArchiveFile by remember { mutableStateOf<File?>(null) }
@@ -272,6 +279,7 @@ fun FilesApp(
         onPdf = { openPdfFile = it },
         onMedia = { file, queue ->
             mediaOpenedAtMs = System.currentTimeMillis()
+            mediaResumeExisting = false
             setOpenMedia(queue to file)
         },
         onPayload = { openPayloadFile = it },
@@ -377,6 +385,42 @@ fun FilesApp(
             browseJumpFile = target
         }
         onOpenPathConsumed()
+    }
+
+    // V1.5.12: media-notification tap -> current playing media.
+    // The service snapshot carries the live queue + current item;
+    // PlayerScreen adopts that exact queue (no restart, paused
+    // stays paused). No snapshot (process killed, queue empty,
+    // Vault playback) lands home gracefully — never a crash,
+    // never a Vault leak. Overlays above the player are cleared
+    // so the player is what the tap visibly opens; if the player
+    // is already open on this queue it simply comes forward.
+    LaunchedEffect(openPlayerRequest) {
+        if (openPlayerRequest == null) return@LaunchedEffect
+        val snapshot = PlaybackService.currentSnapshot()
+        if (snapshot != null) {
+            openTextFile = null; openPdfFile = null
+            openPayloadFile = null; installSplitFile = null
+            openArchiveFile = null; archiveParentApk = null
+            setOpenImage(null)
+            openStructuredFile = null; openHexFile = null
+            openDiff = null; openApkFile = null; openDbFile = null
+            openDevFile = null; openDexFile = null
+            openApkEditFile = null; openOfficeFile = null
+            openAxmlFile = null
+            systemPage = null; showSettings = false
+            showNetwork = false; showTools = false
+            openConnection = null
+            vaultMoveFiles = null
+            vaultMoveResultHandler = null
+            mediaOpenedAtMs = System.currentTimeMillis()
+            mediaResumeExisting = true
+            setOpenMedia(
+                snapshot.queuePaths.map { File(it) } to
+                    File(snapshot.currentPath)
+            )
+        }
+        onOpenPlayerConsumed()
     }
 
     // V1.5.3: computed before the Scaffold so the tab bar and
@@ -677,13 +721,18 @@ fun FilesApp(
         // explicit taps and are not guarded.
         BackHandler {
             if (System.currentTimeMillis() - mediaOpenedAtMs > 400) {
+                mediaResumeExisting = false
                 setOpenMedia(null)
             }
         }
         PlayerScreen(
             queue = media.first,
             startFile = media.second,
-            onBack = { setOpenMedia(null) },
+            resumeExistingPlayback = mediaResumeExisting,
+            onBack = {
+                mediaResumeExisting = false
+                setOpenMedia(null)
+            },
             onOpenSettings = { showSettings = true },
             onUndoSnackbar = { message, undo ->
                 showUndoSnackbar(message, undo)

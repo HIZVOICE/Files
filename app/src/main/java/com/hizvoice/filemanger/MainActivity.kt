@@ -16,6 +16,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.hizvoice.filemanger.crash.CrashLogger
 import com.hizvoice.filemanger.data.Settings
+import com.hizvoice.filemanger.media.PlaybackService
 import com.hizvoice.filemanger.system.HomeShortcuts
 import com.hizvoice.filemanger.ui.FilesApp
 import com.hizvoice.filemanger.ui.theme.FilesTheme
@@ -25,10 +26,25 @@ class MainActivity : FragmentActivity() {
     // file -> location). Nonce forces FilesApp to re-handle repeat
     // taps of the same shortcut while the app is already open.
     private var openPathRequest by mutableStateOf<Pair<String, Long>?>(null)
+    // V1.5.12: media-notification tap (PlaybackService
+    // ACTION_OPEN_PLAYER). Nonce forces FilesApp to re-handle
+    // repeat taps while the app is already open.
+    private var openPlayerRequest by mutableStateOf<Long?>(null)
+
+    private fun handleOpenPlayerIntent(intent: Intent?) {
+        if (intent?.action == PlaybackService.ACTION_OPEN_PLAYER ||
+            intent?.getBooleanExtra(
+                PlaybackService.EXTRA_OPEN_PLAYER, false
+            ) == true
+        ) {
+            openPlayerRequest = System.nanoTime()
+        }
+    }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handleOpenPlayerIntent(intent)
         HomeShortcuts.pathFromIntent(intent)?.let { path ->
             openPathRequest = path to System.nanoTime()
         }
@@ -40,6 +56,7 @@ class MainActivity : FragmentActivity() {
         // internally guarded and cannot break startup.
         CrashLogger.install(this)
         super.onCreate(savedInstanceState)
+        handleOpenPlayerIntent(intent)
         HomeShortcuts.pathFromIntent(intent)?.let { path ->
             openPathRequest = path to System.nanoTime()
         }
@@ -66,6 +83,8 @@ class MainActivity : FragmentActivity() {
                 FilesApp(
                     openPathRequest = openPathRequest,
                     onOpenPathConsumed = { openPathRequest = null },
+                    openPlayerRequest = openPlayerRequest,
+                    onOpenPlayerConsumed = { openPlayerRequest = null },
                     themeMode = themeMode,
                     dynamicColor = dynamicColor,
                     onThemeModeChange = { mode ->
