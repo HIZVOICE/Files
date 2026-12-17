@@ -62,6 +62,9 @@ jobs:
           if not fonts: raise SystemExit('no ttf/otf in MiSans package')
           def score(p, weight):
               n = p.name.lower(); path = str(p).lower(); s = 0
+              # 'bold' is a substring of semibold/demibold: exact weight only.
+              if weight == 'bold' and ('semibold' in n or 'demibold' in n): return -999
+              if weight == 'regular' and 'normal' in n: return -999
               if 'latin' in path: s += 50
               if p.suffix.lower() == '.ttf': s += 10
               if weight in n: s += 100
