@@ -1252,6 +1252,203 @@ fun BrowseScreen(
             }
         }
 
+        // V1.5.13 crash fix: SearchBar must NOT live inside a
+        // LazyColumn item. Expanded Material3 search measures its
+        // content with the item's unbounded height, overflowing
+        // Compose Constraints (height 661538247 crash on tap
+        // Search, V1.5.12). Pinned here in the Column, expanded
+        // search is bounded by the screen height.
+        SearchBar(
+            inputField = {
+                SearchBarDefaults.InputField(
+                    query = query,
+                    onQueryChange = { query = it },
+                    onSearch = { searchExpanded = false },
+                    expanded = searchExpanded,
+                    onExpandedChange = { searchExpanded = it },
+                    placeholder = { Text("Search files") },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = {
+                            query = ""
+                            pruneHistoryTopIfCurrent()
+                        }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    }
+                )
+            },
+            expanded = searchExpanded,
+            onExpandedChange = { searchExpanded = it },
+                // V1.5.4: expanded search is a full-screen
+                // overlay; its default container is
+                // surfaceContainerHigh, 94% alpha in Liquid
+                // Glass, so the list underneath bled through.
+                // Solid container, no alpha glass.
+            colors = SearchBarDefaults.colors(
+                containerColor = MaterialTheme.colorScheme
+                    .surfaceContainerHigh.copy(alpha = 1f)
+            ),
+            modifier = Modifier.fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            if (query.isBlank()) {
+                Text(
+                    "Type to search across storage",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(16.dp)
+                )
+            } else if (shownEntries.isEmpty()) {
+                    // Same rule as the main list: "Nothing here"
+                    // only after this query's load has landed;
+                    // a failed load says so instead of spinning.
+                Text(
+                    when {
+                        currentEntriesError != null -> currentEntriesError
+                        entriesLoaded -> "Nothing here"
+                        else -> "Loading…"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(16.dp)
+                )
+            } else {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    LazyColumn(
+                        state = searchListState,
+                        modifier = Modifier.fillMaxSize().dragSelectList(
+                            state = searchListState,
+                            totalCount = shownEntries.size,
+                            columns = if (viewMode == ViewMode.GRID) 3 else 1,
+                            horizontalPadding = 16.dp,
+                            isSelected = dragSelectIsSelected,
+                            onDragStart = { _, _ ->
+                                dragSnapshot = selected.toList()
+                            },
+                            onDragRange = onDragSelectRange
+                        ),
+                            // V1.5.4: same >= tab-bar bottom
+                            // clearance as the main list.
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                            start = 16.dp, end = 16.dp, top = 8.dp,
+                            bottom = if (selected.isNotEmpty()) 92.dp else 72.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (viewMode == ViewMode.GRID) {
+                            itemsIndexed(
+                                shownEntries.chunked(3),
+                                key = { index, _ -> dragSelectKey(index * 3) }
+                            ) { _, rowEntries ->
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    for (entry in rowEntries) {
+                                            Box(modifier = Modifier.weight(1f)) {
+                                                FileGridCell(
+                                                    entry = entry,
+                                                    isSelected = selected.contains(entry.file),
+                                                    selectionMode = selected.isNotEmpty(),
+                                                    onToggleSelect = {
+                                                        if (selected.contains(entry.file)) selected.remove(entry.file)
+                                                        else selected.add(entry.file)
+                                                    },
+                                                    showHidden = showHidden,
+                                                    rootEnabled = rootEnabled,
+                                                    roots = roots,
+                                                    actions = rowActions(entry).copy(onOpen = {
+                                                        searchExpanded = false
+                                                        openEntry(entry)
+                                                    }),
+                                                    onPill = { pillEntry = it },
+                                                    highlighted = entry.file.absolutePath == highlightPath
+                                                )
+                                            }
+                                        }
+                                        repeat(3 - rowEntries.size) {
+                                            Spacer(modifier = Modifier.weight(1f))
+                                        }
+                                    }
+                                }
+                            } else {
+                                itemsIndexed(
+                                    shownEntries,
+                                    key = { index, _ -> dragSelectKey(index) }
+                                ) { _, entry ->
+                                    FileRow(
+                                        entry = entry,
+                                        isSelected = selected.contains(entry.file),
+                                        selectionMode = selected.isNotEmpty(),
+                                        onToggleSelect = {
+                                            if (selected.contains(entry.file)) selected.remove(entry.file)
+                                            else selected.add(entry.file)
+                                        },
+                                        showHidden = showHidden, rootEnabled = rootEnabled, roots = roots,
+                                        actions = rowActions(entry).copy(onOpen = {
+                                            searchExpanded = false
+                                            openEntry(entry)
+                                        }),
+                                        onPill = { pillEntry = it }
+                                    )
+                                }
+                            }
+                        }
+                        if (selectionBarOffset < 96.dp) {
+                            FloatingSelectionBar(
+                                showCountBadge = false,
+                                count = selected.size,
+                                onSelectAll = {
+                                    shownEntries.forEach {
+                                        if (!selected.contains(it.file)) selected.add(it.file)
+                                    }
+                                },
+                                onCopy = {
+                                    clipboard = selected.toList(); clipboardMove = false
+                                    selected.clear()
+                                    showMessage("Copied — open a folder and tap Paste")
+                                },
+                                onMove = {
+                                    clipboard = selected.toList(); clipboardMove = true
+                                    selected.clear()
+                                    showMessage("Move ready — open the destination and tap Paste")
+                                },
+                                onShare = { shareSmart(selected.toList()) },
+                                onDelete = { deleteTargets = selected.toList() },
+                                onClear = { selected.clear() },
+                                onTools = { showSelectionTools = true },
+                                onBookmark = { bookmarkSelected() },
+                                onMoveToVault = {
+                                    val targets = selected.toList()
+                                    selected.clear()
+                                    onMoveToVault(targets)
+                                },
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .offset(y = selectionBarOffset)
+                                    .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
+                            )
+                        }
+                        // V1.5.1: count badge above the
+                        // selection bar's right side (the New
+                        // folder FAB is hidden in search).
+                        if (selected.isNotEmpty()) {
+                            SelectionCountBadge(
+                                count = selected.size,
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(end = 16.dp, bottom = 72.dp)
+                            )
+                        }
+                        PillMenuOverlay(
+                            pillEntry = pillEntry,
+                            actionsFor = { rowActions(it) },
+                            onMore = { sheetEntry = it; pillEntry = null },
+                            onDismiss = { pillEntry = null },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+            }
+
         Box(modifier = Modifier.weight(1f)) {
         LazyColumn(
             state = listState,
@@ -1293,198 +1490,6 @@ fun BrowseScreen(
                                 onClick = { context.startActivity(Permissions.allFilesAccessIntent(context)) },
                                 modifier = Modifier.padding(top = 8.dp)
                             ) { Text("Grant access") }
-                        }
-                    }
-                }
-            }
-
-            item {
-                SearchBar(
-                    inputField = {
-                        SearchBarDefaults.InputField(
-                            query = query,
-                            onQueryChange = { query = it },
-                            onSearch = { searchExpanded = false },
-                            expanded = searchExpanded,
-                            onExpandedChange = { searchExpanded = it },
-                            placeholder = { Text("Search files") },
-                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                            trailingIcon = {
-                                if (query.isNotEmpty()) {
-                                    IconButton(onClick = {
-                                    query = ""
-                                    pruneHistoryTopIfCurrent()
-                                }) {
-                                        Icon(Icons.Filled.Close, contentDescription = "Clear search")
-                                    }
-                                }
-                            }
-                        )
-                    },
-                    expanded = searchExpanded,
-                    onExpandedChange = { searchExpanded = it },
-                    // V1.5.4: expanded search is a full-screen
-                    // overlay; its default container is
-                    // surfaceContainerHigh, 94% alpha in Liquid
-                    // Glass, so the list underneath bled through.
-                    // Solid container, no alpha glass.
-                    colors = SearchBarDefaults.colors(
-                        containerColor = MaterialTheme.colorScheme
-                            .surfaceContainerHigh.copy(alpha = 1f)
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    if (query.isBlank()) {
-                        Text(
-                            "Type to search across storage",
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(16.dp)
-                        )
-                    } else if (shownEntries.isEmpty()) {
-                        // Same rule as the main list: "Nothing here"
-                        // only after this query's load has landed;
-                        // a failed load says so instead of spinning.
-                        Text(
-                            when {
-                                currentEntriesError != null -> currentEntriesError
-                                entriesLoaded -> "Nothing here"
-                                else -> "Loading…"
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(16.dp)
-                        )
-                    } else {
-                        Box(modifier = Modifier.fillMaxSize()) {
-                            LazyColumn(
-                                state = searchListState,
-                                modifier = Modifier.fillMaxSize().dragSelectList(
-                                    state = searchListState,
-                                    totalCount = shownEntries.size,
-                                    columns = if (viewMode == ViewMode.GRID) 3 else 1,
-                                    horizontalPadding = 16.dp,
-                                    isSelected = dragSelectIsSelected,
-                                    onDragStart = { _, _ ->
-                                        dragSnapshot = selected.toList()
-                                    },
-                                    onDragRange = onDragSelectRange
-                                ),
-                                // V1.5.4: same >= tab-bar bottom
-                                // clearance as the main list.
-                                contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                                    start = 16.dp, end = 16.dp, top = 8.dp,
-                                    bottom = if (selected.isNotEmpty()) 92.dp else 72.dp
-                                ),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                if (viewMode == ViewMode.GRID) {
-                                    itemsIndexed(
-                                        shownEntries.chunked(3),
-                                        key = { index, _ -> dragSelectKey(index * 3) }
-                                    ) { _, rowEntries ->
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            for (entry in rowEntries) {
-                                                Box(modifier = Modifier.weight(1f)) {
-                                                    FileGridCell(
-                                                        entry = entry,
-                                                        isSelected = selected.contains(entry.file),
-                                                        selectionMode = selected.isNotEmpty(),
-                                                        onToggleSelect = {
-                                                            if (selected.contains(entry.file)) selected.remove(entry.file)
-                                                            else selected.add(entry.file)
-                                                        },
-                                                        showHidden = showHidden,
-                                                        rootEnabled = rootEnabled,
-                                                        roots = roots,
-                                                        actions = rowActions(entry).copy(onOpen = {
-                                                            searchExpanded = false
-                                                            openEntry(entry)
-                                                        }),
-                                                        onPill = { pillEntry = it },
-                                                        highlighted = entry.file.absolutePath == highlightPath
-                                                    )
-                                                }
-                                            }
-                                            repeat(3 - rowEntries.size) {
-                                                Spacer(modifier = Modifier.weight(1f))
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    itemsIndexed(
-                                        shownEntries,
-                                        key = { index, _ -> dragSelectKey(index) }
-                                    ) { _, entry ->
-                                        FileRow(
-                                            entry = entry,
-                                            isSelected = selected.contains(entry.file),
-                                            selectionMode = selected.isNotEmpty(),
-                                            onToggleSelect = {
-                                                if (selected.contains(entry.file)) selected.remove(entry.file)
-                                                else selected.add(entry.file)
-                                            },
-                                            showHidden = showHidden, rootEnabled = rootEnabled, roots = roots,
-                                            actions = rowActions(entry).copy(onOpen = {
-                                                searchExpanded = false
-                                                openEntry(entry)
-                                            }),
-                                            onPill = { pillEntry = it }
-                                        )
-                                    }
-                                }
-                            }
-                            if (selectionBarOffset < 96.dp) {
-                                FloatingSelectionBar(
-                                    showCountBadge = false,
-                                    count = selected.size,
-                                    onSelectAll = {
-                                        shownEntries.forEach {
-                                            if (!selected.contains(it.file)) selected.add(it.file)
-                                        }
-                                    },
-                                    onCopy = {
-                                        clipboard = selected.toList(); clipboardMove = false
-                                        selected.clear()
-                                        showMessage("Copied — open a folder and tap Paste")
-                                    },
-                                    onMove = {
-                                        clipboard = selected.toList(); clipboardMove = true
-                                        selected.clear()
-                                        showMessage("Move ready — open the destination and tap Paste")
-                                    },
-                                    onShare = { shareSmart(selected.toList()) },
-                                    onDelete = { deleteTargets = selected.toList() },
-                                    onClear = { selected.clear() },
-                                    onTools = { showSelectionTools = true },
-                                    onBookmark = { bookmarkSelected() },
-                                    onMoveToVault = {
-                                        val targets = selected.toList()
-                                        selected.clear()
-                                        onMoveToVault(targets)
-                                    },
-                                    modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .offset(y = selectionBarOffset)
-                                        .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
-                                )
-                            }
-                            // V1.5.1: count badge above the
-                            // selection bar's right side (the New
-                            // folder FAB is hidden in search).
-                            if (selected.isNotEmpty()) {
-                                SelectionCountBadge(
-                                    count = selected.size,
-                                    modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .padding(end = 16.dp, bottom = 72.dp)
-                                )
-                            }
-                            PillMenuOverlay(
-                                pillEntry = pillEntry,
-                                actionsFor = { rowActions(it) },
-                                onMore = { sheetEntry = it; pillEntry = null },
-                                onDismiss = { pillEntry = null },
-                                modifier = Modifier.fillMaxSize()
-                            )
                         }
                     }
                 }

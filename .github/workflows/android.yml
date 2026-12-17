@@ -167,6 +167,7 @@ jobs:
 
           ## What's new in ${VERSION}
           - Recent no longer shows anything from the Android folder (WhatsApp media under Android/media/... was flooding Recent with small pictures). Browse, Categories and Search still find those files.
+          - Fixed a crash when tapping Search (expanded search was measured with unbounded height inside the file list).
           - In-app update checker: Settings → About → Check for updates reads GitHub Releases, downloads the new APK in-app with progress, then opens the Android installer.
           - First public release. Files has matured and is usable.
 
