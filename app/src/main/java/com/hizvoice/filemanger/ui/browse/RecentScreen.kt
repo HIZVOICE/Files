@@ -120,7 +120,7 @@ import kotlinx.coroutines.withContext
  * refresh (MediaStore content observer + refresh on resume, so a
  * new screenshot/download appears without restarting the app).
  * Bounded query: latest 300 files (MediaStore, File-walk
- * fallback), hidden rules + 1 KB floor preserved, Vault temps
+ * fallback), hidden rules + 1 MB floor (V1.5.14), Vault temps
  * never listed. Same actions / multi-select / drag-select /
  * clipboard / player queue as Browse; Paste lands in internal
  * storage root and says so.
@@ -303,7 +303,7 @@ fun RecentScreen(
     }
 
     // V1.0: hidden files off by default (Settings toggle reveals them);
-    // Recent also applies the 1 KB floor inside both repositories.
+    // Recent also applies the 1 MB floor inside both repositories.
     val showHidden = remember { Settings.showHidden(context) }
     val entriesKey = showHidden
     val cachedEntries = RecentEntriesCache.get(entriesKey)

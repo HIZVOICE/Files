@@ -166,17 +166,16 @@ jobs:
           Files ${VERSION} — open-source Android file manager by Hizvoice.
 
           ## What's new in ${VERSION}
-          - Recent no longer shows anything from the Android folder (WhatsApp media under Android/media/... was flooding Recent with small pictures). Browse, Categories and Search still find those files.
-          - Fixed a crash when tapping Search (expanded search was measured with unbounded height inside the file list).
-          - In-app update checker: Settings → About → Check for updates reads GitHub Releases, downloads the new APK in-app with progress, then opens the Android installer.
-          - First public release. Files has matured and is usable.
+          - Recent now hides any file below 1 MB (1 MiB = 1,048,576 bytes). Small pictures were flooding Recent even outside the Android folder. Browse, Categories and Search still show small files.
+          - This release also tests the in-app update checker: on V1.5.13, Settings → About → Check for updates should offer this version, download it in-app and open the Android installer.
 
-          ## Also in this line (V1.5.12)
+          ## Also in this line
+          - Recent hides everything from the Android folder (WhatsApp media flood).
           - Tapping the media notification opens the current playing media in the player, without restarting it.
           - Recent rebuilt alive: Today / Yesterday / This week / Earlier thumbnail timeline, filter chips (All / Images / Videos / Audio / Docs / Downloads), live refresh when a screenshot or download lands.
 
           ## Install
-          Download ${ASSET} below and install it (allow install from your browser/file manager when Android asks). It installs over earlier Files builds — same signing key, no uninstall needed. arm64-v8a, Android 11+.
+          Download ${ASSET} below and install it (allow install from your browser/file manager when Android asks), or update in-app from V1.5.13. It installs over earlier Files builds — same signing key, no uninstall needed. arm64-v8a, Android 11+.
 
           SHA-256 (${ASSET}): ${SHA}
           EOF

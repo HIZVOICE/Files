@@ -123,8 +123,13 @@ data class StorageInfo(
 
 object FileRepository {
 
-    /** Recent ignores junk below this size (thumbnails, 0-byte markers). */
-    const val RECENT_MIN_BYTES = 1024L
+    /**
+     * V1.5.14: Recent hides any file below 1 MB (1 MiB = 1024*1024
+     * bytes) — small pictures flooded it even outside the Android
+     * folder. Supersedes the old 1 KB floor, Recent only; Browse,
+     * Categories, Search and the player still show small files.
+     */
+    const val RECENT_MIN_BYTES = 1024L * 1024L
 
     /**
      * V1.5.13: true when any path segment is an "Android" folder
@@ -219,8 +224,9 @@ object FileRepository {
     }
 
     /**
-     * Recent files under a root, newest first. Files under 1 KB and
-     * hidden files are excluded (V1.0); the trash never contributes.
+     * Recent files under a root, newest first. Files under 1 MB
+     * (1 MiB, V1.5.14) and hidden files are excluded; the trash
+     * never contributes.
      */
     fun recentFiles(root: File, limit: Int = 50, showHidden: Boolean = false): List<FileEntry> {
         val found = mutableListOf<FileEntry>()

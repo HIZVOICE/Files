@@ -18,7 +18,8 @@ import java.io.File
  * V1.0: hidden filtering at this surface too — rows whose path contains
  * a dot segment or lives under a .nomedia directory are excluded unless
  * the user enabled Settings → "Show hidden files". Recent also applies
- * the 1 KB size floor so thumbnail junk never lists.
+ * the 1 MB (1 MiB) size floor (V1.5.14) so small pictures
+ * never list.
  */
 object MediaStoreRepository {
 
