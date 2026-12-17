@@ -22,6 +22,11 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material3.Typography
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import com.hizvoice.filemanger.R
 
 // Material 3 Expressive — main UI style for Files.
 // All theming lives here in Kotlin. NO XML themes, NO XML layouts.
@@ -128,6 +133,39 @@ private fun liquidGlassBackdrop(dark: Boolean): Brush = if (dark) {
     )
 }
 
+// TEST variant (1.5.14-test-misans): MiSans Latin across UI typography.
+// Font files are fetched at CI build time from Xiaomi's official
+// MiSans download into res/font (never committed to this public repo:
+// MiSans licence allows embedding in apps with credit, but not
+// redistributing the font software itself). Monospace surfaces
+// (code/hex/terminal) keep FontFamily.Monospace explicitly.
+private val MiSansFamily = FontFamily(
+    Font(R.font.misans_regular, FontWeight.Normal),
+    Font(R.font.misans_medium, FontWeight.Medium),
+    Font(R.font.misans_semibold, FontWeight.SemiBold),
+    Font(R.font.misans_bold, FontWeight.Bold)
+)
+
+private val FilesTypography: Typography = Typography().let { d ->
+    Typography(
+        displayLarge = d.displayLarge.copy(fontFamily = MiSansFamily),
+        displayMedium = d.displayMedium.copy(fontFamily = MiSansFamily),
+        displaySmall = d.displaySmall.copy(fontFamily = MiSansFamily),
+        headlineLarge = d.headlineLarge.copy(fontFamily = MiSansFamily),
+        headlineMedium = d.headlineMedium.copy(fontFamily = MiSansFamily),
+        headlineSmall = d.headlineSmall.copy(fontFamily = MiSansFamily),
+        titleLarge = d.titleLarge.copy(fontFamily = MiSansFamily),
+        titleMedium = d.titleMedium.copy(fontFamily = MiSansFamily),
+        titleSmall = d.titleSmall.copy(fontFamily = MiSansFamily),
+        bodyLarge = d.bodyLarge.copy(fontFamily = MiSansFamily),
+        bodyMedium = d.bodyMedium.copy(fontFamily = MiSansFamily),
+        bodySmall = d.bodySmall.copy(fontFamily = MiSansFamily),
+        labelLarge = d.labelLarge.copy(fontFamily = MiSansFamily),
+        labelMedium = d.labelMedium.copy(fontFamily = MiSansFamily),
+        labelSmall = d.labelSmall.copy(fontFamily = MiSansFamily)
+    )
+}
+
 @Composable
 fun FilesTheme(
     themeMode: com.hizvoice.filemanger.data.ThemeMode =
@@ -191,7 +229,7 @@ fun FilesTheme(
             }
         }
     }
-    MaterialTheme(colorScheme = colorScheme) {
+    MaterialTheme(colorScheme = colorScheme, typography = FilesTypography) {
         if (liquidGlass) {
             // Aurora backdrop the frosted surfaces float over.
             Box(

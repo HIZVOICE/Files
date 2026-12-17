@@ -9,7 +9,7 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.hizvoice.filemanger"
+        applicationId = "com.hizvoice.filemanger.test"
         minSdk = 30
         targetSdk = 35
         // V1.0.6: NextLib FFmpeg native decoders ship per-ABI;
@@ -17,8 +17,8 @@ android {
         ndk {
             abiFilters += "arm64-v8a"
         }
-        versionCode = 39
-        versionName = "1.5.14"
+        versionCode = 3901
+        versionName = "1.5.14-test-misans"
     }
 
     // V1.3.0 fixed signing key (Hizvoice: uninstall before every

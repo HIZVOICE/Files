@@ -2,7 +2,7 @@ name: Build Files APK
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, test-misans-1.5.14 ]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -20,6 +20,79 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      # TEST branch only: fetch MiSans Latin from Xiaomi official
+      # download at build time. Font binaries are NEVER committed to
+      # this public repo (licence: embedding in apps allowed with
+      # credit; redistributing font software is not).
+      - name: Fetch MiSans Latin (official, build-time only)
+        run: |
+          set -euo pipefail
+          mkdir -p app/src/main/res/font /tmp/misans/extracted
+          cd /tmp/misans
+          ok=0
+          for url in \
+            "https://hyperos.mi.com/font-download/MiSans_Latin.zip" \
+            "https://hyperos.mi.com/font-download/MiSans.zip"; do
+            echo "trying $url"
+            if curl -fL --retry 2 --connect-timeout 20 -o misans.zip "$url"; then
+              echo "downloaded from $url"; ok=1; break
+            fi
+          done
+          if [ "$ok" != 1 ]; then echo "MiSans official download failed" >&2; exit 1; fi
+          ls -lh misans.zip; sha256sum misans.zip
+          unzip -l misans.zip | head -n 120 || true
+          unzip -o -q misans.zip -d extracted
+          find extracted -type f | head -n 120
+          python3 - <<'PY'
+          import os, re, shutil, zipfile, hashlib, pathlib
+          root = pathlib.Path('/tmp/misans/extracted')
+          # Expand any nested zips (packages sometimes nest format zips).
+          for _ in range(3):
+              nested = [p for p in root.rglob('*.zip')]
+              if not nested: break
+              for z in nested:
+                  try:
+                      with zipfile.ZipFile(z) as zf: zf.extractall(z.with_suffix(''))
+                  except Exception as e: print('nested zip skip', z, e)
+                  z.rename(str(z) + '.done')
+          fonts = [p for p in root.rglob('*') if p.is_file() and p.suffix.lower() in ('.ttf', '.otf')]
+          print('font candidates:', len(fonts))
+          for p in fonts: print(' ', p.relative_to(root), p.stat().st_size)
+          if not fonts: raise SystemExit('no ttf/otf in MiSans package')
+          def score(p, weight):
+              n = p.name.lower(); path = str(p).lower(); s = 0
+              if 'latin' in path: s += 50
+              if p.suffix.lower() == '.ttf': s += 10
+              if weight in n: s += 100
+              for bad in ('thin','light','heavy','black','extra','condensed','rounded','square','italic','vf','variable'):
+                  if bad in n: s -= 80
+              return s
+          wanted = {'regular': ('regular', 'normal'), 'medium': ('medium',),
+                    'semibold': ('semibold', 'demibold', 'semi'), 'bold': ('bold',)}
+          chosen = {}
+          for out, keys in wanted.items():
+              best = max(fonts, key=lambda p: max(score(p, k) for k in keys))
+              if max(score(best, k) for k in keys) >= 100:
+                  chosen[out] = best
+          if len(chosen) < 4:
+              vf = [p for p in fonts if 'vf' in p.name.lower() or 'variable' in str(p).lower()]
+              vf = sorted(vf, key=lambda p: ('latin' not in str(p).lower(), -p.stat().st_size))
+              print('static weights missing, VF fallback:', vf[:3])
+              if vf:
+                  for out in wanted: chosen.setdefault(out, vf[0])
+          if len(chosen) < 4:
+              raise SystemExit(f'could not pick 4 weights: {chosen}')
+          dest = pathlib.Path(os.environ['GITHUB_WORKSPACE']) / 'app/src/main/res/font'
+          dest.mkdir(parents=True, exist_ok=True)
+          for out, src in chosen.items():
+              d = dest / f'misans_{out}{src.suffix.lower()}'
+              shutil.copyfile(src, d)
+              h = hashlib.sha256(d.read_bytes()).hexdigest()
+              print(f'{d.name}: from {src.relative_to(root)} size={d.stat().st_size} sha256={h}')
+          PY
+          ls -lh "$GITHUB_WORKSPACE/app/src/main/res/font"
+          sha256sum "$GITHUB_WORKSPACE"/app/src/main/res/font/*
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4

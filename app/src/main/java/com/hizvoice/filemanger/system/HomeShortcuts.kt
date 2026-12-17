@@ -22,7 +22,7 @@ import java.io.File
  */
 object HomeShortcuts {
 
-    const val ACTION_OPEN_PATH = "com.hizvoice.filemanger.OPEN_PATH"
+    const val ACTION_OPEN_PATH = "com.hizvoice.filemanger.test.OPEN_PATH"
     const val EXTRA_OPEN_PATH = "open_path"
 
     fun requestPin(context: Context, file: File): String {
