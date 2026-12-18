@@ -144,6 +144,7 @@ import com.hizvoice.filemanger.data.FileCategory
 import com.hizvoice.filemanger.data.FileEntry
 import com.hizvoice.filemanger.data.FileRepository
 import com.hizvoice.filemanger.data.MediaStoreRepository
+import com.hizvoice.filemanger.data.MenuStyle
 import com.hizvoice.filemanger.data.Subcategories
 import com.hizvoice.filemanger.data.Permissions
 import com.hizvoice.filemanger.data.Settings
@@ -343,8 +344,12 @@ fun BrowseScreen(
             Settings.viewMode(context, viewContextKey, viewContextDefault)
         )
     }
-    var applyViewToAll by remember {
-        mutableStateOf(Settings.applyViewToAll(context))
+    // V1.5.19: Menu style quick switch in the top ⋮ sheet.
+    // Same persisted setting as Settings -> Menu style; Browse
+    // leaves composition while Settings is open, so this
+    // re-reads on return and the two stay in sync both ways.
+    var menuStyle by remember {
+        mutableStateOf(Settings.menuStyle(context))
     }
     // V1.0: hidden files off by default; Settings toggle reveals them.
     // Browse leaves composition while Settings is open, so this re-reads
@@ -1293,9 +1298,14 @@ fun BrowseScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 24.dp, vertical = 8.dp)
                 ) {
-                    // V1.4.3: Sort / View / Dev / Settings
-                    // (Dev tab is opt-in, default off — this
-                    // sheet is its unpinned entry point).
+                    // V1.5.19: Sort / Menu style / Dev (Dev tab
+                    // is opt-in, default off — this sheet is its
+                    // unpinned entry point). The old View section
+                    // (List / Grid / Apply view to all) is gone:
+                    // the List/Grid toggle icon already sits in
+                    // the top bar, so the sheet copies were pure
+                    // duplicates. Top-bar toggle + per-context
+                    // view persistence are untouched.
                     Text("Sort by", style = MaterialTheme.typography.titleMedium)
                     Spacer(modifier = Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1310,40 +1320,24 @@ fun BrowseScreen(
                         }
                     }
                     Spacer(modifier = Modifier.height(16.dp))
-                    Text("View", style = MaterialTheme.typography.titleMedium)
+                    Text("Menu style", style = MaterialTheme.typography.titleMedium)
                     Spacer(modifier = Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SortChip("List", viewMode == ViewMode.LIST) {
-                            viewMode = ViewMode.LIST
-                            Settings.setViewMode(
-                                context, viewContextKey, ViewMode.LIST
-                            )
-                            showTopSheet = false
+                        // Quick switch, same persisted setting as
+                        // Settings -> Menu style. Sheet stays open
+                        // so the tick state is visible, like
+                        // Pin Dev tab below; the next file menu
+                        // opened uses the new style.
+                        SortChip("Pill", menuStyle == MenuStyle.PILL) {
+                            menuStyle = MenuStyle.PILL
+                            Settings.setMenuStyle(context, MenuStyle.PILL)
                         }
-                        SortChip("Grid", viewMode == ViewMode.GRID) {
-                            viewMode = ViewMode.GRID
-                            Settings.setViewMode(
-                                context, viewContextKey, ViewMode.GRID
-                            )
-                            showTopSheet = false
+                        SortChip("Radial", menuStyle == MenuStyle.RADIAL) {
+                            menuStyle = MenuStyle.RADIAL
+                            Settings.setMenuStyle(context, MenuStyle.RADIAL)
                         }
                         SortChip("Settings", false) {
                             showTopSheet = false; onOpenSettings()
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        // V1.4.3 tick (persisted, default off):
-                        // while ticked, any List/Grid toggle on
-                        // any screen applies to every context;
-                        // unticked, each context remembers its
-                        // own. Sheet stays open so the tick state
-                        // is visible, like Pin Dev tab below.
-                        SortChip("Apply view to all", applyViewToAll) {
-                            applyViewToAll = !applyViewToAll
-                            Settings.setApplyViewToAll(
-                                context, applyViewToAll
-                            )
                         }
                     }
                     Spacer(modifier = Modifier.height(16.dp))

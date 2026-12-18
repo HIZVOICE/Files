@@ -13,6 +13,16 @@ else's app. Copy *features / ideas* only, reimplement them your way.
 - **Min SDK:** 30 (Android 11+), **Target SDK:** 35, **Compile SDK:** 35
 - **UI style:** Material 3 Expressive (dynamic colour on Android 12+)
 
+## Updates (V1.5.19)
+
+- Top ⋮ sheet cleaned up: the duplicate View options
+  (List / Grid / Apply view to all) are removed — the
+  List/Grid toggle icon already sits in the top bar, and
+  per-context view choices still persist.
+- Menu style Pill / Radial quick switch added to the sheet
+  (same setting as Settings -> Menu style, in sync both
+  ways), with Settings beside it. Sort by and Dev stay.
+
 ## Updates (V1.5.18)
 
 - Radial menu shrunk ~30% (smaller circles, tighter ring,
