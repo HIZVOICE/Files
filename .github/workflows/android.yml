@@ -166,16 +166,14 @@ jobs:
           Files ${VERSION} — open-source Android file manager by Hizvoice.
 
           ## What's new in ${VERSION}
-          - Tabs are now Recent | Browse | Clean, and the app still opens on Browse because of the categories.
-          - Folder swipe-back: swipe from the left edge inside a folder and the screen follows your finger, previous screen underneath; release to go back or cancel. Folders only — the player is untouched.
-          - Delete now talks to you: moving to Trash, permanent delete and Restore show progress (count, current file, size), a completion message, Undo after moving to Trash, and any failures are listed by name instead of files silently vanishing.
-          - Category tiles can be rearranged: long-press a tile on Browse home and drag it to its new place. The order is saved; reset it in Settings.
-          - Update notes in Settings now render as clean headings and bullets, no raw markdown symbols.
+          - Fix: long-pressing a category tile on Browse home now lifts it and drag rearrange works. In 1.5.15 the long-press did nothing. Tap still opens the category, the order is saved, and reset lives in Settings.
 
           ## Also in this line
+          - Tabs are Recent | Browse | Clean, and the app opens on Browse because of the categories.
+          - Folder swipe-back from the left edge, folders only — the player is untouched.
+          - Delete, permanent delete and Restore show progress (count, current file, size), completion, Undo after moving to Trash, and failures listed by name.
           - Recent hides everything from the Android folder (WhatsApp media flood) and any file below 1 MB.
           - Tapping the media notification opens the current playing media in the player, without restarting it.
-          - Recent rebuilt alive: Today / Yesterday / This week / Earlier thumbnail timeline, filter chips, live refresh.
 
           ## Install
           Download ${ASSET} below and install it (allow install from your browser/file manager when Android asks), or update in-app from V1.5.13+. It installs over earlier Files builds — same signing key, no uninstall needed. arm64-v8a, Android 11+.
