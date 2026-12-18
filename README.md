@@ -13,6 +13,13 @@ else's app. Copy *features / ideas* only, reimplement them your way.
 - **Min SDK:** 30 (Android 11+), **Target SDK:** 35, **Compile SDK:** 35
 - **UI style:** Material 3 Expressive (dynamic colour on Android 12+)
 
+## Updates (V1.5.16)
+
+- Fix: long-pressing a category tile now lifts it and drag
+  rearrange works (V1.5.15 long-press did nothing — the tap
+  handler consumed the long-press before the drag could arm).
+  Tap still opens, order still persists, reset in Settings.
+
 ## Updates (V1.5.15)
 
 - Tabs: Recent | Browse | Clean (app opens on Browse). Folder-only

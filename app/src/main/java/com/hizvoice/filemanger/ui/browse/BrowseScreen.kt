@@ -16,9 +16,9 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -77,6 +77,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.FilterChip
@@ -120,7 +121,11 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -129,6 +134,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.Lifecycle
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
@@ -2765,11 +2771,19 @@ private fun CategoryGrid(
     // V1.5.15 (Hizvoice): long-press a tile and drag to
     // rearrange the grid; order persists (Settings +
     // CategoryOrder) across restarts, reset lives in Settings.
-    // Normal tap still opens; the drag detector only arms
-    // after a long press, so list scrolling is untouched, and
-    // category tiles carry no drag-select key, so file
-    // drag-select never sees this gesture. Fixed-height tiles
-    // (104dp, V1.5.1) keep the cell math exact.
+    // V1.5.16 fix (phone-proven: long-press did nothing): ONE
+    // custom gesture detector per tile owns tap, scroll-abort
+    // and long-press drag. V1.5.15 stacked combinedClickable
+    // (onLongClick = {}) on detectDragGesturesAfterLongPress;
+    // combinedClickable consumed the long-press, so the drag
+    // detector never armed. The detector is also unkeyed and
+    // sits OUTSIDE graphicsLayer: keying it by tile id in
+    // unkeyed chunked rows cancelled it when a reorder swapped
+    // ids between slots, and pointer coordinates inside the
+    // translated layer would cancel the drag delta. Category
+    // tiles carry no drag-select key, so file drag-select
+    // never sees this gesture. Fixed-height tiles (104dp,
+    // V1.5.1) keep the cell math exact.
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
@@ -2781,6 +2795,7 @@ private fun CategoryGrid(
     // covers any same-composition reset path).
     val orderState by rememberUpdatedState(order)
     var draggingId by remember { mutableStateOf<String?>(null) }
+    var pressedId by remember { mutableStateOf<String?>(null) }
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
     var dragStartIndex by remember { mutableIntStateOf(0) }
     var gridWidthPx by remember { mutableIntStateOf(0) }
@@ -2838,9 +2853,223 @@ private fun CategoryGrid(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 rowIds.forEach { id ->
                     val isDragging = draggingId == id
+                    val isPressed = pressedId == id
+                    // Live values for the unkeyed detector below:
+                    // the slot composition survives reorders, so
+                    // it must read the tile currently shown here
+                    // and the current callbacks, never stale ones.
+                    val idState by rememberUpdatedState(id)
+                    val onOpenState by rememberUpdatedState(
+                        newValue = { openTile(id) }
+                    )
                     Card(
+                        colors = if (isDragging) {
+                            CardDefaults.cardColors(
+                                containerColor = MaterialTheme
+                                    .colorScheme.primaryContainer
+                            )
+                        } else {
+                            CardDefaults.cardColors()
+                        },
+                        border = if (isDragging) {
+                            BorderStroke(
+                                2.dp,
+                                MaterialTheme.colorScheme.primary
+                            )
+                        } else null,
+                        elevation = CardDefaults.cardElevation(
+                            defaultElevation =
+                                if (isDragging) 12.dp else 1.dp
+                        ),
                         modifier = Modifier.weight(1f).height(104.dp)
                             .zIndex(if (isDragging) 1f else 0f)
+                            .semantics {
+                                onClick {
+                                    onOpenState()
+                                    true
+                                }
+                            }
+                            // Single gesture owner (V1.5.16): tap
+                            // opens, move past slop before the
+                            // long-press timeout aborts untouched
+                            // (list scroll wins), holding lifts
+                            // the tile and drags it. Nothing is
+                            // consumed before the lift, so scroll
+                            // and drag-select behaviour is
+                            // unchanged; after the lift every
+                            // move/up is consumed so the list
+                            // cannot scroll and release cannot
+                            // open the tile.
+                            .pointerInput(Unit) {
+                                val touchSlop =
+                                    viewConfiguration.touchSlop
+                                val longPressMs = viewConfiguration
+                                    .longPressTimeoutMillis
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val down = awaitPointerEvent(
+                                            PointerEventPass.Initial
+                                        ).changes.firstOrNull {
+                                            it.changedToDown()
+                                        } ?: continue
+                                        val tileId = idState
+                                        val pointerId = down.id
+                                        val downPosition =
+                                            down.position
+                                        var lastPosition =
+                                            down.position
+                                        pressedId = tileId
+                                        // 1 = tap, 2 = scroll/abort,
+                                        // null = long-press fired.
+                                        val outcome =
+                                            withTimeoutOrNull(
+                                                longPressMs
+                                            ) {
+                                                while (true) {
+                                                    val event =
+                                                        awaitPointerEvent(
+                                                            PointerEventPass
+                                                                .Initial
+                                                        )
+                                                    val change = event
+                                                        .changes
+                                                        .firstOrNull {
+                                                            it.id ==
+                                                                pointerId
+                                                        } ?: continue
+                                                    lastPosition =
+                                                        change.position
+                                                    if (!change.pressed) {
+                                                        return@withTimeoutOrNull 1
+                                                    }
+                                                    if ((change.position -
+                                                            downPosition)
+                                                            .getDistance() >
+                                                        touchSlop
+                                                    ) {
+                                                        return@withTimeoutOrNull 2
+                                                    }
+                                                }
+                                                @Suppress("UNREACHABLE_CODE")
+                                                2
+                                            }
+                                        pressedId = null
+                                        when (outcome) {
+                                            1 -> {
+                                                onOpenState()
+                                                continue
+                                            }
+                                            2 -> continue
+                                        }
+                                        // Long-press: lift now, even
+                                        // before any movement.
+                                        draggingId = tileId
+                                        dragStartIndex =
+                                            orderState.indexOf(tileId)
+                                        dragOffset = Offset.Zero
+                                        haptic.performHapticFeedback(
+                                            HapticFeedbackType.LongPress
+                                        )
+                                        try {
+                                            while (true) {
+                                                val event =
+                                                    awaitPointerEvent(
+                                                        PointerEventPass
+                                                            .Initial
+                                                    )
+                                                val change = event
+                                                    .changes
+                                                    .firstOrNull {
+                                                        it.id ==
+                                                            pointerId
+                                                    } ?: continue
+                                                change.consume()
+                                                if (!change.pressed) {
+                                                    break
+                                                }
+                                                val dragAmount =
+                                                    change.position -
+                                                        lastPosition
+                                                lastPosition =
+                                                    change.position
+                                                dragOffset += dragAmount
+                                                if (cellWidthState > 0f) {
+                                                    val target =
+                                                        CategoryOrder
+                                                            .dragTargetIndex(
+                                                                startIndex =
+                                                                    dragStartIndex,
+                                                                dxCells =
+                                                                    dragOffset.x /
+                                                                        cellWidthState,
+                                                                dyCells =
+                                                                    dragOffset.y /
+                                                                        cellHeightPx,
+                                                                count =
+                                                                    orderState
+                                                                        .size
+                                                            )
+                                                    val current =
+                                                        orderState
+                                                            .indexOf(
+                                                                tileId
+                                                            )
+                                                    if (target !=
+                                                        current &&
+                                                        current >= 0
+                                                    ) {
+                                                        // Live reorder,
+                                                        // then
+                                                        // compensate
+                                                        // the visual
+                                                        // offset by
+                                                        // the cell
+                                                        // delta so
+                                                        // the tile
+                                                        // stays under
+                                                        // the finger.
+                                                        val colDelta =
+                                                            (target % 2) -
+                                                                (current % 2)
+                                                        val rowDelta =
+                                                            (target / 2) -
+                                                                (current / 2)
+                                                        order =
+                                                            CategoryOrder
+                                                                .move(
+                                                                    orderState,
+                                                                    tileId,
+                                                                    target
+                                                                )
+                                                        dragStartIndex =
+                                                            target
+                                                        dragOffset =
+                                                            Offset(
+                                                                dragOffset.x -
+                                                                    colDelta *
+                                                                    cellWidthState,
+                                                                dragOffset.y -
+                                                                    rowDelta *
+                                                                    cellHeightPx
+                                                            )
+                                                        haptic
+                                                            .performHapticFeedback(
+                                                                HapticFeedbackType
+                                                                    .TextHandleMove
+                                                            )
+                                                    }
+                                                }
+                                            }
+                                        } finally {
+                                            draggingId = null
+                                            dragOffset = Offset.Zero
+                                            Settings.setCategoryOrder(
+                                                context, orderState
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                             .graphicsLayer {
                                 if (isDragging) {
                                     translationX = dragOffset.x
@@ -2848,102 +3077,11 @@ private fun CategoryGrid(
                                     scaleX = 1.04f
                                     scaleY = 1.04f
                                     shadowElevation = 16f
+                                } else if (isPressed) {
+                                    scaleX = 0.98f
+                                    scaleY = 0.98f
                                 }
                             }
-                            .pointerInput(id) {
-                                detectDragGesturesAfterLongPress(
-                                    onDragStart = {
-                                        draggingId = id
-                                        dragStartIndex =
-                                            orderState.indexOf(id)
-                                        dragOffset = Offset.Zero
-                                        haptic.performHapticFeedback(
-                                            HapticFeedbackType.LongPress
-                                        )
-                                    },
-                                    onDragEnd = {
-                                        draggingId = null
-                                        dragOffset = Offset.Zero
-                                        Settings.setCategoryOrder(
-                                            context, orderState
-                                        )
-                                    },
-                                    onDragCancel = {
-                                        draggingId = null
-                                        dragOffset = Offset.Zero
-                                        Settings.setCategoryOrder(
-                                            context, orderState
-                                        )
-                                    },
-                                    onDrag = { change, dragAmount ->
-                                        change.consume()
-                                        dragOffset += dragAmount
-                                        if (cellWidthState > 0f) {
-                                            val target =
-                                                CategoryOrder
-                                                    .dragTargetIndex(
-                                                        startIndex =
-                                                            dragStartIndex,
-                                                        dxCells =
-                                                            dragOffset.x /
-                                                                cellWidthState,
-                                                        dyCells =
-                                                            dragOffset.y /
-                                                                cellHeightPx,
-                                                        count = orderState.size
-                                                    )
-                                            val current =
-                                                orderState.indexOf(id)
-                                            if (target != current &&
-                                                current >= 0
-                                            ) {
-                                                // Live reorder, then
-                                                // compensate the
-                                                // visual offset by
-                                                // the cell delta so
-                                                // the tile stays
-                                                // under the finger.
-                                                val colDelta =
-                                                    (target % 2) -
-                                                        (current % 2)
-                                                val rowDelta =
-                                                    (target / 2) -
-                                                        (current / 2)
-                                                order = CategoryOrder
-                                                    .move(
-                                                        orderState,
-                                                        id, target
-                                                    )
-                                                dragStartIndex = target
-                                                dragOffset = Offset(
-                                                    dragOffset.x -
-                                                        colDelta *
-                                                        cellWidthState,
-                                                    dragOffset.y -
-                                                        rowDelta *
-                                                        cellHeightPx
-                                                )
-                                                haptic
-                                                    .performHapticFeedback(
-                                                        HapticFeedbackType
-                                                            .TextHandleMove
-                                                    )
-                                            }
-                                        }
-                                    }
-                                )
-                            }
-                            .combinedClickable(
-                                onClick = {
-                                    if (draggingId == null) {
-                                        openTile(id)
-                                    }
-                                },
-                                // Long-press arms the drag above;
-                                // it must never also open the tile
-                                // on release.
-                                onLongClick = {}
-                            )
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
                             Icon(
