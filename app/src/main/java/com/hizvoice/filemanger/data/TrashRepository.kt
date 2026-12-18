@@ -47,7 +47,8 @@ object TrashRepository {
     private fun sanitize(value: String): String =
         value.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
 
-    private fun totalSize(file: File): Long {
+    /** Recursive size (0 for unreadable); progress totals use it. */
+    fun totalSize(file: File): Long {
         if (!file.isDirectory) return file.length()
         // Manual stack walk: walkTopDown can silently yield nothing
         // on unreadable subfolders, which read as a false 0 B.
@@ -172,26 +173,58 @@ object TrashRepository {
     }
 
     /** Moves [files] into the bin. Returns how many were trashed. */
-    fun moveToTrash(files: List<File>): Int {
-        if (files.isEmpty()) return 0
+    fun moveToTrash(files: List<File>): Int =
+        moveToTrashWithProgress(files) { _, _, _, _, _ -> }.first.size
+
+    /**
+     * V1.5.15: move-to-trash with per-item progress and named
+     * failures. Returns (trashed items for Undo, failed files).
+     * Progress reports the item about to move, then counts/bytes
+     * processed so far. Sizes are measured once up front so the
+     * byte total is stable while files disappear.
+     */
+    fun moveToTrashWithProgress(
+        files: List<File>,
+        onProgress: (String, Int, Int, Long, Long) -> Unit
+    ): Pair<List<TrashItem>, List<File>> {
+        if (files.isEmpty()) return emptyList<TrashItem>() to emptyList()
         trashDir().mkdirs()
         val items = readMeta()
-        var done = 0
+        val sizes = files.map { totalSize(it) }
+        val totalBytes = sizes.sum()
+        val trashed = mutableListOf<TrashItem>()
+        val failed = mutableListOf<File>()
+        var doneBytes = 0L
         var counter = 0
-        for (file in files) {
-            if (!file.exists()) continue
-            if (file.absolutePath.startsWith(trashDir().absolutePath)) continue
-            val id = "${System.currentTimeMillis()}_${counter++}__${sanitize(file.name)}"
-            val dest = File(trashDir(), id)
-            val size = totalSize(file)
-            val isDir = file.isDirectory
-            if (moveFile(file, dest)) {
-                items += TrashItem(id, dest, file.absolutePath, System.currentTimeMillis(), size, isDir)
-                done++
+        files.forEachIndexed { index, file ->
+            onProgress(file.name, index, files.size, doneBytes, totalBytes)
+            val size = sizes[index]
+            val moved = when {
+                !file.exists() -> false
+                file.absolutePath.startsWith(trashDir().absolutePath) -> false
+                else -> {
+                    val id = "${System.currentTimeMillis()}_${counter++}__${sanitize(file.name)}"
+                    val dest = File(trashDir(), id)
+                    val isDir = file.isDirectory
+                    if (moveFile(file, dest)) {
+                        val item = TrashItem(
+                            id, dest, file.absolutePath,
+                            System.currentTimeMillis(), size, isDir
+                        )
+                        items += item
+                        trashed += item
+                        true
+                    } else false
+                }
             }
+            if (!moved) failed += file
+            doneBytes += size
+            onProgress(
+                file.name, index + 1, files.size, doneBytes, totalBytes
+            )
         }
         writeMeta(items)
-        return done
+        return trashed to failed
     }
 
     /**
@@ -202,33 +235,61 @@ object TrashRepository {
      * permanent deletion instead.
      */
     fun moveToTrashRoot(files: List<File>): Pair<Int, List<File>> {
-        if (files.isEmpty()) return 0 to emptyList()
+        val (trashed, failed) =
+            moveToTrashRootWithProgress(files) { _, _, _, _, _ -> }
+        return trashed.size to failed
+    }
+
+    /** V1.5.15: root move-to-trash with progress; see
+     *  [moveToTrashWithProgress]. */
+    fun moveToTrashRootWithProgress(
+        files: List<File>,
+        onProgress: (String, Int, Int, Long, Long) -> Unit
+    ): Pair<List<TrashItem>, List<File>> {
+        if (files.isEmpty()) return emptyList<TrashItem>() to emptyList()
         trashDir().mkdirs()
         val items = readMeta()
-        var done = 0
-        var counter = 0
+        val sizes = files.map {
+            com.hizvoice.filemanger.root.RootShell
+                .totalSize(it.absolutePath)
+        }
+        val totalBytes = sizes.sum()
+        val trashed = mutableListOf<TrashItem>()
         val failed = mutableListOf<File>()
-        for (file in files) {
-            if (!com.hizvoice.filemanger.root.RootShell.exists(file.absolutePath)) {
-                failed += file
-                continue
+        var doneBytes = 0L
+        var counter = 0
+        files.forEachIndexed { index, file ->
+            onProgress(file.name, index, files.size, doneBytes, totalBytes)
+            val size = sizes[index]
+            var moved = false
+            if (com.hizvoice.filemanger.root.RootShell
+                    .exists(file.absolutePath)
+            ) {
+                val id = "${System.currentTimeMillis()}_r${counter++}__${sanitize(file.name)}"
+                val dest = File(trashDir(), id)
+                val isDir = com.hizvoice.filemanger.root.RootShell
+                    .isDirectory(file.absolutePath)
+                moved = com.hizvoice.filemanger.root.RootShell.move(
+                    file.absolutePath, dest.absolutePath,
+                    fixDestPerms = true
+                )
+                if (moved) {
+                    val item = TrashItem(
+                        id, dest, file.absolutePath,
+                        System.currentTimeMillis(), size, isDir
+                    )
+                    items += item
+                    trashed += item
+                }
             }
-            val id = "${System.currentTimeMillis()}_r${counter++}__${sanitize(file.name)}"
-            val dest = File(trashDir(), id)
-            val size = com.hizvoice.filemanger.root.RootShell.totalSize(file.absolutePath)
-            val isDir = com.hizvoice.filemanger.root.RootShell.isDirectory(file.absolutePath)
-            val moved = com.hizvoice.filemanger.root.RootShell.move(
-                file.absolutePath, dest.absolutePath, fixDestPerms = true
+            if (!moved) failed += file
+            doneBytes += size
+            onProgress(
+                file.name, index + 1, files.size, doneBytes, totalBytes
             )
-            if (moved) {
-                items += TrashItem(id, dest, file.absolutePath, System.currentTimeMillis(), size, isDir)
-                done++
-            } else {
-                failed += file
-            }
         }
         writeMeta(items)
-        return done to failed
+        return trashed to failed
     }
 
     fun list(): List<TrashItem> =
@@ -273,12 +334,118 @@ object TrashRepository {
         return ok
     }
 
-    fun emptyBin(): Int {
-        val items = readMeta()
+    fun emptyBin(): Int =
+        emptyBinWithProgress { _, _, _, _, _ -> }.first
+
+    /** V1.5.15: restore many with progress. Returns
+     *  (restored count, failed items). Metadata is rewritten
+     *  once at the end, like the batch trash moves. */
+    fun restoreWithProgress(
+        toRestore: List<TrashItem>,
+        onProgress: (String, Int, Int, Long, Long) -> Unit
+    ): Pair<Int, List<TrashItem>> {
+        if (toRestore.isEmpty()) return 0 to emptyList()
+        val totalBytes = toRestore.sumOf { it.sizeBytes }
+        var doneBytes = 0L
         var done = 0
-        items.forEach { if (it.trashedFile.deleteRecursively()) done++ }
-        writeMeta(emptyList())
-        return done
+        val failed = mutableListOf<TrashItem>()
+        val restoredIds = mutableSetOf<String>()
+        toRestore.forEachIndexed { index, item ->
+            onProgress(
+                item.name, index, toRestore.size, doneBytes, totalBytes
+            )
+            val original = File(item.originalPath)
+            val parent = original.parentFile
+            var ok = false
+            if (parent != null) {
+                parent.mkdirs()
+                ok = moveFile(
+                    item.trashedFile, uniqueDest(parent, original.name)
+                )
+            }
+            if (ok) {
+                done++
+                restoredIds += item.id
+            } else {
+                failed += item
+            }
+            doneBytes += item.sizeBytes
+            onProgress(
+                item.name, index + 1, toRestore.size,
+                doneBytes, totalBytes
+            )
+        }
+        if (restoredIds.isNotEmpty()) {
+            writeMeta(readMeta().filter { it.id !in restoredIds })
+        }
+        return done to failed
+    }
+
+    /** V1.5.15: permanent delete many with progress. Returns
+     *  (deleted count, failed items). Failed items keep their
+     *  metadata so they stay listed in the Trash. */
+    fun deleteForeverWithProgress(
+        toDelete: List<TrashItem>,
+        onProgress: (String, Int, Int, Long, Long) -> Unit
+    ): Pair<Int, List<TrashItem>> {
+        if (toDelete.isEmpty()) return 0 to emptyList()
+        val totalBytes = toDelete.sumOf { it.sizeBytes }
+        var doneBytes = 0L
+        var done = 0
+        val failed = mutableListOf<TrashItem>()
+        val deletedIds = mutableSetOf<String>()
+        toDelete.forEachIndexed { index, item ->
+            onProgress(
+                item.name, index, toDelete.size, doneBytes, totalBytes
+            )
+            if (item.trashedFile.deleteRecursively() ||
+                !item.trashedFile.exists()
+            ) {
+                done++
+                deletedIds += item.id
+            } else {
+                failed += item
+            }
+            doneBytes += item.sizeBytes
+            onProgress(
+                item.name, index + 1, toDelete.size,
+                doneBytes, totalBytes
+            )
+        }
+        if (deletedIds.isNotEmpty()) {
+            writeMeta(readMeta().filter { it.id !in deletedIds })
+        }
+        return done to failed
+    }
+
+    /** V1.5.15: empty the bin with progress. Returns
+     *  (deleted count, failed items); failures keep metadata
+     *  instead of the old wipe-everything write. */
+    fun emptyBinWithProgress(
+        onProgress: (String, Int, Int, Long, Long) -> Unit
+    ): Pair<Int, List<TrashItem>> {
+        val items = readMeta()
+        if (items.isEmpty()) return 0 to emptyList()
+        val totalBytes = items.sumOf { it.sizeBytes }
+        var doneBytes = 0L
+        var done = 0
+        val failed = mutableListOf<TrashItem>()
+        items.forEachIndexed { index, item ->
+            onProgress(item.name, index, items.size, doneBytes, totalBytes)
+            if (item.trashedFile.deleteRecursively() ||
+                !item.trashedFile.exists()
+            ) {
+                done++
+            } else {
+                failed += item
+            }
+            doneBytes += item.sizeBytes
+            onProgress(
+                item.name, index + 1, items.size, doneBytes, totalBytes
+            )
+        }
+        writeMeta(failed)
+        return done to failed
     }
 
     /** Removes entries older than the retention window. Run on app start. */

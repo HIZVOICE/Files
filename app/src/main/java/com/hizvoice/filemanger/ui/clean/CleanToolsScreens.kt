@@ -73,6 +73,8 @@ import com.hizvoice.filemanger.data.TrashRepository
 import com.hizvoice.filemanger.ui.browse.OpenHandlers
 import com.hizvoice.filemanger.ui.browse.openFile
 import com.hizvoice.filemanger.ui.components.FileLeadingVisual
+import com.hizvoice.filemanger.ui.components.OperationProgressDialog
+import com.hizvoice.filemanger.ui.components.rememberOperationProgress
 import com.hizvoice.filemanger.ui.components.ViewModeToggle
 import com.hizvoice.filemanger.ui.components.RoundCheckbox
 import com.hizvoice.filemanger.ui.components.dragSelectGrid
@@ -417,6 +419,8 @@ fun TrashScreen(
     var refreshKey by remember { mutableIntStateOf(0) }
     var items by remember { mutableStateOf<List<TrashItem>>(emptyList()) }
     var message by remember { mutableStateOf<String?>(null) }
+    // V1.5.15: restore/delete/empty progress.
+    val operationProgress = rememberOperationProgress()
     var confirmEmpty by remember { mutableStateOf(false) }
     var confirmDeleteSelected by remember { mutableStateOf(false) }
     val selected = remember { mutableStateListOf<String>() }
@@ -441,22 +445,46 @@ fun TrashScreen(
     val allSelected = items.isNotEmpty() && selected.size == items.size
 
     fun restoreSelected() {
+        val targets = selectedItems
         scope.launch {
-            val done = withContext(Dispatchers.IO) {
-                selectedItems.count { TrashRepository.restore(it) }
+            val (done, failed) = operationProgress.run(
+                title = "Restoring…",
+                totalItems = targets.size,
+                totalBytes = targets.sumOf { it.sizeBytes }
+            ) { report ->
+                withContext(Dispatchers.IO) {
+                    TrashRepository.restoreWithProgress(targets, report)
+                }
             }
-            message = "Restored $done item(s)"
+            operationProgress.finish(failed.map { it.name })
+            message = "Restored $done item(s)" +
+                if (failed.isNotEmpty()) {
+                    " — ${failed.size} failed"
+                } else ""
             selected.clear()
             refreshKey++
         }
     }
 
     fun deleteSelected() {
+        val targets = selectedItems
         scope.launch {
-            val done = withContext(Dispatchers.IO) {
-                selectedItems.count { TrashRepository.deleteForever(it) }
+            val (done, failed) = operationProgress.run(
+                title = "Deleting forever…",
+                totalItems = targets.size,
+                totalBytes = targets.sumOf { it.sizeBytes }
+            ) { report ->
+                withContext(Dispatchers.IO) {
+                    TrashRepository.deleteForeverWithProgress(
+                        targets, report
+                    )
+                }
             }
-            message = "Deleted $done item(s) forever"
+            operationProgress.finish(failed.map { it.name })
+            message = "Deleted $done item(s) forever" +
+                if (failed.isNotEmpty()) {
+                    " — ${failed.size} failed"
+                } else ""
             selected.clear()
             refreshKey++
         }
@@ -686,6 +714,8 @@ fun TrashScreen(
         }
     }
 
+    OperationProgressDialog(operationProgress)
+
     if (confirmEmpty) {
         AlertDialog(
             onDismissRequest = { confirmEmpty = false },
@@ -699,11 +729,22 @@ fun TrashScreen(
             confirmButton = {
                 TextButton(onClick = {
                     confirmEmpty = false
+                    val targets = items
                     scope.launch {
-                        val done = withContext(Dispatchers.IO) {
-                            TrashRepository.emptyBin()
+                        val (done, failed) = operationProgress.run(
+                            title = "Emptying Trash…",
+                            totalItems = targets.size,
+                            totalBytes = targets.sumOf { it.sizeBytes }
+                        ) { report ->
+                            withContext(Dispatchers.IO) {
+                                TrashRepository.emptyBinWithProgress(report)
+                            }
                         }
-                        message = "Emptied — $done item(s) deleted"
+                        operationProgress.finish(failed.map { it.name })
+                        message = "Emptied — $done item(s) deleted" +
+                            if (failed.isNotEmpty()) {
+                                " — ${failed.size} failed"
+                            } else ""
                         selected.clear()
                         refreshKey++
                     }
@@ -827,6 +868,8 @@ fun JunkScreen(
     val junkGridState = rememberLazyGridState()
     var dragSnapshot by remember { mutableStateOf<List<File>>(emptyList()) }
     var message by remember { mutableStateOf<String?>(null) }
+    // V1.5.15: move-to-trash progress.
+    val operationProgress = rememberOperationProgress()
     var viewMode by remember {
         mutableStateOf(
             Settings.viewMode(context, ViewContexts.JUNK, ViewMode.GRID)
@@ -847,6 +890,8 @@ fun JunkScreen(
     }
 
     if (CleanPreviewHost(preview)) return
+
+    OperationProgressDialog(operationProgress)
 
     menuJunk?.let { junk ->
         AlertDialog(
@@ -1004,12 +1049,38 @@ fun JunkScreen(
                         onClick = {
                             scope.launch {
                                 val targets = checked.toList()
-                                val done = withContext(Dispatchers.IO) {
-                                    TrashRepository.moveToTrash(targets)
+                                val totalBytes =
+                                    withContext(Dispatchers.IO) {
+                                        targets.sumOf {
+                                            TrashRepository.totalSize(it)
+                                        }
+                                    }
+                                val (trashedItems, failed) =
+                                    operationProgress.run(
+                                        title = "Moving to Trash…",
+                                        totalItems = targets.size,
+                                        totalBytes = totalBytes
+                                    ) { report ->
+                                        withContext(Dispatchers.IO) {
+                                            TrashRepository
+                                                .moveToTrashWithProgress(
+                                                    targets, report
+                                                )
+                                        }
+                                    }
+                                operationProgress.finish(
+                                    failed.map { it.name }
+                                )
+                                items = items.filter {
+                                    !targets.contains(it.file) ||
+                                        failed.contains(it.file)
                                 }
-                                items = items.filter { !targets.contains(it.file) }
                                 checked.clear()
-                                message = "Moved $done item(s) to the Trash"
+                                message = "Moved ${trashedItems.size} " +
+                                    "item(s) to the Trash" +
+                                    if (failed.isNotEmpty()) {
+                                        " — ${failed.size} failed"
+                                    } else ""
                             }
                         },
                         enabled = checked.isNotEmpty(),
@@ -1096,12 +1167,38 @@ fun JunkScreen(
                         onClick = {
                             scope.launch {
                                 val targets = checked.toList()
-                                val done = withContext(Dispatchers.IO) {
-                                    TrashRepository.moveToTrash(targets)
+                                val totalBytes =
+                                    withContext(Dispatchers.IO) {
+                                        targets.sumOf {
+                                            TrashRepository.totalSize(it)
+                                        }
+                                    }
+                                val (trashedItems, failed) =
+                                    operationProgress.run(
+                                        title = "Moving to Trash…",
+                                        totalItems = targets.size,
+                                        totalBytes = totalBytes
+                                    ) { report ->
+                                        withContext(Dispatchers.IO) {
+                                            TrashRepository
+                                                .moveToTrashWithProgress(
+                                                    targets, report
+                                                )
+                                        }
+                                    }
+                                operationProgress.finish(
+                                    failed.map { it.name }
+                                )
+                                items = items.filter {
+                                    !targets.contains(it.file) ||
+                                        failed.contains(it.file)
                                 }
-                                items = items.filter { !targets.contains(it.file) }
                                 checked.clear()
-                                message = "Moved $done item(s) to the Trash"
+                                message = "Moved ${trashedItems.size} " +
+                                    "item(s) to the Trash" +
+                                    if (failed.isNotEmpty()) {
+                                        " — ${failed.size} failed"
+                                    } else ""
                             }
                         },
                         enabled = checked.isNotEmpty(),
@@ -1128,6 +1225,8 @@ fun DuplicatesScreen(
     var groups by remember { mutableStateOf<List<DuplicateGroup>>(emptyList()) }
     val checked = remember { mutableStateListOf<File>() }
     var message by remember { mutableStateOf<String?>(null) }
+    // V1.5.15: move-to-trash progress.
+    val operationProgress = rememberOperationProgress()
     var viewMode by remember {
         mutableStateOf(
             Settings.viewMode(context, ViewContexts.DUPLICATES, ViewMode.GRID)
@@ -1148,6 +1247,8 @@ fun DuplicatesScreen(
     }
 
     if (CleanPreviewHost(preview)) return
+
+    OperationProgressDialog(operationProgress)
 
     ToolScaffold(
         "Duplicates", onBack,
@@ -1237,14 +1338,43 @@ fun DuplicatesScreen(
                         onClick = {
                             scope.launch {
                                 val targets = checked.toList()
-                                val done = withContext(Dispatchers.IO) {
-                                    TrashRepository.moveToTrash(targets)
-                                }
+                                val totalBytes =
+                                    withContext(Dispatchers.IO) {
+                                        targets.sumOf {
+                                            TrashRepository.totalSize(it)
+                                        }
+                                    }
+                                val (trashedItems, failed) =
+                                    operationProgress.run(
+                                        title = "Moving to Trash…",
+                                        totalItems = targets.size,
+                                        totalBytes = totalBytes
+                                    ) { report ->
+                                        withContext(Dispatchers.IO) {
+                                            TrashRepository
+                                                .moveToTrashWithProgress(
+                                                    targets, report
+                                                )
+                                        }
+                                    }
+                                operationProgress.finish(
+                                    failed.map { it.name }
+                                )
                                 groups = groups.map { group ->
-                                    group.copy(files = group.files.filter { !targets.contains(it) })
+                                    group.copy(
+                                        files = group.files.filter {
+                                            !targets.contains(it) ||
+                                                failed.contains(it)
+                                        }
+                                    )
                                 }.filter { it.files.size > 1 }
                                 checked.clear()
-                                message = "Moved $done duplicate(s) to the Trash"
+                                message =
+                                    "Moved ${trashedItems.size} " +
+                                        "duplicate(s) to the Trash" +
+                                        if (failed.isNotEmpty()) {
+                                            " — ${failed.size} failed"
+                                        } else ""
                             }
                         },
                         enabled = checked.isNotEmpty(),
@@ -1323,14 +1453,43 @@ fun DuplicatesScreen(
                         onClick = {
                             scope.launch {
                                 val targets = checked.toList()
-                                val done = withContext(Dispatchers.IO) {
-                                    TrashRepository.moveToTrash(targets)
-                                }
+                                val totalBytes =
+                                    withContext(Dispatchers.IO) {
+                                        targets.sumOf {
+                                            TrashRepository.totalSize(it)
+                                        }
+                                    }
+                                val (trashedItems, failed) =
+                                    operationProgress.run(
+                                        title = "Moving to Trash…",
+                                        totalItems = targets.size,
+                                        totalBytes = totalBytes
+                                    ) { report ->
+                                        withContext(Dispatchers.IO) {
+                                            TrashRepository
+                                                .moveToTrashWithProgress(
+                                                    targets, report
+                                                )
+                                        }
+                                    }
+                                operationProgress.finish(
+                                    failed.map { it.name }
+                                )
                                 groups = groups.map { group ->
-                                    group.copy(files = group.files.filter { !targets.contains(it) })
+                                    group.copy(
+                                        files = group.files.filter {
+                                            !targets.contains(it) ||
+                                                failed.contains(it)
+                                        }
+                                    )
                                 }.filter { it.files.size > 1 }
                                 checked.clear()
-                                message = "Moved $done duplicate(s) to the Trash"
+                                message =
+                                    "Moved ${trashedItems.size} " +
+                                        "duplicate(s) to the Trash" +
+                                        if (failed.isNotEmpty()) {
+                                            " — ${failed.size} failed"
+                                        } else ""
                             }
                         },
                         enabled = checked.isNotEmpty(),

@@ -80,18 +80,25 @@ import com.hizvoice.filemanger.ui.settings.SettingsScreen
 import java.io.File
 
 private enum class Tab(val label: String, val icon: ImageVector) {
+    // V1.5.15 (Hizvoice): bar order Recent | Browse | Clean,
+    // with Root/Dev after when enabled. Enum order IS bar
+    // order (SlimTabBar iterates values()). The start/default
+    // tab stays BROWSE (categories) — see the tab state below,
+    // deliberately plain remember so a process restart lands
+    // on Browse again.
+    RECENT("Recent", Icons.Filled.Schedule),
     BROWSE("Browse", Icons.Filled.Folder),
+    CLEAN("Clean", Icons.Filled.CleaningServices),
     // V1.5.1: Root joins the bottom bar only while root mode is
     // on (Settings.rootEnabled); content is BrowseScreen rooted
     // at "/". TOOLS keeps its internal name; the label is Dev.
     ROOT("Root", Icons.Filled.AdminPanelSettings),
-    RECENT("Recent", Icons.Filled.Schedule),
-    CLEAN("Clean", Icons.Filled.CleaningServices),
     TOOLS("Dev", Icons.Filled.Build)
 }
 
 /**
- * Root Compose UI: Browse / Recent / Clean bottom tabs.
+ * Root Compose UI: Recent / Browse / Clean bottom tabs
+ * (V1.5.15 order; Browse is the start tab).
  * V0.1.6:
  * - No welcome/onboarding screen. On the very first launch only, missing
  *   All Files Access goes straight to the system settings page

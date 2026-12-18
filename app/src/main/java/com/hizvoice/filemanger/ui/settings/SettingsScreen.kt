@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.hizvoice.filemanger.data.Permissions
 import com.hizvoice.filemanger.data.Settings
+import com.hizvoice.filemanger.data.ReleaseNotes
 import com.hizvoice.filemanger.data.UpdateChecker
 import java.io.File
 import com.hizvoice.filemanger.data.ThemeMode
@@ -288,6 +289,41 @@ fun SettingsScreen(
             }
         }
 
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // V1.5.15: category tiles rearrange by long-press drag
+        // on Browse home; this resets that saved order.
+        var categoryOrderMessage by remember { mutableStateOf<String?>(null) }
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                Text(
+                    "Category order",
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                Text(
+                    "Long-press a category tile on Browse and drag " +
+                        "to rearrange. The order is saved.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(onClick = {
+                    Settings.resetCategoryOrder(context)
+                    categoryOrderMessage =
+                        "Category order reset to default."
+                }) {
+                    Text("Reset category order")
+                }
+                categoryOrderMessage?.let { message ->
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(message, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+
         Spacer(modifier = Modifier.height(16.dp))
         Text("Tabs", style = MaterialTheme.typography.titleMedium)
         Spacer(modifier = Modifier.height(8.dp))
@@ -363,7 +399,7 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(8.dp))
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp)) {
-                Text("Files 1.5.14", style = MaterialTheme.typography.bodyLarge)
+                Text("Files 1.5.15", style = MaterialTheme.typography.bodyLarge)
                 Text(
                     "com.hizvoice.filemanger — open-source file manager by Hizvoice",
                     style = MaterialTheme.typography.bodySmall
@@ -381,12 +417,39 @@ fun SettingsScreen(
                 }
                 updateAvailable?.let { info ->
                     if (info.notes.isNotBlank()) {
+                        // V1.5.15: render release notes as clean
+                        // headings/bullets, never raw markdown.
                         Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            info.notes,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        ReleaseNotes.parse(info.notes).forEach { block ->
+                            when (block) {
+                                is ReleaseNotes.Block.Heading -> {
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text(
+                                        block.text,
+                                        style = MaterialTheme
+                                            .typography.titleSmall
+                                    )
+                                }
+                                is ReleaseNotes.Block.Bullet -> Text(
+                                    "•  " + block.text,
+                                    style = MaterialTheme
+                                        .typography.bodySmall,
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant,
+                                    modifier = Modifier.padding(
+                                        start = 8.dp, top = 4.dp
+                                    )
+                                )
+                                is ReleaseNotes.Block.Paragraph -> Text(
+                                    block.text,
+                                    style = MaterialTheme
+                                        .typography.bodySmall,
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
+                            }
+                        }
                     }
                     Spacer(modifier = Modifier.height(12.dp))
                     if (downloadedApk == null) {

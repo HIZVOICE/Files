@@ -58,7 +58,9 @@ import com.hizvoice.filemanger.data.SmartSuggestion
 import com.hizvoice.filemanger.data.TrashRepository
 import com.hizvoice.filemanger.data.ViewContexts
 import com.hizvoice.filemanger.data.ViewMode
+import com.hizvoice.filemanger.ui.components.OperationProgressDialog
 import com.hizvoice.filemanger.ui.components.ViewModeToggle
+import com.hizvoice.filemanger.ui.components.rememberOperationProgress
 import com.hizvoice.filemanger.ui.components.PillButton
 import com.hizvoice.filemanger.ui.components.RoundCheckbox
 import com.hizvoice.filemanger.ui.components.dragSelectGrid
@@ -99,6 +101,8 @@ fun SmartCleanerScreen(
     val gridState = rememberLazyGridState()
     var dragSnapshot by remember { mutableStateOf<List<File>>(emptyList()) }
     var message by remember { mutableStateOf<String?>(null) }
+    // V1.5.15: move-to-trash progress.
+    val operationProgress = rememberOperationProgress()
     var confirmTrash by remember { mutableStateOf(false) }
     var viewMode by remember {
         mutableStateOf(
@@ -123,6 +127,8 @@ fun SmartCleanerScreen(
     }
 
     if (CleanPreviewHost(preview)) return
+
+    OperationProgressDialog(operationProgress)
 
     fun toggle(suggestion: SmartSuggestion) {
         if (suggestion.keep) return
@@ -436,14 +442,40 @@ fun SmartCleanerScreen(
                                 confirmTrash = false
                                 scope.launch {
                                     val targets = checked.toList()
-                                    val done = withContext(Dispatchers.IO) {
-                                        TrashRepository.moveToTrash(targets)
-                                    }
+                                    val totalBytes =
+                                        withContext(Dispatchers.IO) {
+                                            targets.sumOf {
+                                                TrashRepository
+                                                    .totalSize(it)
+                                            }
+                                        }
+                                    val (trashedItems, failed) =
+                                        operationProgress.run(
+                                            title = "Moving to Trash…",
+                                            totalItems = targets.size,
+                                            totalBytes = totalBytes
+                                        ) { report ->
+                                            withContext(Dispatchers.IO) {
+                                                TrashRepository
+                                                    .moveToTrashWithProgress(
+                                                        targets, report
+                                                    )
+                                            }
+                                        }
+                                    operationProgress.finish(
+                                        failed.map { it.name }
+                                    )
                                     suggestions = suggestions.filter {
-                                        !targets.contains(it.file)
+                                        !targets.contains(it.file) ||
+                                            failed.contains(it.file)
                                     }
                                     checked.clear()
-                                    message = "Moved $done item(s) to the Trash"
+                                    message =
+                                        "Moved ${trashedItems.size} " +
+                                            "item(s) to the Trash" +
+                                            if (failed.isNotEmpty()) {
+                                                " — ${failed.size} failed"
+                                            } else ""
                                 }
                             }) { Text("Move to Trash") }
                         },

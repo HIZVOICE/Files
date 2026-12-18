@@ -32,12 +32,16 @@
     <!-- V1.3.0 vault biometric unlock. -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
+    <!-- V1.5.15: enableOnBackInvokedCallback opts into system
+         predictive back on Android 13+; folder screens also get
+         the in-app Compose edge swipe-back animation. -->
     <application
         android:allowBackup="true"
         android:label="Files"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
+        android:enableOnBackInvokedCallback="true"
         android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <!-- V1.0.5 fullscreen fix: configChanges keeps the activity

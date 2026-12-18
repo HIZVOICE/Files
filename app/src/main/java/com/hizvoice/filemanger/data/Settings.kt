@@ -66,6 +66,7 @@ object Settings {
     private const val KEY_APPLY_VIEW_TO_ALL = "view_apply_to_all"
     private const val KEY_BOOKMARKS = "bookmarks"
     private const val KEY_PIN_TOOLS_TAB = "pin_tools_tab"
+    private const val KEY_CATEGORY_ORDER = "category_order"
 
     fun themeMode(context: Context): ThemeMode {
         val name = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -291,6 +292,31 @@ object Settings {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_PIN_TOOLS_TAB, pinned)
+            .apply()
+    }
+
+    /**
+     * V1.5.15: Browse-home tile order (long-press drag on a
+     * category tile). Stored as joined tile ids; resolution
+     * (unknown/missing tiles) lives in [CategoryOrder].
+     */
+    fun categoryOrder(context: Context): List<String> =
+        CategoryOrder.resolve(
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_CATEGORY_ORDER, null)
+        )
+
+    fun setCategoryOrder(context: Context, ids: List<String>) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_CATEGORY_ORDER, CategoryOrder.serialize(ids))
+            .apply()
+    }
+
+    fun resetCategoryOrder(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_CATEGORY_ORDER)
             .apply()
     }
 

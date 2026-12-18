@@ -25,6 +25,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import com.hizvoice.filemanger.ui.components.FileLeadingVisual
+import com.hizvoice.filemanger.ui.components.OperationProgressDialog
+import com.hizvoice.filemanger.ui.components.rememberOperationProgress
 import com.hizvoice.filemanger.ui.components.RoundCheckbox
 import java.util.Calendar
 import androidx.activity.compose.BackHandler
@@ -59,7 +61,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -139,6 +143,8 @@ fun RecentScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    // V1.5.15: delete-to-trash progress (same as Browse).
+    val operationProgress = rememberOperationProgress()
 
     var refreshKey by remember { mutableIntStateOf(0) }
     val internalRoot = remember { FileRepository.internalStorageRoot() }
@@ -814,6 +820,8 @@ fun RecentScreen(
         )
     }
 
+    OperationProgressDialog(operationProgress)
+
     // ---- Dialogs --------------------------------------------------------
     renameTarget?.let { entry ->
         var newName by remember(entry.file.absolutePath) { mutableStateOf(entry.name) }
@@ -865,12 +873,59 @@ fun RecentScreen(
                 TextButton(onClick = {
                     deleteTargets = null
                     scope.launch {
-                        val trashed = withContext(Dispatchers.IO) {
-                            TrashRepository.moveToTrash(targets)
+                        // V1.5.15: progress + named failures +
+                        // Undo, never silent (same as Browse).
+                        val totalBytes = withContext(Dispatchers.IO) {
+                            targets.sumOf {
+                                TrashRepository.totalSize(it)
+                            }
                         }
+                        val (trashedItems, failed) =
+                            operationProgress.run(
+                                title = "Moving to Trash…",
+                                totalItems = targets.size,
+                                totalBytes = totalBytes
+                            ) { report ->
+                                withContext(Dispatchers.IO) {
+                                    TrashRepository
+                                        .moveToTrashWithProgress(
+                                            targets, report
+                                        )
+                                }
+                            }
                         selected.clear()
                         refresh()
-                        showMessage("Moved $trashed item(s) to Trash")
+                        operationProgress.finish(failed.map { it.name })
+                        val message = "Moved ${trashedItems.size} " +
+                            "item(s) to Trash" +
+                            if (failed.isNotEmpty()) {
+                                " — ${failed.size} failed"
+                            } else ""
+                        if (trashedItems.isNotEmpty()) {
+                            val result = snackbarHostState.showSnackbar(
+                                message = message,
+                                actionLabel = "Undo",
+                                duration = SnackbarDuration.Long
+                            )
+                            if (result ==
+                                SnackbarResult.ActionPerformed
+                            ) {
+                                val restored = withContext(
+                                    Dispatchers.IO
+                                ) {
+                                    TrashRepository
+                                        .restoreWithProgress(
+                                            trashedItems
+                                        ) { _, _, _, _, _ -> }.first
+                                }
+                                refresh()
+                                showMessage(
+                                    "Undone — $restored item(s) restored"
+                                )
+                            }
+                        } else {
+                            showMessage(message)
+                        }
                     }
                 }) { Text("Move") }
             },

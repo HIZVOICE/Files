@@ -14,7 +14,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -26,12 +30,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -84,8 +90,12 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SearchBar
 import androidx.compose.material3.SearchBarDefaults
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarResultState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -109,6 +119,13 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
@@ -117,6 +134,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import com.hizvoice.filemanger.data.CategoryOrder
 import com.hizvoice.filemanger.data.FileCategory
 import com.hizvoice.filemanger.data.FileEntry
 import com.hizvoice.filemanger.data.FileRepository
@@ -137,6 +155,8 @@ import com.hizvoice.filemanger.rom.PayloadBin
 import com.hizvoice.filemanger.root.RootFiles
 import com.hizvoice.filemanger.root.RootShell
 import com.hizvoice.filemanger.ui.components.FileLeadingVisual
+import com.hizvoice.filemanger.ui.components.OperationProgressDialog
+import com.hizvoice.filemanger.ui.components.rememberOperationProgress
 import com.hizvoice.filemanger.ui.components.RoundCheckbox
 import com.hizvoice.filemanger.ui.player.isMediaFile
 import com.hizvoice.filemanger.ui.share.copyPathToClipboard
@@ -230,6 +250,8 @@ fun BrowseScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    // V1.5.15: delete-to-trash / permanent-delete progress.
+    val operationProgress = rememberOperationProgress()
 
     var refreshKey by remember { mutableIntStateOf(0) }
     val volumes = remember(refreshKey) { FileRepository.storageVolumes(context) }
@@ -1135,7 +1157,94 @@ fun BrowseScreen(
         return
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    // ---- V1.5.15 folder-only predictive swipe-back -----------------
+    // Telegram-style: edge swipe drags the current FOLDER screen
+    // with the finger (slight scale + rounded corners), the
+    // previous screen is revealed underneath, release past the
+    // threshold completes one Back step, release short cancels.
+    // Folders only (Hizvoice): never in the player, viewers,
+    // settings, categories, search or selection — those keep
+    // their own gestures. System predictive back is enabled in
+    // the manifest for Android 13+; this Compose edge gesture
+    // is the in-folder animation on every version. The detector
+    // lives on a narrow left-edge strip so list scrolling and
+    // drag-select elsewhere are untouched.
+    val folderSwipeOffset = remember { Animatable(0f) }
+    var folderSwipeWidthPx by remember { mutableIntStateOf(0) }
+    val folderSwipeAvailable = inputEnabled && !atHome &&
+        categoryFilter == null && query.isBlank() && !searchExpanded &&
+        selected.isEmpty() && pillEntry == null && canGoBack
+    val folderSwipePreviousLabel = when {
+        navHistory.lastOrNull()?.category != null ->
+            navHistory.last().category!!.label
+        navHistory.lastOrNull()?.query?.isNotBlank() == true -> "Search"
+        navHistory.isNotEmpty() ->
+            navHistory.last().dir.name.ifBlank { "Home" }
+        currentDir.parentFile != null &&
+            roots.none {
+                currentDir.parentFile!!.absolutePath == it.absolutePath
+            } -> currentDir.parentFile!!.name.ifBlank { "Home" }
+        else -> "Home"
+    }
+    val folderSwipeFraction = if (folderSwipeWidthPx > 0) {
+        (folderSwipeOffset.value / folderSwipeWidthPx).coerceIn(0f, 1f)
+    } else 0f
+    Box(
+        modifier = Modifier.fillMaxSize()
+            .onSizeChanged { folderSwipeWidthPx = it.width }
+    ) {
+        if (folderSwipeOffset.value > 0f) {
+            // Previous screen revealed underneath.
+            Box(
+                modifier = Modifier.fillMaxSize()
+                    .background(
+                        MaterialTheme.colorScheme.surfaceVariant
+                    )
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = 24.dp)
+                ) {
+                    Icon(
+                        Icons.Filled.ArrowBack,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme
+                            .onSurfaceVariant
+                    )
+                    Text(
+                        "  Back to $folderSwipePreviousLabel",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant
+                    )
+                }
+            }
+        }
+    Column(
+        modifier = Modifier.fillMaxSize()
+            .graphicsLayer {
+                translationX = folderSwipeOffset.value
+                val scale = 1f - 0.02f * folderSwipeFraction
+                scaleX = scale
+                scaleY = scale
+                shadowElevation = 24f * folderSwipeFraction
+                shape = RoundedCornerShape(
+                    (24 * folderSwipeFraction).dp
+                )
+                clip = folderSwipeOffset.value > 0f
+            }
+            .background(
+                // Solid even in Liquid Glass (transparent bg),
+                // so the revealed previous screen never bleeds
+                // through the folder screen being dragged.
+                MaterialTheme.colorScheme.background
+                    .takeIf { it.alpha >= 0.99f }
+                    ?: MaterialTheme.colorScheme.surface
+                        .copy(alpha = 1f)
+            )
+    ) {
         // ---- Top bar: title + ⋮ menu (Sort by / Settings) --------------
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -1872,6 +1981,60 @@ fun BrowseScreen(
         }
         }
     }
+        if (folderSwipeAvailable) {
+            // Left-edge detector strip (folders only, see above).
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .width(20.dp).fillMaxHeight()
+                    .pointerInput(folderSwipeAvailable) {
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                scope.launch {
+                                    folderSwipeOffset.snapTo(0f)
+                                }
+                            },
+                            onDragEnd = {
+                                val complete = folderSwipeWidthPx > 0 &&
+                                    folderSwipeOffset.value >
+                                    folderSwipeWidthPx * 0.32f
+                                scope.launch {
+                                    if (complete) {
+                                        folderSwipeOffset.animateTo(
+                                            folderSwipeWidthPx.toFloat(),
+                                            tween(160)
+                                        )
+                                        goBackOne()
+                                    }
+                                    folderSwipeOffset.snapTo(0f)
+                                }
+                            },
+                            onDragCancel = {
+                                scope.launch {
+                                    folderSwipeOffset.animateTo(
+                                        0f, tween(160)
+                                    )
+                                }
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                val next = (folderSwipeOffset.value +
+                                    dragAmount).coerceIn(
+                                    0f,
+                                    folderSwipeWidthPx.toFloat()
+                                        .coerceAtLeast(0f)
+                                )
+                                scope.launch {
+                                    folderSwipeOffset.snapTo(next)
+                                }
+                            }
+                        )
+                    }
+            )
+        }
+    }
+
+    OperationProgressDialog(operationProgress)
 
     // V1.0.9: Compare picker — second file from the current list.
     compareFirst?.let { first ->
@@ -1990,18 +2153,93 @@ fun BrowseScreen(
                 TextButton(onClick = {
                     deleteTargets = null
                     scope.launch {
-                        val (trashed, failedRoot) = withContext(Dispatchers.IO) {
-                            val normal = targets.filter { it !in rootTargets }
-                            val normalTrashed = TrashRepository.moveToTrash(normal)
-                            val (rootTrashed, failed) = TrashRepository.moveToTrashRoot(rootTargets)
-                            (normalTrashed + rootTrashed) to failed
-                        }
+                        // V1.5.15: visible progress (count /
+                        // current file / bytes) + named
+                        // failures + Undo, never silent.
+                        val normal = targets.filter { it !in rootTargets }
+                        val (totalBytes, normalBytes) =
+                            withContext(Dispatchers.IO) {
+                                targets.sumOf {
+                                    TrashRepository.totalSize(it)
+                                } to normal.sumOf {
+                                    TrashRepository.totalSize(it)
+                                }
+                            }
+                        val (trashedItems, failedNormal, failedRoot) =
+                            operationProgress.run(
+                                title = "Moving to Trash…",
+                                totalItems = targets.size,
+                                totalBytes = totalBytes
+                            ) { report ->
+                                withContext(Dispatchers.IO) {
+                                    val (normalItems, normalFailed) =
+                                        TrashRepository
+                                            .moveToTrashWithProgress(
+                                                normal
+                                            ) { name, done, _, dB, _ ->
+                                                report(
+                                                    name, done,
+                                                    targets.size, dB,
+                                                    totalBytes
+                                                )
+                                            }
+                                    val (rootItems, rootFailed) =
+                                        TrashRepository
+                                            .moveToTrashRootWithProgress(
+                                                rootTargets
+                                            ) { name, done, _, dB, _ ->
+                                                report(
+                                                    name,
+                                                    normal.size + done,
+                                                    targets.size,
+                                                    normalBytes + dB,
+                                                    totalBytes
+                                                )
+                                            }
+                                    Triple(
+                                        normalItems + rootItems,
+                                        normalFailed,
+                                        rootFailed
+                                    )
+                                }
+                            }
                         selected.clear()
                         refresh()
-                        if (failedRoot.isEmpty()) {
-                            showMessage("Moved $trashed item(s) to Trash")
+                        // Root failures keep their separate
+                        // permanent-delete confirmation; normal
+                        // failures are listed in the dialog.
+                        operationProgress.finish(
+                            failedNormal.map { it.name }
+                        )
+                        val message = "Moved ${trashedItems.size} " +
+                            "item(s) to Trash" +
+                            if (failedNormal.isNotEmpty()) {
+                                " — ${failedNormal.size} failed"
+                            } else ""
+                        if (trashedItems.isNotEmpty()) {
+                            val result = snackbarHostState.showSnackbar(
+                                message = message,
+                                actionLabel = "Undo",
+                                duration = SnackbarDuration.Long
+                            )
+                            if (result == SnackbarResult.ActionPerformed) {
+                                val restored = withContext(
+                                    Dispatchers.IO
+                                ) {
+                                    TrashRepository
+                                        .restoreWithProgress(
+                                            trashedItems
+                                        ) { _, _, _, _, _ -> }.first
+                                }
+                                refresh()
+                                showMessage(
+                                    "Undone — $restored item(s) restored"
+                                )
+                            }
                         } else {
-                            showMessage("Moved $trashed item(s) to Trash")
+                            showMessage(message)
+                        }
+                        if (failedRoot.isNotEmpty()) {
                             permanentDeleteTargets = failedRoot
                         }
                     }
@@ -2030,12 +2268,52 @@ fun BrowseScreen(
                 TextButton(onClick = {
                     permanentDeleteTargets = null
                     scope.launch {
-                        val deleted = withContext(Dispatchers.IO) {
-                            RootFiles.deletePermanent(targets)
+                        // V1.5.15: per-item progress + named
+                        // failures for permanent deletion too.
+                        val sizes = withContext(Dispatchers.IO) {
+                            targets.map { TrashRepository.totalSize(it) }
+                        }
+                        val totalBytes = sizes.sum()
+                        val failed = operationProgress.run(
+                            title = "Deleting permanently…",
+                            totalItems = targets.size,
+                            totalBytes = totalBytes
+                        ) { report ->
+                            withContext(Dispatchers.IO) {
+                                val failedItems = mutableListOf<File>()
+                                var doneBytes = 0L
+                                targets.forEachIndexed { index, file ->
+                                    report(
+                                        file.name, index,
+                                        targets.size, doneBytes,
+                                        totalBytes
+                                    )
+                                    if (RootFiles.deletePermanent(
+                                            listOf(file)
+                                        ) == 0
+                                    ) {
+                                        failedItems += file
+                                    }
+                                    doneBytes += sizes[index]
+                                    report(
+                                        file.name, index + 1,
+                                        targets.size, doneBytes,
+                                        totalBytes
+                                    )
+                                }
+                                failedItems
+                            }
                         }
                         selected.clear()
                         refresh()
-                        showMessage("Deleted $deleted item(s) permanently")
+                        operationProgress.finish(failed.map { it.name })
+                        showMessage(
+                            "Deleted ${targets.size - failed.size} " +
+                                "item(s) permanently" +
+                                if (failed.isNotEmpty()) {
+                                    " — ${failed.size} failed"
+                                } else ""
+                        )
                     }
                 }) { Text("Delete permanently") }
             },
@@ -2474,6 +2752,7 @@ private fun StorageCard(volume: StorageInfo, onClick: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CategoryGrid(
     counts: Map<FileCategory, Int>,
@@ -2484,39 +2763,200 @@ private fun CategoryGrid(
     bookmarkCount: Int = 0,
     onBookmarks: () -> Unit = {}
 ) {
-    // V1.5.1: fixed-height tiles (104dp) with single-line
-    // ellipsised title/subtitle, so tiles in a row can never
-    // overlap or clip each other whatever the label lengths.
-    // The Root card is gone — root is the Root bottom tab.
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        // V1.0.9 (Hizvoice): no Downloads tile — the Download
-        // folder is right there in the folder list below.
-        val gridCategories = FileCategory.values()
-            .filter { it != FileCategory.DOWNLOADS }
-        gridCategories.chunked(2).forEach { rowCategories ->
+    // V1.5.15 (Hizvoice): long-press a tile and drag to
+    // rearrange the grid; order persists (Settings +
+    // CategoryOrder) across restarts, reset lives in Settings.
+    // Normal tap still opens; the drag detector only arms
+    // after a long press, so list scrolling is untouched, and
+    // category tiles carry no drag-select key, so file
+    // drag-select never sees this gesture. Fixed-height tiles
+    // (104dp, V1.5.1) keep the cell math exact.
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    var order by remember {
+        mutableStateOf(Settings.categoryOrder(context))
+    }
+    // Re-read on return (Settings reset happens while Browse
+    // is disposed, so remember already reloads; this also
+    // covers any same-composition reset path).
+    val orderState by rememberUpdatedState(order)
+    var draggingId by remember { mutableStateOf<String?>(null) }
+    var dragOffset by remember { mutableStateOf(Offset.Zero) }
+    var dragStartIndex by remember { mutableIntStateOf(0) }
+    var gridWidthPx by remember { mutableIntStateOf(0) }
+    val cellHeightPx = with(density) { 112.dp.toPx() } // 104 + 8 gap
+    val cellWidthPx = if (gridWidthPx > 0) {
+        (gridWidthPx - with(density) { 8.dp.toPx() }) / 2f
+    } else 0f
+
+    fun tileTitle(id: String): String = when (id) {
+        CategoryOrder.VAULT_ID -> "Vault"
+        CategoryOrder.BOOKMARKS_ID -> "Bookmarks"
+        else -> FileCategory.entries
+            .firstOrNull { it.name == id }?.label ?: id
+    }
+    fun tileSubtitle(id: String): String = when (id) {
+        CategoryOrder.VAULT_ID -> "Encrypted private folder"
+        CategoryOrder.BOOKMARKS_ID ->
+            if (bookmarkCount == 1) "1 pinned item"
+            else "$bookmarkCount pinned items"
+        else -> {
+            val category = FileCategory.entries
+                .firstOrNull { it.name == id }
+            if (category == null) "" else if (countsLoaded) {
+                "${counts[category] ?: 0} files • " +
+                    FileEntry.formatSize(sizes[category] ?: 0L)
+            } else "…"
+        }
+    }
+    fun tileIcon(id: String): ImageVector = when (id) {
+        CategoryOrder.VAULT_ID -> Icons.Filled.Lock
+        CategoryOrder.BOOKMARKS_ID -> Icons.Filled.Bookmark
+        else -> FileCategory.entries
+            .firstOrNull { it.name == id }
+            ?.let { categoryIcon(it) } ?: Icons.Filled.Folder
+    }
+    fun openTile(id: String) {
+        when (id) {
+            CategoryOrder.VAULT_ID -> onVault()
+            CategoryOrder.BOOKMARKS_ID -> onBookmarks()
+            else -> FileCategory.entries
+                .firstOrNull { it.name == id }
+                ?.let { onCategory(it) }
+        }
+    }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.onSizeChanged { gridWidthPx = it.width }
+    ) {
+        order.chunked(2).forEach { rowIds ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                rowCategories.forEach { category ->
+                rowIds.forEach { id ->
+                    val isDragging = draggingId == id
                     Card(
                         modifier = Modifier.weight(1f).height(104.dp)
-                            .clickable { onCategory(category) }
+                            .zIndex(if (isDragging) 1f else 0f)
+                            .graphicsLayer {
+                                if (isDragging) {
+                                    translationX = dragOffset.x
+                                    translationY = dragOffset.y
+                                    scaleX = 1.04f
+                                    scaleY = 1.04f
+                                    shadowElevation = 16f
+                                }
+                            }
+                            .pointerInput(id) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = {
+                                        draggingId = id
+                                        dragStartIndex =
+                                            orderState.indexOf(id)
+                                        dragOffset = Offset.Zero
+                                        haptic.performHapticFeedback(
+                                            HapticFeedbackType.LongPress
+                                        )
+                                    },
+                                    onDragEnd = {
+                                        draggingId = null
+                                        dragOffset = Offset.Zero
+                                        Settings.setCategoryOrder(
+                                            context, orderState
+                                        )
+                                    },
+                                    onDragCancel = {
+                                        draggingId = null
+                                        dragOffset = Offset.Zero
+                                        Settings.setCategoryOrder(
+                                            context, orderState
+                                        )
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        dragOffset += dragAmount
+                                        if (cellWidthPx > 0f) {
+                                            val target =
+                                                CategoryOrder
+                                                    .dragTargetIndex(
+                                                        startIndex =
+                                                            dragStartIndex,
+                                                        dxCells =
+                                                            dragOffset.x /
+                                                                cellWidthPx,
+                                                        dyCells =
+                                                            dragOffset.y /
+                                                                cellHeightPx,
+                                                        count = orderState.size
+                                                    )
+                                            val current =
+                                                orderState.indexOf(id)
+                                            if (target != current &&
+                                                current >= 0
+                                            ) {
+                                                // Live reorder, then
+                                                // compensate the
+                                                // visual offset by
+                                                // the cell delta so
+                                                // the tile stays
+                                                // under the finger.
+                                                val colDelta =
+                                                    (target % 2) -
+                                                        (current % 2)
+                                                val rowDelta =
+                                                    (target / 2) -
+                                                        (current / 2)
+                                                order = CategoryOrder
+                                                    .move(
+                                                        orderState,
+                                                        id, target
+                                                    )
+                                                dragStartIndex = target
+                                                dragOffset = Offset(
+                                                    dragOffset.x -
+                                                        colDelta *
+                                                        cellWidthPx,
+                                                    dragOffset.y -
+                                                        rowDelta *
+                                                        cellHeightPx
+                                                )
+                                                haptic
+                                                    .performHapticFeedback(
+                                                        HapticFeedbackType
+                                                            .TextHandleMove
+                                                    )
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                            .combinedClickable(
+                                onClick = {
+                                    if (draggingId == null) {
+                                        openTile(id)
+                                    }
+                                },
+                                // Long-press arms the drag above;
+                                // it must never also open the tile
+                                // on release.
+                                onLongClick = {}
+                            )
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
-                            Icon(categoryIcon(category), contentDescription = null, modifier = Modifier.size(24.dp))
+                            Icon(
+                                tileIcon(id),
+                                contentDescription = null,
+                                modifier = Modifier.size(24.dp)
+                            )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                category.label,
+                                tileTitle(id),
                                 style = MaterialTheme.typography.titleSmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                // Never present "0 files" as a loading
-                                // state: before the first count lands
-                                // (and with no cache) show "…".
-                                if (countsLoaded) {
-                                    "${counts[category] ?: 0} files • " +
-                                        FileEntry.formatSize(sizes[category] ?: 0L)
-                                } else "…",
+                                tileSubtitle(id),
                                 style = MaterialTheme.typography.bodySmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -2524,81 +2964,16 @@ private fun CategoryGrid(
                         }
                     }
                 }
-                if (rowCategories.size == 1) {
-                    Card(
-                        modifier = Modifier.weight(1f).height(104.dp)
-                            .clickable { onVault() }
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(24.dp))
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                "Vault",
-                                style = MaterialTheme.typography.titleSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                "Encrypted private folder",
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
+                if (rowIds.size == 1) {
+                    Spacer(modifier = Modifier.weight(1f))
                 }
             }
         }
-        // Vault + Bookmarks tiles (V1.4.2: Vault in Categories,
-        // Network moved to Dev). Bookmarks fills the space freed
-        // by removing Downloads (V1.1.0, Hizvoice).
-        if (gridCategories.size % 2 == 0) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Card(
-                    modifier = Modifier.weight(1f).height(104.dp)
-                        .clickable { onVault() }
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(24.dp))
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            "Vault",
-                            style = MaterialTheme.typography.titleSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            "Encrypted private folder",
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                Card(
-                    modifier = Modifier.weight(1f).height(104.dp)
-                        .clickable { onBookmarks() }
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Icon(Icons.Filled.Bookmark, contentDescription = null, modifier = Modifier.size(24.dp))
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            "Bookmarks",
-                            style = MaterialTheme.typography.titleSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            if (bookmarkCount == 1) "1 pinned item"
-                            else "$bookmarkCount pinned items",
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-        }
+        Text(
+            "Long-press a tile and drag to rearrange",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 
