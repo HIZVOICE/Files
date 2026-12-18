@@ -13,6 +13,19 @@ else's app. Copy *features / ideas* only, reimplement them your way.
 - **Min SDK:** 30 (Android 11+), **Target SDK:** 35, **Compile SDK:** 35
 - **UI style:** Material 3 Expressive (dynamic colour on Android 12+)
 
+## Updates (V1.5.18)
+
+- Radial menu shrunk ~30% (smaller circles, tighter ring,
+  smaller center) after phone feedback it ate half the screen.
+- Selection actions are radial too when Menu style is Radial:
+  a compact count button sits bottom-right while selecting
+  (files stay tappable, list scrolls); tap it and the ring
+  opens around the selected count — Select all, Copy, Cut,
+  Vault, Share, Bookmark, Dev, Close, with Delete separate in
+  red at the bottom. Tap outside closes the ring only, Close
+  exits selection. Pill style keeps the old selection bar.
+  Works in Browse, categories, search and Recent.
+
 ## Updates (V1.5.17)
 
 - New radial option menu: Settings -> Menu style -> Radial.

@@ -739,7 +739,7 @@ fun RecentScreen(
             // V1.0.2: floating selection bar pinned at the bottom,
             // always visible while scrolling/selecting.
             if (selectionBarOffset < 96.dp) {
-                FloatingSelectionBar(
+                SelectionBarOrRadial(
                     count = selected.size,
                     onSelectAll = {
                         displayEntries.forEach { if (!selected.contains(it.file)) selected.add(it.file) }

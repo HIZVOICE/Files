@@ -19,7 +19,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DriveFileMove
@@ -41,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -50,7 +57,12 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hizvoice.filemanger.data.FileEntry
+import com.hizvoice.filemanger.data.MenuStyle
 import com.hizvoice.filemanger.data.RadialAction
+import com.hizvoice.filemanger.data.RadialSizes
+import com.hizvoice.filemanger.data.SelectionRadialAction
+import com.hizvoice.filemanger.data.Settings
+import com.hizvoice.filemanger.data.selectionRadialActions
 import com.hizvoice.filemanger.data.radialActions
 import com.hizvoice.filemanger.ui.components.FileLeadingVisual
 import kotlin.math.cos
@@ -58,7 +70,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * V1.5.17 radial option menu (Settings -> Menu style -> Radial).
+ * V1.5.17 radial option menu, shrunk ~30% in V1.5.18 (Settings -> Menu style -> Radial).
  * Files' own take on Hizvoice's reference: the file thumbnail
  * sits in the center, actions ring around it with icon + word
  * (never icon-only), and Delete stays separate in red at the
@@ -122,9 +134,9 @@ internal fun RadialMenuOverlay(
                 val ring = radialActions(entry.isDirectory)
                 // Edge clamp: ring + item radius must fit the
                 // narrower screen dimension, with margin.
-                val maxRadius = minOf(maxWidth, maxHeight) / 2 - 44.dp
-                val radius = 122.dp.coerceAtMost(maxRadius)
-                    .coerceAtLeast(72.dp)
+                val maxRadius = minOf(maxWidth, maxHeight) / 2 - 32.dp
+                val radius = RadialSizes.RADIUS_DP.dp.coerceAtMost(maxRadius)
+                    .coerceAtLeast(64.dp)
 
                 val density = androidx.compose.ui.platform
                     .LocalDensity.current
@@ -178,7 +190,7 @@ internal fun RadialMenuOverlay(
                     shadowElevation = 12.dp,
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .size(112.dp)
+                        .size(RadialSizes.CENTER_DP.dp)
                         .semantics {
                             contentDescription =
                                 "Close menu for ${entry.name}"
@@ -189,17 +201,17 @@ internal fun RadialMenuOverlay(
                         horizontalAlignment =
                             Alignment.CenterHorizontally,
                         modifier = Modifier.padding(
-                            horizontal = 10.dp, vertical = 14.dp
+                            horizontal = 8.dp, vertical = 9.dp
                         )
                     ) {
-                        FileLeadingVisual(entry = entry, size = 40.dp)
+                        FileLeadingVisual(entry = entry, size = RadialSizes.CENTER_THUMB_DP.dp)
                         Text(
                             entry.name,
                             style = MaterialTheme.typography.labelSmall,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(top = 4.dp)
+                            modifier = Modifier.padding(top = 2.dp)
                         )
                     }
                 }
@@ -214,7 +226,7 @@ internal fun RadialMenuOverlay(
                     shadowElevation = 8.dp,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 28.dp)
+                        .padding(bottom = 20.dp)
                         .semantics {
                             contentDescription =
                                 "Delete ${entry.name}"
@@ -227,15 +239,15 @@ internal fun RadialMenuOverlay(
                         horizontalAlignment =
                             Alignment.CenterHorizontally,
                         modifier = Modifier.padding(
-                            horizontal = 28.dp, vertical = 8.dp
+                            horizontal = 20.dp, vertical = 6.dp
                         )
                     ) {
                         Icon(
                             Icons.Filled.Delete,
                             contentDescription = null,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(18.dp)
                         )
-                        Text("Delete", fontSize = 11.sp)
+                        Text("Delete", fontSize = 10.sp)
                     }
                 }
             }
@@ -258,26 +270,294 @@ private fun RadialItem(
             Icons.Filled.DriveFileRenameOutline to "Rename"
         RadialAction.MORE -> Icons.Filled.MoreHoriz to "More"
     }
+    RadialCircle(icon, label, modifier, onClick)
+}
+
+/**
+ * One ring circle: icon + word (never icon-only), sized from
+ * RadialSizes so the whole ring shrank ~30% in V1.5.18.
+ */
+@Composable
+private fun RadialCircle(
+    icon: ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
     Surface(
         shape = CircleShape,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 3.dp,
-        shadowElevation = 10.dp,
+        shadowElevation = 8.dp,
         modifier = modifier
-            .size(68.dp)
+            .size(RadialSizes.ITEM_DP.dp)
             .semantics { contentDescription = label }
             .clickable { onClick() }
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(vertical = 10.dp)
+            modifier = Modifier.padding(vertical = 6.dp)
         ) {
             Icon(
                 icon,
                 contentDescription = null,
-                modifier = Modifier.size(24.dp)
+                modifier = Modifier.size(19.dp)
             )
-            Text(label, fontSize = 11.sp, maxLines = 1)
+            Text(label, fontSize = 10.sp, maxLines = 1)
+        }
+    }
+}
+
+/**
+ * V1.5.18 selection actions, Menu style aware. Pill keeps the
+ * exact old FloatingSelectionBar. Radial: selection is a
+ * persistent state, so instead of a modal bar a compact count
+ * trigger sits bottom-right while selecting — files stay
+ * tappable and the list scrolls. Tapping the trigger expands
+ * the ring (Select all / Copy / Cut / Vault / Share /
+ * Bookmark / Dev / Close around the selected count, Delete
+ * separate red at the bottom). Tap center or outside closes
+ * the ring only; selection survives. Close exits selection.
+ * Select all and Bookmark keep the ring open (count updates);
+ * every other action closes the ring and runs the exact
+ * existing handler.
+ */
+@Composable
+internal fun SelectionBarOrRadial(
+    count: Int,
+    onSelectAll: () -> Unit,
+    onCopy: () -> Unit,
+    onMove: () -> Unit,
+    onShare: () -> Unit,
+    onDelete: () -> Unit,
+    onClear: () -> Unit,
+    onTools: () -> Unit = {},
+    onBookmark: () -> Unit = {},
+    onMoveToVault: () -> Unit = {},
+    showCountBadge: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    if (Settings.menuStyle(context) != MenuStyle.RADIAL) {
+        FloatingSelectionBar(
+            count = count,
+            onSelectAll = onSelectAll,
+            onCopy = onCopy,
+            onMove = onMove,
+            onShare = onShare,
+            onDelete = onDelete,
+            onClear = onClear,
+            onTools = onTools,
+            onBookmark = onBookmark,
+            onMoveToVault = onMoveToVault,
+            showCountBadge = showCountBadge,
+            modifier = modifier
+        )
+        return
+    }
+    if (count <= 0) return
+    var expanded by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(expanded) {
+        if (expanded) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            progress.snapTo(0f)
+            progress.animateTo(1f, tween(durationMillis = 220))
+        }
+    }
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (expanded) {
+            Surface(
+                color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember {
+                            MutableInteractionSource()
+                        },
+                        indication = null
+                    ) { expanded = false }
+            ) {}
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val ring = selectionRadialActions()
+                val maxRadius = minOf(maxWidth, maxHeight) / 2 - 32.dp
+                val radius = RadialSizes.RADIUS_DP.dp
+                    .coerceAtMost(maxRadius).coerceAtLeast(64.dp)
+                val density = androidx.compose.ui.platform
+                    .LocalDensity.current
+                val radiusPx = with(density) { radius.toPx() }
+                ring.forEachIndexed { index, action ->
+                    val angle = -Math.PI / 2 +
+                        index * 2 * Math.PI / ring.size
+                    val dx = (radiusPx * cos(angle) *
+                        progress.value).roundToInt()
+                    val dy = (radiusPx * sin(angle) *
+                        progress.value).roundToInt()
+                    val (icon: ImageVector, label: String) =
+                        when (action) {
+                            SelectionRadialAction.SELECT_ALL ->
+                                Icons.Filled.SelectAll to "Select all"
+                            SelectionRadialAction.COPY ->
+                                Icons.Filled.ContentCopy to "Copy"
+                            SelectionRadialAction.CUT ->
+                                Icons.Filled.ContentCut to "Cut"
+                            SelectionRadialAction.VAULT ->
+                                Icons.Filled.Lock to "Vault"
+                            SelectionRadialAction.SHARE ->
+                                Icons.Filled.Share to "Share"
+                            SelectionRadialAction.BOOKMARK ->
+                                Icons.Filled.Bookmark to "Bookmark"
+                            SelectionRadialAction.DEV ->
+                                Icons.Filled.Terminal to "Dev"
+                            SelectionRadialAction.CLOSE ->
+                                Icons.Filled.Close to "Close"
+                        }
+                    RadialCircle(
+                        icon, label,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .offset { IntOffset(dx, dy) }
+                            .graphicsLayer {
+                                alpha = progress.value
+                                scaleX = 0.6f + 0.4f * progress.value
+                                scaleY = 0.6f + 0.4f * progress.value
+                            }
+                    ) {
+                        when (action) {
+                            // Keep ring open: count updates live.
+                            SelectionRadialAction.SELECT_ALL ->
+                                onSelectAll()
+                            SelectionRadialAction.BOOKMARK ->
+                                onBookmark()
+                            SelectionRadialAction.COPY -> {
+                                expanded = false; onCopy()
+                            }
+                            SelectionRadialAction.CUT -> {
+                                expanded = false; onMove()
+                            }
+                            SelectionRadialAction.VAULT -> {
+                                expanded = false; onMoveToVault()
+                            }
+                            SelectionRadialAction.SHARE -> {
+                                expanded = false; onShare()
+                            }
+                            SelectionRadialAction.DEV -> {
+                                expanded = false; onTools()
+                            }
+                            SelectionRadialAction.CLOSE -> {
+                                expanded = false; onClear()
+                            }
+                        }
+                    }
+                }
+                // Center: selected count; tap closes ring only.
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme
+                        .surfaceContainerHigh,
+                    tonalElevation = 3.dp,
+                    shadowElevation = 10.dp,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(RadialSizes.CENTER_DP.dp)
+                        .semantics {
+                            contentDescription =
+                                "$count selected, close menu"
+                        }
+                        .clickable { expanded = false }
+                ) {
+                    Column(
+                        horizontalAlignment =
+                            Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(vertical = 16.dp)
+                    ) {
+                        Text(
+                            "$count",
+                            style = MaterialTheme.typography
+                                .headlineSmall,
+                            maxLines = 1
+                        )
+                        Text(
+                            "selected",
+                            style = MaterialTheme.typography
+                                .labelSmall,
+                            maxLines = 1
+                        )
+                    }
+                }
+                // Delete: separate, red, bottom center.
+                Surface(
+                    shape = RoundedCornerShape(28.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor =
+                        MaterialTheme.colorScheme.onErrorContainer,
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 20.dp)
+                        .semantics {
+                            contentDescription =
+                                "Delete $count selected"
+                        }
+                        .clickable {
+                            expanded = false; onDelete()
+                        }
+                ) {
+                    Column(
+                        horizontalAlignment =
+                            Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(
+                            horizontal = 20.dp, vertical = 6.dp
+                        )
+                    ) {
+                        Icon(
+                            Icons.Filled.Delete,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text("Delete", fontSize = 10.sp)
+                    }
+                }
+            }
+        } else {
+            // Compact trigger: count button, bottom-right.
+            // List stays scrollable and files tappable.
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                contentColor =
+                    MaterialTheme.colorScheme.onPrimaryContainer,
+                tonalElevation = 3.dp,
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 12.dp)
+                    .size(RadialSizes.TRIGGER_DP.dp)
+                    .semantics {
+                        contentDescription =
+                            "$count selected, open actions"
+                    }
+                    .clickable { expanded = true }
+            ) {
+                Column(
+                    horizontalAlignment =
+                        Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(vertical = 7.dp)
+                ) {
+                    Text(
+                        "$count",
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1
+                    )
+                    Text(
+                        "selected",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 9.sp,
+                        maxLines = 1
+                    )
+                }
+            }
         }
     }
 }

@@ -35,6 +35,43 @@ enum class RadialAction {
  * the ring: it sits separate at the bottom, away from the
  * thumb path (Hizvoice's destructive-control rule).
  */
+/**
+ * V1.5.18 radial sizes (dp). Hizvoice's phone verdict on
+ * V1.5.17: the ring was too big, eating half the screen.
+ * Every dimension shrinks ~30% from V1.5.17 (item 68->48,
+ * ring radius 122->86, center 112->80) while icon + word
+ * labels stay. Pure constants so tests can pin the shrink.
+ */
+object RadialSizes {
+    const val ITEM_DP = 48
+    const val RADIUS_DP = 86
+    const val CENTER_DP = 80
+    const val CENTER_THUMB_DP = 28
+    const val TRIGGER_DP = 56
+}
+
+/** Actions on the radial selection ring, in ring order. */
+enum class SelectionRadialAction {
+    SELECT_ALL, COPY, CUT, VAULT, SHARE, BOOKMARK, DEV, CLOSE
+}
+
+/**
+ * Selection ring contents: every action the old selection bar
+ * carries, so switching to Radial loses nothing (Bookmark and
+ * Dev included). Delete is never on the ring: separate red at
+ * the bottom, same rule as the per-file radial menu.
+ */
+fun selectionRadialActions(): List<SelectionRadialAction> = listOf(
+    SelectionRadialAction.SELECT_ALL,
+    SelectionRadialAction.COPY,
+    SelectionRadialAction.CUT,
+    SelectionRadialAction.VAULT,
+    SelectionRadialAction.SHARE,
+    SelectionRadialAction.BOOKMARK,
+    SelectionRadialAction.DEV,
+    SelectionRadialAction.CLOSE
+)
+
 fun radialActions(isDirectory: Boolean): List<RadialAction> =
     if (isDirectory) {
         listOf(

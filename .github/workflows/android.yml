@@ -166,7 +166,8 @@ jobs:
           Files ${VERSION} — open-source Android file manager by Hizvoice.
 
           ## What's new in ${VERSION}
-          - New: radial option menu. Settings -> Menu style -> Radial opens a circular menu around the file thumbnail: Select, Copy, Move, Share, Rename and More ring around the center, each with its word under the icon. Delete stays separate in red at the bottom, away from your thumb. More opens the full options. It works in Browse, categories, search, Recent and Bookmarks. Pill stays the default until you switch.
+          - Fix: the radial menu was too big. It is now about 30% smaller — smaller circles, tighter ring, smaller center — with the word still under every icon.
+          - New: selection actions are radial too when Menu style is Radial. While selecting, a compact count button sits at the bottom-right and files stay tappable; tap it and the ring opens around the selected count: Select all, Copy, Cut, Vault, Share, Bookmark, Dev and Close, with Delete separate in red at the bottom. Tapping outside closes the ring only — your selection stays. Close exits selection. Works in Browse, categories, search and Recent. Pill style keeps the old selection bar exactly.
           - Fix kept from 1.5.16: long-pressing a category tile lifts it and drag rearrange works; tap still opens, order is saved, reset lives in Settings.
 
           ## Also in this line

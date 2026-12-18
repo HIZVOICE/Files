@@ -1507,7 +1507,7 @@ fun BrowseScreen(
                             }
                         }
                         if (selectionBarOffset < 96.dp) {
-                            FloatingSelectionBar(
+                            SelectionBarOrRadial(
                                 showCountBadge = false,
                                 count = selected.size,
                                 onSelectAll = {
@@ -1544,7 +1544,7 @@ fun BrowseScreen(
                         // V1.5.1: count badge above the
                         // selection bar's right side (the New
                         // folder FAB is hidden in search).
-                        if (selected.isNotEmpty()) {
+                        if (selected.isNotEmpty() && Settings.menuStyle(context) != com.hizvoice.filemanger.data.MenuStyle.RADIAL) {
                             SelectionCountBadge(
                                 count = selected.size,
                                 modifier = Modifier
@@ -1878,7 +1878,7 @@ fun BrowseScreen(
         // list (bottom content padding keeps the last row clear) and
         // sits above the tab bar; tab-bar auto-hide never hides it.
         if (selectionBarOffset < 96.dp) {
-            FloatingSelectionBar(
+            SelectionBarOrRadial(
                 showCountBadge = false,
                 count = selected.size,
                 onSelectAll = {
@@ -1967,7 +1967,7 @@ fun BrowseScreen(
         // (FAB hidden) it sits above the selection bar's right
         // side. Search-expanded renders its own badge inside the
         // search overlay, so this one hides then.
-        if (selected.isNotEmpty() && !searchExpanded) {
+        if (selected.isNotEmpty() && !searchExpanded && Settings.menuStyle(context) != com.hizvoice.filemanger.data.MenuStyle.RADIAL) {
             SelectionCountBadge(
                 count = selected.size,
                 modifier = Modifier
