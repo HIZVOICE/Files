@@ -16,6 +16,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -92,10 +93,8 @@ import androidx.compose.material3.SearchBar
 import androidx.compose.material3.SearchBarDefaults
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarResultState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -2789,6 +2788,10 @@ private fun CategoryGrid(
     val cellWidthPx = if (gridWidthPx > 0) {
         (gridWidthPx - with(density) { 8.dp.toPx() }) / 2f
     } else 0f
+    // The drag detector is keyed only by tile id (re-keying on
+    // order would cancel the drag mid-reorder), so it must read
+    // the live cell width through updated state.
+    val cellWidthState by rememberUpdatedState(cellWidthPx)
 
     fun tileTitle(id: String): String = when (id) {
         CategoryOrder.VAULT_ID -> "Vault"
@@ -2875,7 +2878,7 @@ private fun CategoryGrid(
                                     onDrag = { change, dragAmount ->
                                         change.consume()
                                         dragOffset += dragAmount
-                                        if (cellWidthPx > 0f) {
+                                        if (cellWidthState > 0f) {
                                             val target =
                                                 CategoryOrder
                                                     .dragTargetIndex(
@@ -2883,7 +2886,7 @@ private fun CategoryGrid(
                                                             dragStartIndex,
                                                         dxCells =
                                                             dragOffset.x /
-                                                                cellWidthPx,
+                                                                cellWidthState,
                                                         dyCells =
                                                             dragOffset.y /
                                                                 cellHeightPx,
@@ -2915,7 +2918,7 @@ private fun CategoryGrid(
                                                 dragOffset = Offset(
                                                     dragOffset.x -
                                                         colDelta *
-                                                        cellWidthPx,
+                                                        cellWidthState,
                                                     dragOffset.y -
                                                         rowDelta *
                                                         cellHeightPx
