@@ -54,7 +54,6 @@ import com.hizvoice.filemanger.data.RadialAction
 import com.hizvoice.filemanger.data.radialActions
 import com.hizvoice.filemanger.ui.components.FileLeadingVisual
 import kotlin.math.cos
-import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -123,16 +122,20 @@ internal fun RadialMenuOverlay(
                 val ring = radialActions(entry.isDirectory)
                 // Edge clamp: ring + item radius must fit the
                 // narrower screen dimension, with margin.
-                val maxRadius = min(maxWidth, maxHeight) / 2 - 44.dp
-                val radius = min(122.dp, maxRadius)
+                val maxRadius = minOf(maxWidth, maxHeight) / 2 - 44.dp
+                val radius = 122.dp.coerceAtMost(maxRadius)
+                    .coerceAtLeast(72.dp)
 
+                val density = androidx.compose.ui.platform
+                    .LocalDensity.current
+                val radiusPx = with(density) { radius.toPx() }
                 ring.forEachIndexed { index, action ->
                     // Start at the top, go clockwise.
                     val angle = -Math.PI / 2 +
                         index * 2 * Math.PI / ring.size
-                    val dx = (radius.value * cos(angle) *
+                    val dx = (radiusPx * cos(angle) *
                         progress.value).roundToInt()
-                    val dy = (radius.value * sin(angle) *
+                    val dy = (radiusPx * sin(angle) *
                         progress.value).roundToInt()
                     RadialItem(
                         action = action,
