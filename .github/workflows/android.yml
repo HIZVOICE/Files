@@ -166,7 +166,8 @@ jobs:
           Files ${VERSION} — open-source Android file manager by Hizvoice.
 
           ## What's new in ${VERSION}
-          - Fix: long-pressing a category tile on Browse home now lifts it and drag rearrange works. In 1.5.15 the long-press did nothing. Tap still opens the category, the order is saved, and reset lives in Settings.
+          - New: radial option menu. Settings -> Menu style -> Radial opens a circular menu around the file thumbnail: Select, Copy, Move, Share, Rename and More ring around the center, each with its word under the icon. Delete stays separate in red at the bottom, away from your thumb. More opens the full options. It works in Browse, categories, search, Recent and Bookmarks. Pill stays the default until you switch.
+          - Fix kept from 1.5.16: long-pressing a category tile lifts it and drag rearrange works; tap still opens, order is saved, reset lives in Settings.
 
           ## Also in this line
           - Tabs are Recent | Browse | Clean, and the app opens on Browse because of the categories.

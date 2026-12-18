@@ -13,6 +13,15 @@ else's app. Copy *features / ideas* only, reimplement them your way.
 - **Min SDK:** 30 (Android 11+), **Target SDK:** 35, **Compile SDK:** 35
 - **UI style:** Material 3 Expressive (dynamic colour on Android 12+)
 
+## Updates (V1.5.17)
+
+- New radial option menu: Settings -> Menu style -> Radial.
+  Select, Copy, Move, Share, Rename, More ring around the file
+  thumbnail (icon + word), Delete separate in red at the
+  bottom, More opens the full options. Works in Browse,
+  categories, search, Recent and Bookmarks; Pill stays the
+  default. Player untouched.
+
 ## Updates (V1.5.16)
 
 - Fix: long-pressing a category tile now lifts it and drag

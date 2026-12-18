@@ -3440,6 +3440,24 @@ internal fun PillMenuOverlay(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // V1.5.17: Settings -> Menu style. Radial replaces the pill
+    // on every surface that shows this overlay (Browse folders,
+    // categories, search, Recent, Bookmarks); Pill is the
+    // unchanged default. Read fresh on each recomposition so a
+    // Settings change applies to the next menu opened.
+    val context = LocalContext.current
+    if (Settings.menuStyle(context) ==
+        com.hizvoice.filemanger.data.MenuStyle.RADIAL
+    ) {
+        RadialMenuOverlay(
+            pillEntry = pillEntry,
+            actionsFor = actionsFor,
+            onMore = onMore,
+            onDismiss = onDismiss,
+            modifier = modifier
+        )
+        return
+    }
     var lastEntry by remember { mutableStateOf<FileEntry?>(null) }
     if (pillEntry != null) lastEntry = pillEntry
     val entry = pillEntry ?: lastEntry

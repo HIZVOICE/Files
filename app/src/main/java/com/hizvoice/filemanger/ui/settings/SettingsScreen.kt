@@ -33,6 +33,7 @@ import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.data.ReleaseNotes
 import com.hizvoice.filemanger.data.UpdateChecker
 import java.io.File
+import com.hizvoice.filemanger.data.MenuStyle
 import com.hizvoice.filemanger.data.ThemeMode
 import com.hizvoice.filemanger.root.RootShell
 import androidx.compose.runtime.getValue
@@ -69,6 +70,8 @@ fun SettingsScreen(
     // V1.4.3: pin Tools as a bottom tab (default off; FilesApp
     // re-syncs the bar/route when Settings closes).
     var toolsTabPinned by remember { mutableStateOf(Settings.toolsTabPinned(context)) }
+    // V1.5.17: option-menu style (Pill default / Radial).
+    var menuStyle by remember { mutableStateOf(Settings.menuStyle(context)) }
     // V1.5.13 update checker state (manual, one check per tap).
     var updateChecking by remember { mutableStateOf(false) }
     var updateMessage by remember { mutableStateOf<String?>(null) }
@@ -324,6 +327,43 @@ fun SettingsScreen(
             }
         }
 
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // V1.5.17: per-file/folder option menu style. Pill is
+        // the floating bar above the tab bar; Radial rings the
+        // actions around the file thumbnail. Applies everywhere
+        // the menu opens (Browse, categories, search, Recent,
+        // Bookmarks) from the next menu opened.
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(vertical = 8.dp)) {
+                Text(
+                    "Menu style",
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.padding(
+                        horizontal = 16.dp, vertical = 4.dp
+                    )
+                )
+                ThemeModeRow(
+                    label = "Pill",
+                    supporting = "Floating bar above the tab bar (default)",
+                    selected = menuStyle == MenuStyle.PILL,
+                    onClick = {
+                        menuStyle = MenuStyle.PILL
+                        Settings.setMenuStyle(context, MenuStyle.PILL)
+                    }
+                )
+                ThemeModeRow(
+                    label = "Radial",
+                    supporting = "Circular menu around the file thumbnail; Delete separate at the bottom",
+                    selected = menuStyle == MenuStyle.RADIAL,
+                    onClick = {
+                        menuStyle = MenuStyle.RADIAL
+                        Settings.setMenuStyle(context, MenuStyle.RADIAL)
+                    }
+                )
+            }
+        }
+
         Spacer(modifier = Modifier.height(16.dp))
         Text("Tabs", style = MaterialTheme.typography.titleMedium)
         Spacer(modifier = Modifier.height(8.dp))
@@ -399,7 +439,7 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(8.dp))
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp)) {
-                Text("Files 1.5.15", style = MaterialTheme.typography.bodyLarge)
+                Text("Files 1.5.17", style = MaterialTheme.typography.bodyLarge)
                 Text(
                     "com.hizvoice.filemanger — open-source file manager by Hizvoice",
                     style = MaterialTheme.typography.bodySmall

@@ -9,6 +9,48 @@ enum class ThemeMode { SYSTEM, LIGHT, DARK, PURE_BLACK, LIQUID_GLASS, LIQUID_GLA
 enum class ViewMode { LIST, GRID }
 
 /**
+ * V1.5.17: per-file/folder option menu style. PILL is the
+ * floating pill above the tab bar (default, unchanged);
+ * RADIAL opens the circular menu around the file thumbnail.
+ * Persisted by name; unknown/missing values fall back to PILL
+ * so an upgrade can never strand the user without a menu.
+ */
+enum class MenuStyle {
+    PILL, RADIAL;
+
+    companion object {
+        fun fromStored(name: String?): MenuStyle =
+            entries.firstOrNull { it.name == name } ?: PILL
+    }
+}
+
+/** Actions on the radial menu ring, in ring order from the top. */
+enum class RadialAction {
+    SELECT, COPY, MOVE, SHARE, RENAME, MORE
+}
+
+/**
+ * Ring contents for one entry. Share is files-only (existing
+ * rule), so folders get a five-action ring. Delete is never on
+ * the ring: it sits separate at the bottom, away from the
+ * thumb path (Hizvoice's destructive-control rule).
+ */
+fun radialActions(isDirectory: Boolean): List<RadialAction> =
+    if (isDirectory) {
+        listOf(
+            RadialAction.SELECT, RadialAction.COPY,
+            RadialAction.MOVE, RadialAction.RENAME,
+            RadialAction.MORE
+        )
+    } else {
+        listOf(
+            RadialAction.SELECT, RadialAction.COPY,
+            RadialAction.MOVE, RadialAction.SHARE,
+            RadialAction.RENAME, RadialAction.MORE
+        )
+    }
+
+/**
  * V1.4.3 per-context view modes: every list screen (and every
  * Browse sub-context) remembers its own List/Grid choice under
  * one of these keys instead of sharing one global mode. Defaults
@@ -67,6 +109,21 @@ object Settings {
     private const val KEY_BOOKMARKS = "bookmarks"
     private const val KEY_PIN_TOOLS_TAB = "pin_tools_tab"
     private const val KEY_CATEGORY_ORDER = "category_order"
+    private const val KEY_MENU_STYLE = "menu_style"
+
+    /** V1.5.17 option-menu style; PILL unless RADIAL was chosen. */
+    fun menuStyle(context: Context): MenuStyle =
+        MenuStyle.fromStored(
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_MENU_STYLE, MenuStyle.PILL.name)
+        )
+
+    fun setMenuStyle(context: Context, style: MenuStyle) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_MENU_STYLE, style.name)
+            .apply()
+    }
 
     fun themeMode(context: Context): ThemeMode {
         val name = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
