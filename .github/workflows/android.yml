@@ -163,23 +163,23 @@ jobs:
           SHA=$(sha256sum "$ASSET" | awk '{print $1}')
           echo "asset $ASSET sha256 $SHA"
           cat > release-notes.md <<EOF
-          Files ${VERSION} — open-source Android file manager by Hizvoice.
+          Files ${VERSION} — open-source Android file manager by Hizvoice. This is the big one: everything queued, official.
 
           ## What's new in ${VERSION}
-          - Cleaner top menu: the duplicate View options (List / Grid / Apply view to all) are removed from the ⋮ sheet — the List/Grid toggle icon already sits in the top bar, and each screen still remembers its own view.
-          - New: Menu style quick switch in the ⋮ sheet. Tap Pill or Radial there to change the file option menu style without opening Settings; it is the same setting as Settings -> Menu style and stays in sync both ways. Sort by, Settings and Dev stay in the sheet.
-          - Kept from 1.5.18: the radial menu is about 30% smaller, and selection actions are radial too when Menu style is Radial (count button bottom-right, ring around the selected count, Delete separate in red).
-          - Fix kept from 1.5.16: long-pressing a category tile lifts it and drag rearrange works; tap still opens, order is saved, reset lives in Settings.
+          - LibVLC is now the official player engine: VLC-level format support, including MKV files other players refuse. Player menu gains speed, audio/subtitle tracks, load subtitle file, equalizer, aspect ratio, audio/subtitle delay, sleep timer, snapshot and proper shuffle.
+          - Fixed a crash when stopping playback.
+          - Aspect ratio modes reworked (scale + aspect + crop together, like the VLC app) — phone verdict pending.
+          - Vault is now a compact list: tap opens inside the Vault in the matching player/viewer, long-press or the menu gives Remove from Vault, Extract to Download, Delete and Properties. Fingerprint and credential options live under Vault settings.
+          - Global progress circle in the bottom corner for moving, copying, deleting, restoring, extracting, zipping, Vault send and downloads: percentage ring, tap to see jobs and cancel, and the screen stays fully usable while work runs. Sending to Vault asks for the PIN once and returns to Browse.
+          - Auto floating video: pressing Home while a video plays floats it automatically (toggle in the player menu; Vault video never floats).
+          - One-time upgrade fix: a stuck "Apply view to all" flag from before 1.5.19 is cleared, so List/Grid choices apply per screen again.
 
-          ## Also in this line
-          - Tabs are Recent | Browse | Clean, and the app opens on Browse because of the categories.
-          - Folder swipe-back from the left edge, folders only — the player is untouched.
-          - Delete, permanent delete and Restore show progress (count, current file, size), completion, Undo after moving to Trash, and failures listed by name.
-          - Recent hides everything from the Android folder (WhatsApp media flood) and any file below 1 MB.
-          - Tapping the media notification opens the current playing media in the player, without restarting it.
+          ## Credits and licences
+          - Video/audio playback uses LibVLC 3.6.5 by the VideoLAN team (videolan.org), licensed under the GNU Lesser General Public License v2.1 (LGPL-2.1). LibVLC source: code.videolan.org/videolan/vlc
+          - Files itself is by Hizvoice.
 
           ## Install
-          Download ${ASSET} below and install it (allow install from your browser/file manager when Android asks), or update in-app from V1.5.13+. It installs over earlier Files builds — same signing key, no uninstall needed. arm64-v8a, Android 11+.
+          Download ${ASSET} below and install it (allow install from your browser/file manager when Android asks), or update in-app from V1.5.13+. It installs over earlier Files builds — same signing key, no uninstall needed. arm64-v8a, Android 11+. Note the size grows from about 22 MB to about 38 MB because the LibVLC engine is now inside.
 
           SHA-256 (${ASSET}): ${SHA}
           EOF
