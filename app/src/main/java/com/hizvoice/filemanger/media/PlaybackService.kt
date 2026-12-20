@@ -233,6 +233,9 @@ class PlaybackService : MediaSessionService() {
         fun videoSurfaceResized(view: SurfaceView, width: Int, height: Int) {
             livePlayer?.surfaceResized(view, width, height)
         }
+
+        // TEST LibVLC2 wired features (same process).
+        fun vlc(): VlcPlayer? = livePlayer
     }
 
     /** Refresh the companion snapshot from the live player. */

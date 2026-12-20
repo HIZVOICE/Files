@@ -8,6 +8,7 @@ import android.view.SurfaceView
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.util.UnstableApi
@@ -17,6 +18,7 @@ import java.io.File
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
+import org.videolan.libvlc.interfaces.IMedia
 
 /**
  * TEST BUILD ONLY (1.5.19-test-libvlc): LibVLC engine behind a
@@ -56,6 +58,15 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
     private var playerErrorValue: PlaybackException? = null
     private var surfaceView: SurfaceView? = null
     private var released = false
+    // TEST LibVLC2 wired features state.
+    private var rateValue = 1f
+    private var equalizer: MediaPlayer.Equalizer? = null
+    private var equalizerPreset = -1
+    private var sleepRunnable: Runnable? = null
+    private var sleepEndsAtMs = 0L
+    private val shufflePlayed = mutableSetOf<Int>()
+
+    data class TrackInfo(val id: Int, val name: String)
 
     init {
         vlc.setEventListener { event ->
@@ -119,6 +130,119 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
         }
     }
 
+    // ---- TEST LibVLC2: wired LibVLC features ----
+    fun speed(): Float = rateValue
+    fun setSpeed(rate: Float) {
+        rateValue = rate.coerceIn(0.25f, 4f)
+        try { vlc.setRate(rateValue) } catch (_: Exception) { }
+        invalidateState()
+    }
+    fun audioTracks(): List<TrackInfo> = try {
+        vlc.audioTracks?.map { TrackInfo(it.id, it.name ?: "Audio ${it.id}") }
+            ?: emptyList()
+    } catch (_: Exception) { emptyList() }
+    fun currentAudioTrack(): Int = try { vlc.audioTrack } catch (_: Exception) { -1 }
+    fun setAudioTrack(id: Int) { try { vlc.setAudioTrack(id) } catch (_: Exception) { } }
+    fun subtitleTracks(): List<TrackInfo> = try {
+        vlc.spuTracks?.map { TrackInfo(it.id, it.name ?: "Subtitle ${it.id}") }
+            ?: emptyList()
+    } catch (_: Exception) { emptyList() }
+    fun currentSubtitleTrack(): Int = try { vlc.spuTrack } catch (_: Exception) { -1 }
+    fun setSubtitleTrack(id: Int) { try { vlc.setSpuTrack(id) } catch (_: Exception) { } }
+    fun addExternalSubtitle(uri: Uri): Boolean = try {
+        vlc.addSlave(IMedia.Slave.Type.Subtitle, uri, true)
+    } catch (_: Exception) { false }
+    fun equalizerPresets(): List<String> = try {
+        (0 until MediaPlayer.Equalizer.getPresetCount()).map {
+            MediaPlayer.Equalizer.getPresetName(it) ?: "Preset $it"
+        }
+    } catch (_: Exception) { emptyList() }
+    fun equalizerPresetIndex(): Int = equalizerPreset
+    fun applyEqualizerPreset(index: Int) {
+        try {
+            if (index < 0) {
+                equalizer = null; equalizerPreset = -1
+                vlc.setEqualizer(null)
+            } else {
+                val eq = MediaPlayer.Equalizer.createFromPreset(index)
+                equalizer = eq; equalizerPreset = index
+                vlc.setEqualizer(eq)
+            }
+        } catch (_: Exception) { }
+    }
+    private fun ensureEqualizer(): MediaPlayer.Equalizer? {
+        if (equalizer == null) {
+            try {
+                val eq = MediaPlayer.Equalizer.create()
+                equalizer = eq; equalizerPreset = -2
+                vlc.setEqualizer(eq)
+            } catch (_: Exception) { }
+        }
+        return equalizer
+    }
+    fun equalizerBands(): List<Pair<Float, Float>> {
+        val eq = equalizer ?: return try {
+            val probe = MediaPlayer.Equalizer.create()
+            (0 until probe.bandCount).map {
+                probe.getBandFrequency(it) to 0f
+            }
+        } catch (_: Exception) { emptyList() }
+        return try {
+            (0 until eq.bandCount).map { eq.getBandFrequency(it) to eq.getAmp(it) }
+        } catch (_: Exception) { emptyList() }
+    }
+    fun setEqualizerBand(band: Int, ampDb: Float) {
+        try { ensureEqualizer()?.setAmp(band, ampDb.coerceIn(-20f, 20f)) }
+        catch (_: Exception) { }
+    }
+    fun equalizerPreAmp(): Float = try { equalizer?.preAmp ?: 0f }
+        catch (_: Exception) { 0f }
+    fun setEqualizerPreAmp(db: Float) {
+        try { ensureEqualizer()?.setPreAmp(db.coerceIn(-20f, 20f)) }
+        catch (_: Exception) { }
+    }
+    fun setVideoScaleMode(mode: String) {
+        val scale = when (mode) {
+            "Fit screen" -> MediaPlayer.ScaleType.SURFACE_FIT_SCREEN
+            "Fill" -> MediaPlayer.ScaleType.SURFACE_FILL
+            "16:9" -> MediaPlayer.ScaleType.SURFACE_16_9
+            "4:3" -> MediaPlayer.ScaleType.SURFACE_4_3
+            "16:10" -> MediaPlayer.ScaleType.SURFACE_16_10
+            "Original" -> MediaPlayer.ScaleType.SURFACE_ORIGINAL
+            else -> MediaPlayer.ScaleType.SURFACE_BEST_FIT
+        }
+        try { vlc.setVideoScale(scale) } catch (_: Exception) { }
+    }
+    fun audioDelayMs(): Long = try { vlc.audioDelay / 1000L }
+        catch (_: Exception) { 0L }
+    fun setAudioDelayMs(ms: Long) {
+        try { vlc.setAudioDelay(ms * 1000L) } catch (_: Exception) { }
+    }
+    fun subtitleDelayMs(): Long = try { vlc.spuDelay / 1000L }
+        catch (_: Exception) { 0L }
+    fun setSubtitleDelayMs(ms: Long) {
+        try { vlc.setSpuDelay(ms * 1000L) } catch (_: Exception) { }
+    }
+    fun setSleepTimer(minutes: Int) {
+        sleepRunnable?.let { handler.removeCallbacks(it) }
+        sleepRunnable = null; sleepEndsAtMs = 0L
+        if (minutes <= 0) return
+        val runnable = Runnable {
+            playWhenReadyState = false
+            try { vlc.pause() } catch (_: Exception) { }
+            sleepEndsAtMs = 0L
+            invalidateState()
+            callback?.onPlayingChanged(false)
+        }
+        sleepRunnable = runnable
+        sleepEndsAtMs = System.currentTimeMillis() + minutes * 60_000L
+        handler.postDelayed(runnable, minutes * 60_000L)
+    }
+    fun sleepRemainingMinutes(): Int =
+        if (sleepEndsAtMs == 0L) 0
+        else ((sleepEndsAtMs - System.currentTimeMillis() + 59_999L) / 60_000L)
+            .toInt().coerceAtLeast(0)
+
     fun attachSurface(view: SurfaceView) {
         if (surfaceView === view && vlc.vlcVout.areViewsAttached()) return
         surfaceView = view
@@ -175,6 +299,7 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
             }
         }
         vlc.play()
+        try { vlc.setRate(rateValue) } catch (_: Exception) { }
         if (!autoplay) {
             // Playing event pauses again; this covers slow opens.
             handler.postDelayed({ if (!playWhenReadyState) vlc.pause() }, 400)
@@ -203,6 +328,21 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
         when {
             repeatModeValue == Player.REPEAT_MODE_ONE ->
                 load(currentIndex, 0L, autoplay = playWhenReadyState)
+            shuffleValue && items.size > 1 &&
+                (items.indices.any { it != currentIndex && it !in shufflePlayed } ||
+                    repeatModeValue == Player.REPEAT_MODE_ALL) -> {
+                shufflePlayed.add(currentIndex)
+                var pool = items.indices.filter {
+                    it != currentIndex && it !in shufflePlayed
+                }
+                if (pool.isEmpty()) { // Repeat All: new shuffle round
+                    shufflePlayed.clear(); shufflePlayed.add(currentIndex)
+                    pool = items.indices.filter { it != currentIndex }
+                }
+                val next = pool.random()
+                load(next, callback?.resumePositionFor(next) ?: 0L,
+                    autoplay = playWhenReadyState)
+            }
             currentIndex < items.lastIndex -> {
                 val next = currentIndex + 1
                 load(next, callback?.resumePositionFor(next) ?: 0L,
@@ -250,7 +390,8 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
             Player.COMMAND_SET_SHUFFLE_MODE,
             Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
             Player.COMMAND_GET_TIMELINE,
-            Player.COMMAND_GET_METADATA
+            Player.COMMAND_GET_METADATA,
+            Player.COMMAND_SET_SPEED_AND_PITCH
         ).build()
         return State.Builder()
             .setAvailableCommands(commands)
@@ -275,6 +416,7 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
             )
             .setRepeatMode(repeatModeValue)
             .setShuffleModeEnabled(shuffleValue)
+            .setPlaybackParameters(PlaybackParameters(rateValue))
             .setPlayerError(playerErrorValue)
             .setIsLoading(playbackStateValue == Player.STATE_BUFFERING)
             .build()
@@ -333,6 +475,7 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
         startPositionMs: Long
     ): ListenableFuture<*> {
         items = mediaItems
+        shufflePlayed.clear()
         durationsMs = MutableList(mediaItems.size) { 0L }
         currentIndex = if (mediaItems.isEmpty()) 0
             else startIndex.coerceIn(mediaItems.indices)
@@ -433,6 +576,13 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
         return Futures.immediateVoidFuture()
     }
 
+    override fun handleSetPlaybackParameters(
+        playbackParameters: PlaybackParameters
+    ): ListenableFuture<*> {
+        setSpeed(playbackParameters.speed)
+        return Futures.immediateVoidFuture()
+    }
+
     override fun handleSetRepeatMode(repeatMode: Int): ListenableFuture<*> {
         repeatModeValue = repeatMode
         invalidateState()
@@ -443,6 +593,7 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
         shuffleModeEnabled: Boolean
     ): ListenableFuture<*> {
         shuffleValue = shuffleModeEnabled
+        shufflePlayed.clear()
         invalidateState()
         return Futures.immediateVoidFuture()
     }

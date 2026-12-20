@@ -17,8 +17,8 @@ android {
         ndk {
             abiFilters += "arm64-v8a"
         }
-        versionCode = 3903
-        versionName = "1.5.19-test-libvlc"
+        versionCode = 3904
+        versionName = "1.5.19-test-libvlc2"
     }
 
     // V1.3.0 fixed signing key (Hizvoice: uninstall before every
@@ -85,6 +85,12 @@ android {
     }
 
     packaging {
+        // TEST LibVLC2 slim packaging: compress native libs in
+        // the APK (legacy extraction at install) instead of
+        // storing libvlc.so uncompressed — 67.8MB -> ~35MB.
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
             // BouncyCastle (smbj/sshj) ships signed multi-release
             // jars; duplicate META-INF entries break packaging.
