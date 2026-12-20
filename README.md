@@ -13,6 +13,15 @@ else's app. Copy *features / ideas* only, reimplement them your way.
 - **Min SDK:** 30 (Android 11+), **Target SDK:** 35, **Compile SDK:** 35
 - **UI style:** Material 3 Expressive (dynamic colour on Android 12+)
 
+## Updates (V1.5.21)
+
+- Sending files to Vault no longer opens the Vault:
+  PIN prompt only, then straight back to where you were
+  while encrypting runs in the background on the progress
+  circle (cancel there). Vault contents are never shown
+  during a send, from Browse, Recent, Bookmarks, player
+  or photo viewer.
+
 ## Updates (V1.5.20)
 
 - LibVLC is now the official player engine (3.6.5,

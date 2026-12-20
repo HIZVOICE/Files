@@ -70,6 +70,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.hizvoice.filemanger.data.FileEntry
 import com.hizvoice.filemanger.ui.components.GlobalProgress
+import com.hizvoice.filemanger.tasks.BackgroundTasks
 import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.heavy.ApkEditor
 import com.hizvoice.filemanger.heavy.BootPart
@@ -1419,20 +1420,23 @@ private val VAULT_TEXT_EXTENSIONS = setOf(
 @Composable
 fun VaultScreen(
     onBack: () -> Unit,
-    // V1.5.3 Move to Vault from Browse/Recent/Bookmarks: files
-    // waiting to move in. The locked screen is the unlock prompt
-    // (PIN/pattern/password/fingerprint as configured) and the
-    // setup screen is the route when no vault exists yet; as
-    // soon as the vault is unlocked/created the move runs here
-    // with progress. Back before unlocking cancels the move —
-    // originals are untouched until each encrypt verifies.
+    // V1.5.21 Move to Vault from Browse/Recent/Bookmarks/
+    // player/photo: files waiting to move in. This screen is
+    // a PIN/setup PROMPT ONLY for a pending move — the Vault
+    // list never renders here (V1.5.20 encrypted inside this
+    // screen, exposing the unlocked list until done). On
+    // unlock the encrypt is handed to a background job
+    // (progress circle, cancel there) and the prompt closes
+    // instantly back to the exact origin screen. Back before
+    // unlocking cancels — originals untouched until each
+    // encrypt verifies inside Vault.moveIn.
     pendingMoveFiles: List<File> = emptyList(),
     onMoveDone: () -> Unit = {},
-    // V1.5.5 player/photo Vault move: single file, and the
-    // caller (FilesApp) closes this overlay and hands the
-    // outcome back to the player/photo viewer (advance +
-    // Undo) instead of staying on the vault list. Null keeps
-    // the V1.5.3 browse behaviour (stay, show the summary).
+    // Prompt handed the move to the background job: caller
+    // closes the prompt only (origin screen returns at once).
+    onPendingMoveStarted: () -> Unit = {},
+    // V1.5.5 player/photo single-file outcome, now delivered
+    // when the background job finishes (advance + Undo).
     onPendingMoveResult: ((VaultMoveOutcome) -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -1477,7 +1481,6 @@ fun VaultScreen(
     var transferProgress by remember {
         mutableStateOf<Triple<Int, Int, String>?>(null)
     }
-    var pendingMoveHandled by remember { mutableStateOf(false) }
     // V1.5.6 private-folder viewing: decrypted-temp viewer
     // state + decrypt progress (done, total, name).
     var vaultViewer by remember { mutableStateOf<VaultViewerState?>(null) }
@@ -1558,6 +1561,176 @@ fun VaultScreen(
         scope.launch {
             items = withContext(Dispatchers.IO) { Vault.items(context, pw) }
         }
+    }
+
+    // V1.5.21: hand a pending move to the app-scope
+    // background runner and close the prompt immediately.
+    // The job owns a credential COPY (wiped when it ends);
+    // this screen never unlocks, so no Vault list can render
+    // and Vault stays locked apart from the job's copy.
+    fun startPendingMoveBackground(credential: CharArray) {
+        val files = pendingMoveFiles
+        val appContext = context.applicationContext
+        val pwCopy = credential.copyOf()
+        val moveDone = onMoveDone
+        val resultCallback = onPendingMoveResult
+        BackgroundTasks.start(
+            appContext,
+            "Move to Vault",
+            key = "vault-move:" + System.nanoTime()
+        ) { handle ->
+            var moved = 0
+            var keptOriginal = 0
+            var skippedFolders = 0
+            var duplicates = 0
+            var cancelled = false
+            val failedNames = mutableListOf<String>()
+            var singleResult: Vault.MoveResult? = null
+            var summary = ""
+            try {
+                val existingNames = try {
+                    Vault.items(appContext, pwCopy)
+                        .map { it.originalName }.toSet()
+                } catch (e: Exception) { emptySet() }
+                files.forEachIndexed { index, file ->
+                    if (handle.isCancelled()) {
+                        cancelled = true
+                        return@forEachIndexed
+                    }
+                    handle.progress(
+                        file.name, index.toLong(),
+                        files.size.toLong()
+                    )
+                    when {
+                        file.isDirectory -> skippedFolders++
+                        !file.isFile -> failedNames += file.name
+                        else -> {
+                            if (file.name in existingNames) {
+                                duplicates++
+                            }
+                            val result = try {
+                                Vault.moveIn(appContext, pwCopy, file)
+                            } catch (e: Exception) { null }
+                            if (result != null) singleResult = result
+                            when {
+                                result == null ->
+                                    failedNames += file.name
+                                result.originalRemoved -> moved++
+                                else -> keptOriginal++
+                            }
+                        }
+                    }
+                }
+                if (handle.isCancelled()) cancelled = true
+                handle.progress(
+                    "Done", files.size.toLong(),
+                    files.size.toLong()
+                )
+                summary = buildString {
+                    append(
+                        if (files.size == 1 && moved == 1) {
+                            "Moved to Vault"
+                        } else {
+                            "Moved $moved file(s) to Vault"
+                        }
+                    )
+                    if (duplicates > 0) {
+                        append("; $duplicates duplicate name(s) " +
+                            "kept as separate vault items")
+                    }
+                    if (keptOriginal > 0) {
+                        append("; $keptOriginal original(s) could " +
+                            "not be removed (vault copy is safe, " +
+                            "original kept)")
+                    }
+                    if (skippedFolders > 0) {
+                        append("; $skippedFolders folder(s) " +
+                            "skipped (vault holds files — " +
+                            "compress a folder first)")
+                    }
+                    if (failedNames.isNotEmpty()) {
+                        append("; could not move: " +
+                            failedNames.joinToString(", ") +
+                            " (originals untouched)")
+                    }
+                    if (cancelled) {
+                        append("; cancelled — remaining " +
+                            "originals untouched")
+                    }
+                }
+                if (cancelled) handle.noteCancelled()
+                if (moved == 0 && keptOriginal == 0 &&
+                    failedNames.isNotEmpty()
+                ) {
+                    handle.noteFailed()
+                }
+                // Outcome + toast on Main; the origin screen
+                // may have been left meanwhile — FilesApp
+                // guards that (toast only, no forced nav).
+                withContext(Dispatchers.Main) {
+                    moveDone()
+                    val callback = resultCallback
+                    if (callback != null && files.size == 1) {
+                        val file = files.single()
+                        val result = singleResult
+                        callback(when {
+                            cancelled && result == null ->
+                                VaultMoveOutcome(
+                                    file, false, false,
+                                    "Move to Vault cancelled — " +
+                                        "${file.name} kept in place",
+                                    null
+                                )
+                            result == null -> VaultMoveOutcome(
+                                file, false, false,
+                                "Could not move ${file.name} " +
+                                    "to Vault",
+                                null
+                            )
+                            !result.originalRemoved ->
+                                VaultMoveOutcome(
+                                    file, true, false,
+                                    "Vault copy saved, but the " +
+                                        "original could not be " +
+                                        "removed — kept in place",
+                                    null
+                                )
+                            else -> {
+                                val undoPw = pwCopy.copyOf()
+                                val item = result.item
+                                VaultMoveOutcome(
+                                    file, true, true,
+                                    "Moved ${file.name} to Vault",
+                                    {
+                                        try {
+                                            Vault.restoreMove(
+                                                appContext, undoPw,
+                                                item, file
+                                            )
+                                        } catch (e: Exception) {
+                                            null
+                                        } finally {
+                                            undoPw.fill('\u0000')
+                                        }
+                                    }
+                                )
+                            }
+                        })
+                    } else {
+                        android.widget.Toast.makeText(
+                            appContext, summary,
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            } finally {
+                pwCopy.fill('\u0000')
+            }
+            summary.ifBlank { "Moved to Vault" }
+        }
+        entry = ""
+        pendingEntry = null
+        onPendingMoveStarted()
     }
 
     fun clearBio() {
@@ -1683,10 +1856,19 @@ fun VaultScreen(
                                             Vault.unlock(context, candidate)
                                         }
                                     ) {
-                                        unlocked = candidate
                                         wrongAttempts = 0
                                         error = null
-                                        refresh(candidate)
+                                        if (pendingMoveFiles
+                                                .isNotEmpty()
+                                        ) {
+                                            startPendingMoveBackground(
+                                                candidate
+                                            )
+                                            candidate.fill('\u0000')
+                                        } else {
+                                            unlocked = candidate
+                                            refresh(candidate)
+                                        }
                                     } else {
                                         // Credential changed since the
                                         // wrap: drop it, never retry it.
@@ -1775,17 +1957,37 @@ fun VaultScreen(
             }
             busy = false
             if (ok) {
-                unlocked = candidate
                 exists = true
                 storedType = type
                 entry = ""
                 pendingEntry = null
                 wrongAttempts = 0
                 error = null
-                message = if (wasExisting) null else "Vault created"
-                refresh(candidate)
-                if (!wasExisting && optInBio && biometricAvailable) {
-                    enableBio(candidate)
+                if (pendingMoveFiles.isNotEmpty()) {
+                    // Prompt-only: background job + instant
+                    // close, list never renders. Fingerprint
+                    // opt-in during setup-with-move is deferred
+                    // to Vault settings (no unlocked screen).
+                    if (!wasExisting && optInBio) {
+                        android.widget.Toast.makeText(
+                            context,
+                            "Vault created — turn fingerprint " +
+                                "unlock on in Vault settings",
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
+                    }
+                    startPendingMoveBackground(candidate)
+                    candidate.fill('\u0000')
+                } else {
+                    unlocked = candidate
+                    message = if (wasExisting) null
+                        else "Vault created"
+                    refresh(candidate)
+                    if (!wasExisting && optInBio &&
+                        biometricAvailable
+                    ) {
+                        enableBio(candidate)
+                    }
                 }
             } else {
                 candidate.fill('\u0000')
@@ -1893,143 +2095,6 @@ fun VaultScreen(
         }
     }
 
-    // V1.5.3: run the pending Move to Vault as soon as the vault
-    // is unlocked (or just created). Folders are skipped honestly
-    // (vault items are single files); an original is removed
-    // only after its encrypt verified inside Vault.moveIn.
-    LaunchedEffect(unlocked) {
-        val pw = unlocked ?: return@LaunchedEffect
-        if (pendingMoveFiles.isEmpty() || pendingMoveHandled) {
-            return@LaunchedEffect
-        }
-        pendingMoveHandled = true
-        val vaultJob = GlobalProgress.start("Move to Vault")
-        busy = true
-        val existingNames = withContext(Dispatchers.IO) {
-            Vault.items(context, pw).map { it.originalName }.toSet()
-        }
-        var moved = 0
-        var keptOriginal = 0
-        var skippedFolders = 0
-        var failed = 0
-        var duplicates = 0
-        var singleResult: Vault.MoveResult? = null
-        pendingMoveFiles.forEachIndexed { index, file ->
-            transferProgress = Triple(index, pendingMoveFiles.size, file.name)
-            GlobalProgress.update(vaultJob, file.name, if (pendingMoveFiles.isEmpty()) null else index.toFloat() / pendingMoveFiles.size)
-            when {
-                file.isDirectory -> skippedFolders++
-                !file.isFile -> failed++
-                else -> {
-                    if (file.name in existingNames) duplicates++
-                    val result = withContext(Dispatchers.IO) {
-                        try {
-                            Vault.moveIn(context, pw, file)
-                        } catch (e: Exception) {
-                            null
-                        }
-                    }
-                    if (result != null) singleResult = result
-                    when {
-                        result == null -> failed++
-                        result.originalRemoved -> moved++
-                        else -> keptOriginal++
-                    }
-                }
-            }
-        }
-        transferProgress = null
-        GlobalProgress.finish(
-            vaultJob,
-            if (failed > 0) listOf("$failed file(s) could not be moved") else emptyList()
-        )
-        busy = false
-        // V1.5.5: player/photo single-file move reports back
-        // and closes (FilesApp does the closing); the vault
-        // list summary below is the browse flow only.
-        val resultCallback = onPendingMoveResult
-        if (resultCallback != null && pendingMoveFiles.size == 1) {
-            val file = pendingMoveFiles.single()
-            val result = singleResult
-            val outcome = when {
-                result == null -> VaultMoveOutcome(
-                    file = file,
-                    moved = false,
-                    originalRemoved = false,
-                    message = "Could not move ${file.name} to Vault",
-                    undoRestore = null
-                )
-                !result.originalRemoved -> VaultMoveOutcome(
-                    file = file,
-                    moved = true,
-                    originalRemoved = false,
-                    message = "Vault copy saved, but the original " +
-                        "could not be removed — kept in place",
-                    undoRestore = null
-                )
-                else -> {
-                    // Undo needs the credential after this
-                    // screen closes: capture a copy (wiped
-                    // after use) + the vault item. The
-                    // application context avoids holding the
-                    // activity in the snackbar lambda.
-                    val pwCopy = pw.copyOf()
-                    val item = result.item
-                    val appContext = context.applicationContext
-                    VaultMoveOutcome(
-                        file = file,
-                        moved = true,
-                        originalRemoved = true,
-                        message = "Moved ${file.name} to Vault",
-                        undoRestore = {
-                            try {
-                                Vault.restoreMove(
-                                    appContext, pwCopy, item, file
-                                )
-                            } catch (e: Exception) {
-                                null
-                            } finally {
-                                pwCopy.fill('\u0000')
-                            }
-                        }
-                    )
-                }
-            }
-            onMoveDone()
-            resultCallback(outcome)
-            return@LaunchedEffect
-        }
-        message = buildString {
-            append("Moved $moved file(s) to vault")
-            if (duplicates > 0) {
-                append("; $duplicates duplicate name(s) kept as " +
-                    "separate vault items")
-            }
-            if (keptOriginal > 0) {
-                append("; $keptOriginal original(s) could not be " +
-                    "removed (vault copy is safe, original kept)")
-            }
-            if (skippedFolders > 0) {
-                append("; $skippedFolders folder(s) skipped " +
-                    "(vault holds files — compress a folder first)")
-            }
-            if (failed > 0) {
-                append("; $failed failed (originals untouched)")
-            }
-            append(". Back returns to where you were.")
-        }
-        // V1.5.20: PIN once, progress on the circle, then
-        // straight back to Browse — Vault does not stay
-        // open or close itself later.
-        android.widget.Toast.makeText(
-            context, message ?: "Moved to Vault",
-            android.widget.Toast.LENGTH_LONG
-        ).show()
-        onMoveDone()
-        lock()
-        onBack()
-    }
-
     // V1.5.6: tap an item = open it INSIDE the Vault. The
     // item (plus its same-kind queue for media/images) is
     // decrypted streaming into app-private vault-tmp and the
@@ -2130,7 +2195,7 @@ fun VaultScreen(
                 .verticalScroll(rememberScrollState()).padding(16.dp)
         ) {
             val pw = unlocked
-            if (pendingMoveFiles.isNotEmpty() && !pendingMoveHandled) {
+            if (pendingMoveFiles.isNotEmpty()) {
                 Text(
                     if (exists) {
                         "Unlock to move ${pendingMoveFiles.size} " +
@@ -2170,7 +2235,7 @@ fun VaultScreen(
                 )
                 Spacer(Modifier.height(16.dp))
             }
-            if (pw == null) {
+            if (pw == null || pendingMoveFiles.isNotEmpty()) {
                 Text(
                     when {
                         exists -> "Vault is locked. AES-256-GCM, " +

@@ -882,16 +882,18 @@ fun FilesApp(
     }
 
     else if (vaultMoveFiles != null) {
-        // V1.5.3 Move to Vault: VaultScreen shows the unlock
-        // prompt (or setup when no vault exists), then runs the
-        // move with progress; Back returns to the exact
-        // folder/category/search/Recent underneath.
+        // V1.5.21 Move to Vault: PIN/setup prompt only over
+        // the exact folder/category/search/Recent underneath.
+        // On unlock the encrypt runs in the background
+        // (progress circle) and this prompt closes instantly —
+        // the Vault list never renders during a send.
         val pending = vaultMoveFiles!!
         BackHandler { cancelVaultMove() }
         com.hizvoice.filemanger.ui.heavy.VaultScreen(
             onBack = { cancelVaultMove() },
             pendingMoveFiles = pending,
-            onMoveDone = { filesRefreshNonce++ }
+            onMoveDone = { filesRefreshNonce++ },
+            onPendingMoveStarted = { vaultMoveFiles = null }
         )
     }
 
@@ -993,13 +995,14 @@ fun FilesApp(
     }
 
     }
-    // V1.5.5: Vault unlock/setup ON TOP of the player/photo
-    // viewer. The main overlay chain above picks the player/
-    // photo first, so the browse Vault branch can never show
-    // over them; this second overlay does. Back (or the Vault
-    // top-bar back) cancels — original untouched, player/photo
-    // exactly as left. A completed move closes this overlay
-    // and hands the outcome to the player/photo screen.
+    // V1.5.21: Vault PIN/setup prompt ON TOP of the player/
+    // photo viewer. Back cancels — original untouched. On
+    // unlock the prompt closes instantly (playback/viewer
+    // exactly as left, Vault list never shown) and encrypt
+    // runs in the background; the outcome (advance + Undo)
+    // is handed back when the job finishes. If the user has
+    // left the player/photo by then, toast only — no forced
+    // navigation.
     if (vaultMoveFiles != null &&
         vaultMoveResultHandler != null &&
         (openMedia != null || openImage != null)
@@ -1021,11 +1024,17 @@ fun FilesApp(
                 onBack = { cancelVaultMove() },
                 pendingMoveFiles = pending,
                 onMoveDone = { filesRefreshNonce++ },
+                onPendingMoveStarted = { vaultMoveFiles = null },
                 onPendingMoveResult = { outcome ->
-                    vaultMoveFiles = null
-                    vaultMoveResultHandler = null
+                    if (vaultMoveResultHandler === handler) {
+                        vaultMoveResultHandler = null
+                    }
                     filesRefreshNonce++
-                    handler(outcome)
+                    if (openMedia != null || openImage != null) {
+                        handler(outcome)
+                    } else {
+                        showSingleToast(outcome.message)
+                    }
                 }
             )
         }
