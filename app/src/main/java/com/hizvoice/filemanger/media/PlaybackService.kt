@@ -269,8 +269,6 @@ class PlaybackService : MediaSessionService() {
     // already fresh-prepared once, and where. Cleared by a
     // manual transition or by 5s of real progress past it,
     // so it can never loop and never blocks a user tap.
-    private var silentRetryKey: String? = null
-    private var silentRetryPositionMs = 0L
 
     // Persist the live position once a second so background playback
     // (or the app being killed) still resumes correctly.
@@ -279,7 +277,6 @@ class PlaybackService : MediaSessionService() {
             publishSnapshot()
             savePosition()
             syncContinuePlay()
-            clearSilentRetryOnProgress()
             handler.postDelayed(this, 1000)
         }
     }
