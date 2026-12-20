@@ -444,6 +444,15 @@ fun SettingsScreen(
                     "com.hizvoice.filemanger — open-source file manager by Hizvoice",
                     style = MaterialTheme.typography.bodySmall
                 )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    "Video/audio playback uses LibVLC 3.6.5 by " +
+                        "the VideoLAN team (videolan.org), " +
+                        "licensed under the GNU Lesser General " +
+                        "Public License v2.1 (LGPL-2.1). " +
+                        "LibVLC source: code.videolan.org/videolan/vlc",
+                    style = MaterialTheme.typography.bodySmall
+                )
                 Spacer(modifier = Modifier.height(12.dp))
                 OutlinedButton(
                     onClick = { checkForUpdates() },
