@@ -15,6 +15,12 @@ import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.util.Rational
 import android.view.WindowManager
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -36,6 +42,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -117,7 +126,8 @@ import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import androidx.media3.ui.PlayerView
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.data.TrashRepository
 import com.hizvoice.filemanger.media.PlaybackPositions
@@ -130,6 +140,7 @@ import com.hizvoice.filemanger.ui.theme.applySystemBarAppearance
 import com.hizvoice.filemanger.ui.theme.forceShowSystemBarsOnDark
 import com.hizvoice.filemanger.ui.theme.isAppDarkTheme
 import java.io.File
+import java.io.FileOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
@@ -395,10 +406,36 @@ fun PlayerScreen(
     var fullscreen by rememberSaveable { mutableStateOf(false) }
     // V1.5.0 player toggles (⋮ menu), all persisted in Settings.
     var backgroundPlay by remember { mutableStateOf(Settings.backgroundPlay(context)) }
+    var autoPip by remember { mutableStateOf(Settings.autoPip(context)) }
     var continuePlay by remember { mutableStateOf(Settings.continuePlay(context)) }
     var resumePosition by remember { mutableStateOf(Settings.resumePosition(context)) }
     var controlsVisible by remember { mutableStateOf(true) }
     var menuExpanded by remember { mutableStateOf(false) }
+    // LibVLC wired-feature sheet: null = closed.
+    var vlcSheet by remember { mutableStateOf<String?>(null) }
+    var vlcTick by remember { mutableIntStateOf(0) }
+    var surfaceViewRef by remember { mutableStateOf<SurfaceView?>(null) }
+    val subtitleLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    try {
+                        val name = "subtitle-" + System.currentTimeMillis() + ".srt"
+                        val dest = File(context.cacheDir, name)
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            FileOutputStream(dest).use { input.copyTo(it) }
+                        } ?: return@withContext false
+                        PlaybackService.vlc()
+                            ?.addExternalSubtitle(Uri.fromFile(dest)) == true
+                    } catch (_: Exception) { false }
+                }
+                vlcTick++
+                onToast(if (ok) "Subtitle loaded" else "Subtitle load failed")
+            }
+        }
+    }
     var showQueue by remember { mutableStateOf(false) }
     var durations by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var timelineVersion by remember { mutableIntStateOf(0) }
@@ -635,6 +672,30 @@ fun PlayerScreen(
 
     // App to background (Home / recents) pauses only when
     // background play is off.
+    // V1.5.20 auto PiP: Home/recents while a video plays
+    // floats it automatically (toggle in ⋮). Vault video
+    // NEVER PiPs — it locks instead (ON_STOP below).
+    val autoPipNow by rememberUpdatedState(autoPip && !vaultMode)
+    val playingNow by rememberUpdatedState(isPlaying)
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        val act = activity
+        val interactive = try {
+            (context.getSystemService(android.content.Context.POWER_SERVICE)
+                as? android.os.PowerManager)?.isInteractive == true
+        } catch (_: Exception) { true }
+        if (autoPipNow && isVideoNow && playingNow && interactive &&
+            act != null && !act.isInPictureInPictureMode &&
+            !act.isFinishing && !act.isChangingConfigurations
+        ) {
+            try {
+                act.enterPictureInPictureMode(
+                    android.app.PictureInPictureParams.Builder()
+                        .setAspectRatio(android.util.Rational(16, 9))
+                        .build()
+                )
+            } catch (_: Exception) { }
+        }
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
         // V1.5.6 vault: background/screen-off stops playback
         // outright and clears the service queue (the Vault also
@@ -879,9 +940,13 @@ fun PlayerScreen(
     }
 
     fun next() {
-        // Exactly one step forward (wrap only on Repeat All;
-        // Repeat One still advances on a manual Next tap).
-        val target = QueueNavigation.manualNext(
+        // Shuffle on: random other track. Else exactly one
+        // step forward (wrap only on Repeat All; Repeat One
+        // still advances on a manual Next tap).
+        val target = if (shuffle && effectiveQueue.size > 1) {
+            val base = transitionBase()
+            effectiveQueue.indices.filter { it != base }.random()
+        } else QueueNavigation.manualNext(
             effectiveQueue.size, transitionBase(),
             wrap = repeatMode == Player.REPEAT_MODE_ALL
         )
@@ -1089,24 +1154,34 @@ fun PlayerScreen(
         if (isVideo) {
             AndroidView(
                 factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        this.player = player
-                        // ONE transport: Media3's own controller is
-                        // disabled; this screen draws the controls.
-                        useController = false
+                    SurfaceView(ctx).apply {
+                        holder.addCallback(object : SurfaceHolder.Callback {
+                            override fun surfaceCreated(holder: SurfaceHolder) {
+                                PlaybackService.attachVideoSurface(this@apply)
+                            }
+                            override fun surfaceChanged(
+                                holder: SurfaceHolder, format: Int,
+                                width: Int, height: Int
+                            ) {
+                                PlaybackService.attachVideoSurface(this@apply)
+                                PlaybackService.videoSurfaceResized(
+                                    this@apply, width, height
+                                )
+                            }
+                            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                PlaybackService.detachVideoSurface(this@apply)
+                            }
+                        })
                     }
                 },
-                // Rebind only on a real player change: the
-                // surface stays attached across queue
-                // transitions while the service recreates
-                // the decoder against it (V1.5.9); detaching
-                // on every recomposition would churn it.
                 update = { view ->
-                    if (view.player != player) view.player = player
+                    surfaceViewRef = view
+                    PlaybackService.attachVideoSurface(view)
                 },
-                // Detach on release so the surface hands over
-                // cleanly to background playback / PiP.
-                onRelease = { view -> view.player = null },
+                onRelease = { view ->
+                    if (surfaceViewRef === view) surfaceViewRef = null
+                    PlaybackService.detachVideoSurface(view)
+                },
                 modifier = Modifier.fillMaxSize()
             )
         } else {
@@ -1662,6 +1737,13 @@ fun PlayerScreen(
                                     backgroundPlay = !backgroundPlay
                                     Settings.setBackgroundPlay(context, backgroundPlay)
                                 }
+                                if (!vaultMode) ToggleMenuItem(
+                                    "Auto floating video", autoPip,
+                                    enabled = isVideo
+                                ) {
+                                    autoPip = !autoPip
+                                    Settings.setAutoPip(context, autoPip)
+                                }
                                 ToggleMenuItem("Continue play", continuePlay) {
                                     continuePlay = !continuePlay
                                     Settings.setContinuePlay(context, continuePlay)
@@ -1672,6 +1754,79 @@ fun PlayerScreen(
                                     resumePosition = !resumePosition
                                     Settings.setResumePosition(context, resumePosition)
                                 }
+                                HorizontalDivider()
+                                // V1.5.20 LibVLC wired features.
+                                listOf(
+                                    "Speed", "Audio track", "Subtitles",
+                                    "Equalizer", "Aspect ratio",
+                                    "Audio / subtitle delay", "Sleep timer"
+                                ).forEach { label ->
+                                    DropdownMenuItem(
+                                        text = { Text(label) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            vlcTick++
+                                            vlcSheet = label
+                                        }
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("Load subtitle file") },
+                                    enabled = isVideo,
+                                    onClick = {
+                                        menuExpanded = false
+                                        subtitleLauncher.launch(arrayOf("*/*"))
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Snapshot") },
+                                    enabled = isVideo,
+                                    onClick = {
+                                        menuExpanded = false
+                                        val view = surfaceViewRef
+                                        if (view == null || view.width == 0) {
+                                            onToast("Snapshot not ready")
+                                        } else {
+                                            val bmp = Bitmap.createBitmap(
+                                                view.width, view.height,
+                                                Bitmap.Config.ARGB_8888
+                                            )
+                                            PixelCopy.request(
+                                                view, bmp,
+                                                { result ->
+                                                    if (result == PixelCopy.SUCCESS) {
+                                                        scope.launch {
+                                                            val saved = withContext(Dispatchers.IO) {
+                                                                try {
+                                                                    val dir = File(
+                                                                        Environment.getExternalStoragePublicDirectory(
+                                                                            Environment.DIRECTORY_PICTURES
+                                                                        ), "Files"
+                                                                    ).apply { mkdirs() }
+                                                                    val out = File(
+                                                                        dir,
+                                                                        "snapshot-" + System.currentTimeMillis() + ".png"
+                                                                    )
+                                                                    FileOutputStream(out).use {
+                                                                        bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
+                                                                    }
+                                                                    out.absolutePath
+                                                                } catch (_: Exception) { null }
+                                                            }
+                                                            onToast(
+                                                                if (saved != null) "Snapshot saved: $saved"
+                                                                else "Snapshot save failed"
+                                                            )
+                                                        }
+                                                    } else {
+                                                        onToast("Snapshot failed")
+                                                    }
+                                                },
+                                                Handler(Looper.getMainLooper())
+                                            )
+                                        }
+                                    }
+                                )
                             }
                         }
                     }
@@ -1703,6 +1858,223 @@ fun PlayerScreen(
                     }
                     }
                 }
+            }
+        }
+    }
+
+
+    // ---- V1.5.20 LibVLC wired-feature sheet ----
+    vlcSheet?.let { sheetName ->
+        val vlc = PlaybackService.vlc()
+        ModalBottomSheet(
+            onDismissRequest = { vlcSheet = null },
+            sheetState = rememberModalBottomSheetState()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 560.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+            ) {
+                Text("$sheetName", style = MaterialTheme.typography.titleMedium)
+                if (vlcTick < 0) Text("") // state read: refresh sheet
+                Spacer(modifier = Modifier.height(12.dp))
+                if (vlc == null) {
+                    Text("Player not ready yet.")
+                } else when (sheetName) {
+                    "Speed" -> {
+                        listOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 3f, 4f)
+                            .forEach { rate ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth()
+                                        .clickable {
+                                            vlc.setSpeed(rate); vlcTick++
+                                        }
+                                        .padding(vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        if (rate == 1f) "Normal (1x)" else "${rate}x",
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (vlc.speed() == rate) Icon(
+                                        Icons.Filled.Check, contentDescription = "Selected"
+                                    )
+                                }
+                            }
+                    }
+                    "Audio track" -> {
+                        val tracks = vlc.audioTracks()
+                        if (tracks.isEmpty()) Text("No audio tracks reported yet — play first.")
+                        tracks.forEach { track ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .clickable {
+                                        vlc.setAudioTrack(track.id); vlcTick++
+                                    }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(track.name, modifier = Modifier.weight(1f))
+                                if (vlc.currentAudioTrack() == track.id) Icon(
+                                    Icons.Filled.Check, contentDescription = "Selected"
+                                )
+                            }
+                        }
+                    }
+                    "Subtitles" -> {
+                        val tracks = vlc.subtitleTracks()
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable { vlc.setSubtitleTrack(-1); vlcTick++ }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Off", modifier = Modifier.weight(1f))
+                            if (vlc.currentSubtitleTrack() == -1) Icon(
+                                Icons.Filled.Check, contentDescription = "Selected"
+                            )
+                        }
+                        if (tracks.isEmpty()) Text("No subtitle tracks in this file. Use Load subtitle file in the menu.")
+                        tracks.forEach { track ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .clickable {
+                                        vlc.setSubtitleTrack(track.id); vlcTick++
+                                    }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(track.name, modifier = Modifier.weight(1f))
+                                if (vlc.currentSubtitleTrack() == track.id) Icon(
+                                    Icons.Filled.Check, contentDescription = "Selected"
+                                )
+                            }
+                        }
+                    }
+                    "Equalizer" -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable { vlc.applyEqualizerPreset(-1); vlcTick++ }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Off", modifier = Modifier.weight(1f))
+                            if (vlc.equalizerPresetIndex() == -1) Icon(
+                                Icons.Filled.Check, contentDescription = "Selected"
+                            )
+                        }
+                        vlc.equalizerPresets().forEachIndexed { index, name ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .clickable {
+                                        vlc.applyEqualizerPreset(index); vlcTick++
+                                    }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(name, modifier = Modifier.weight(1f))
+                                if (vlc.equalizerPresetIndex() == index) Icon(
+                                    Icons.Filled.Check, contentDescription = "Selected"
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            "Preamp ${"%.0f".format(vlc.equalizerPreAmp())} dB",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Slider(
+                            value = vlc.equalizerPreAmp(),
+                            onValueChange = { vlc.setEqualizerPreAmp(it); vlcTick++ },
+                            valueRange = -12f..12f
+                        )
+                        vlc.equalizerBands().forEachIndexed { band, (freq, amp) ->
+                            val label = if (freq >= 1000f) {
+                                "${"%.1f".format(freq / 1000f)} kHz"
+                            } else "${freq.toInt()} Hz"
+                            Text(
+                                "$label  ${"%.0f".format(amp)} dB",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Slider(
+                                value = amp,
+                                onValueChange = {
+                                    vlc.setEqualizerBand(band, it); vlcTick++
+                                },
+                                valueRange = -12f..12f
+                            )
+                        }
+                    }
+                    "Aspect ratio" -> {
+                        listOf(
+                            "Best fit", "Fit screen", "Fill",
+                            "16:9", "4:3", "16:10", "Original"
+                        ).forEach { mode ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .clickable {
+                                        vlc.setVideoScaleMode(mode)
+                                        vlcSheet = null
+                                        onToast("Aspect: $mode")
+                                    }
+                                    .padding(vertical = 10.dp)
+                            ) { Text(mode) }
+                        }
+                    }
+                    "Audio / subtitle delay" -> {
+                        Text("Audio delay: ${vlc.audioDelayMs()} ms")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Button(onClick = {
+                                vlc.setAudioDelayMs(vlc.audioDelayMs() - 50); vlcTick++
+                            }) { Text("-50 ms") }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(onClick = {
+                                vlc.setAudioDelayMs(0); vlcTick++
+                            }) { Text("Reset") }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(onClick = {
+                                vlc.setAudioDelayMs(vlc.audioDelayMs() + 50); vlcTick++
+                            }) { Text("+50 ms") }
+                        }
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Text("Subtitle delay: ${vlc.subtitleDelayMs()} ms")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Button(onClick = {
+                                vlc.setSubtitleDelayMs(vlc.subtitleDelayMs() - 50); vlcTick++
+                            }) { Text("-50 ms") }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(onClick = {
+                                vlc.setSubtitleDelayMs(0); vlcTick++
+                            }) { Text("Reset") }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(onClick = {
+                                vlc.setSubtitleDelayMs(vlc.subtitleDelayMs() + 50); vlcTick++
+                            }) { Text("+50 ms") }
+                        }
+                    }
+                    "Sleep timer" -> {
+                        val remaining = vlc.sleepRemainingMinutes()
+                        if (remaining > 0) Text("Pauses in about $remaining min")
+                        listOf(0, 15, 30, 45, 60, 90).forEach { minutes ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .clickable {
+                                        vlc.setSleepTimer(minutes); vlcTick++
+                                        onToast(
+                                            if (minutes == 0) "Sleep timer off"
+                                            else "Sleep timer: $minutes min"
+                                        )
+                                    }
+                                    .padding(vertical = 10.dp)
+                            ) {
+                                Text(if (minutes == 0) "Off" else "$minutes minutes")
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(24.dp))
             }
         }
     }

@@ -55,6 +55,7 @@ class MainActivity : FragmentActivity() {
         // first composition leaves a log in Download. Install is
         // internally guarded and cannot break startup.
         CrashLogger.install(this)
+        Settings.migrateV1520(this)
         super.onCreate(savedInstanceState)
         handleOpenPlayerIntent(intent)
         HomeShortcuts.pathFromIntent(intent)?.let { path ->

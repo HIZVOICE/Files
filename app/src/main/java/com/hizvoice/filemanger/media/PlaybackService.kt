@@ -6,13 +6,11 @@ import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
-import androidx.media3.common.C
-import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.ExoPlayer
+import android.view.SurfaceView
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.hizvoice.filemanger.MainActivity
@@ -218,6 +216,26 @@ class PlaybackService : MediaSessionService() {
                     snap.currentPath in snap.queuePaths &&
                     snap.queuePaths.none { "/vault-tmp/" in it }
             }
+
+        // V1.5.20 LibVLC: PlayerScreen (same process) hands its
+        // SurfaceView to the service player for IVLCVout.
+        @Volatile
+        private var livePlayer: VlcPlayer? = null
+
+        fun attachVideoSurface(view: SurfaceView) {
+            livePlayer?.attachSurface(view)
+        }
+
+        fun detachVideoSurface(view: SurfaceView) {
+            livePlayer?.detachSurface(view)
+        }
+
+        fun videoSurfaceResized(view: SurfaceView, width: Int, height: Int) {
+            livePlayer?.surfaceResized(view, width, height)
+        }
+
+        // V1.5.20 LibVLC wired features (same process).
+        fun vlc(): VlcPlayer? = livePlayer
     }
 
     /** Refresh the companion snapshot from the live player. */
@@ -239,7 +257,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     private var mediaSession: MediaSession? = null
-    private var exoPlayer: ExoPlayer? = null
+    private var exoPlayer: VlcPlayer? = null
     private val handler = Handler(Looper.getMainLooper())
 
     /** The one live toast; a new message replaces it, never stacks. */
@@ -254,8 +272,6 @@ class PlaybackService : MediaSessionService() {
     // already fresh-prepared once, and where. Cleared by a
     // manual transition or by 5s of real progress past it,
     // so it can never loop and never blocks a user tap.
-    private var silentRetryKey: String? = null
-    private var silentRetryPositionMs = 0L
 
     // Persist the live position once a second so background playback
     // (or the app being killed) still resumes correctly.
@@ -264,40 +280,13 @@ class PlaybackService : MediaSessionService() {
             publishSnapshot()
             savePosition()
             syncContinuePlay()
-            clearSilentRetryOnProgress()
             handler.postDelayed(this, 1000)
         }
     }
 
-    /** A retried item that then plays 5s past the failure
-     *  point has recovered; a later failure is a new attempt. */
-    private fun clearSilentRetryOnProgress() {
-        if (silentRetryKey == null) return
-        val player = exoPlayer ?: return
-        if (player.isPlaying &&
-            player.currentPosition > silentRetryPositionMs + 5000
-        ) {
-            silentRetryKey = null
-        }
-    }
-
-    /**
-     * Recreate the decoders for [index] at [positionMs]:
-     * stop() resets every renderer and releases its codec
-     * (the player keeps the video surface), seekTo parks on
-     * the target, prepare() builds fresh codecs bound to
-     * that surface. This — not a bare cross-item seek — is
-     * how every queue transition moves (see class doc).
-     * Runs synchronously on the main thread per command, so
-     * a rapid Next sequence simply stops/re-prepares again
-     * and the final target wins; nothing queues stale.
-     */
     private fun freshPrepare(index: Int, positionMs: Long, play: Boolean) {
         val player = exoPlayer ?: return
-        if (index !in 0 until player.mediaItemCount) return
-        player.stop()
         player.seekTo(index, positionMs.coerceAtLeast(0L))
-        player.prepare()
         if (play) player.play()
     }
 
@@ -362,23 +351,6 @@ class PlaybackService : MediaSessionService() {
             )
             return
         }
-        val positionMs = player.currentPosition.coerceAtLeast(0L)
-        val key = QueueNavigation.retryKey(path, positionMs)
-        if (!QueueNavigation.shouldSilentRetry(
-                isFileReadError = false,
-                alreadyRetriedKey = silentRetryKey,
-                thisKey = key
-            )
-        ) {
-            return
-        }
-        silentRetryKey = key
-        silentRetryPositionMs = positionMs
-        freshPrepare(
-            player.currentMediaItemIndex,
-            positionMs,
-            play = player.playWhenReady
-        )
     }
 
     /**
@@ -393,11 +365,8 @@ class PlaybackService : MediaSessionService() {
      * final second of a track may miss that track's end.
      */
     private fun syncContinuePlay() {
-        val player = exoPlayer ?: return
-        val path = player.currentMediaItem?.mediaId ?: return
-        val isAudio = File(path).extension.lowercase() in
-            setOf("mp3", "flac", "wav", "ogg", "m4a", "aac", "opus")
-        player.pauseAtEndOfMediaItems = isAudio && !Settings.continuePlay(this)
+        // LibVLC test: continue-play enforced in VlcPlayer
+        // end-of-item callback (pauseAtEndOfCurrent).
     }
 
     override fun onCreate() {
@@ -407,236 +376,41 @@ class PlaybackService : MediaSessionService() {
         // TrueHD forced to FFmpeg (the platform stack claims
         // them and then fails), stereo downmix for 5.1/7.1
         // audio, and MediaCodec decoder fallback. See that file.
-        val player = ExoPlayer.Builder(this)
-            .setRenderersFactory(FilesRenderersFactory(this))
-            .build()
+        // V1.5.20: LibVLC engine (VlcPlayer) instead of
+        // ExoPlayer + NextLib. Same MediaSession/notification/
+        // queue surface for PlayerScreen.
+        val player = VlcPlayer(this)
         exoPlayer = player
-        player.addListener(object : Player.Listener {
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
+        livePlayer = player
+        player.callback = object : VlcPlayer.Callback {
+            override fun onTransition() {
+                saveLastKnownPosition()
+                publishSnapshot()
+                lastMediaId = player.currentMediaItem?.mediaId
+                lastPositionMs = player.currentPosition.coerceAtLeast(0L)
+                lastDurationMs = player.duration
+            }
+
+            override fun onPlayingChanged(isPlaying: Boolean) {
                 publishSnapshot()
                 if (!isPlaying) savePosition()
             }
 
-            override fun onTimelineChanged(
-                timeline: androidx.media3.common.Timeline,
-                reason: Int
-            ) {
-                publishSnapshot()
-            }
-
-            override fun onMediaItemTransition(
-                mediaItem: MediaItem?,
-                reason: Int
-            ) {
-                // Save the item being left, not the new item at 0.
-                saveLastKnownPosition()
-                publishSnapshot()
-                val newMediaId = mediaItem?.mediaId
-                lastMediaId = newMediaId
-                lastPositionMs = player.currentPosition.coerceAtLeast(0L)
-                lastDurationMs = player.duration
-                // Resume position for the new item on NATURAL
-                // roll-through only: every manual surface
-                // (screen jump, notification next/previous,
-                // Delete/Vault advance, Undo) already seeks to
-                // the resume position inside its fresh-prepare,
-                // and a second seek during fresh decoder init
-                // is exactly the reconfiguration this build
-                // removes. Guarded against seeking to/past the
-                // end, which would instantly complete and roll
-                // into the next item.
-                if (reason ==
-                    Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
-                    newMediaId != null &&
-                    "/vault-tmp/" !in newMediaId &&
-                    Settings.resumePosition(this@PlaybackService)
-                ) {
-                    val saved = PlaybackPositions.get(
-                        this@PlaybackService, File(newMediaId)
-                    )
-                    val duration = player.duration
-                    if (saved > 1500 &&
-                        (duration <= 0 || saved < duration - 3000) &&
-                        player.currentPosition < 1500
-                    ) {
-                        player.seekTo(saved)
-                    }
-                }
-            }
-
-            override fun onPlayerError(error: PlaybackException) {
+            override fun onError(error: PlaybackException) {
                 onPlayerError(player, error)
             }
-        })
-        // V1.5.9 decoder lifecycle, enforced here so EVERY
-        // surface gets it identically: screen Next/Previous,
-        // swipe and Up-next tap (seekTo(index, pos) via the
-        // MediaController), adopt-queue and manual selection
-        // (seekTo / setMediaItems), Delete/Vault advance and
-        // Undo re-insert (seekTo after remove/add),
-        // notification + background next/previous
-        // (seekToNext/Previous, which bypass the screen),
-        // vault queue (same screen paths on temp files).
-        // Each item change is stop -> seek -> prepare on the
-        // real ExoPlayer (freshPrepare): renderers reset,
-        // old codecs released, fresh codecs bind to the
-        // retained video surface. In-item seeks (scrub,
-        // double-tap, restart-past-3s) are NOT intercepted —
-        // they keep the live decoder, as they should.
-        // No overlay/skip/toast is reintroduced anywhere.
-        val sessionPlayer = object : ForwardingPlayer(player) {
 
-            override fun play() {
-                // Play after a stall rebuilds the decoder for
-                // the same item instead of prepare()-only.
-                if (playerError != null) {
-                    silentRetryKey = null
-                    freshPrepare(
-                        currentMediaItemIndex,
-                        currentPosition.coerceAtLeast(0L),
-                        play = true
-                    )
-                } else {
-                    super.play()
-                }
-            }
+            override fun resumePositionFor(index: Int): Long =
+                this@PlaybackService.resumePositionFor(index)
 
-            override fun prepare() {
-                if (playerError != null) {
-                    silentRetryKey = null
-                    freshPrepare(
-                        currentMediaItemIndex,
-                        currentPosition.coerceAtLeast(0L),
-                        play = playWhenReady
-                    )
-                } else {
-                    super.prepare()
-                }
-            }
-
-            override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
-                if (QueueNavigation.shouldFreshPrepare(
-                        currentIndex = currentMediaItemIndex,
-                        targetIndex = mediaItemIndex,
-                        queueSize = mediaItemCount,
-                        hasError = playerError != null,
-                        playbackState = playbackState
-                    )
-                ) {
-                    // A manual tap is a new attempt: it also
-                    // re-arms the one silent retry.
-                    silentRetryKey = null
-                    freshPrepare(
-                        mediaItemIndex, positionMs,
-                        play = playWhenReady
-                    )
-                } else {
-                    super.seekTo(mediaItemIndex, positionMs)
-                }
-            }
-
-            override fun seekToDefaultPosition() {
-                seekToDefaultPosition(currentMediaItemIndex)
-            }
-
-            override fun seekToDefaultPosition(mediaItemIndex: Int) {
-                silentRetryKey = null
-                freshPrepare(
-                    mediaItemIndex, 0L, play = playWhenReady
-                )
-            }
-
-            private fun transitionToWindow(next: Boolean) {
-                val timeline = currentTimeline
-                if (timeline.isEmpty) return
-                val target = if (next) {
-                    timeline.getNextWindowIndex(
-                        currentMediaItemIndex, repeatMode,
-                        shuffleModeEnabled
-                    )
-                } else {
-                    timeline.getPreviousWindowIndex(
-                        currentMediaItemIndex, repeatMode,
-                        shuffleModeEnabled
-                    )
-                }
-                // Queue end: no target, no stop — playback
-                // stays exactly where it is.
-                if (target == C.INDEX_UNSET) return
-                silentRetryKey = null
-                freshPrepare(
-                    target, resumePositionFor(target),
-                    play = playWhenReady
-                )
-            }
-
-            override fun seekToNextMediaItem() =
-                transitionToWindow(next = true)
-
-            override fun seekToNext() =
-                transitionToWindow(next = true)
-
-            override fun seekToPreviousMediaItem() =
-                transitionToWindow(next = false)
-
-            override fun seekToPrevious() {
-                // Standard transport semantics: past 3s,
-                // Previous restarts this item (in-item seek,
-                // live decoder kept); otherwise one item back
-                // with recreated decoders.
-                if (currentPosition > 3000) {
-                    super.seekTo(0L)
-                } else {
-                    transitionToWindow(next = false)
-                }
-            }
-
-            // A new queue (manual selection / vault queue)
-            // also starts from released decoders: stop first,
-            // then the screen's prepare()+play() builds fresh
-            // codecs for the chosen item.
-            override fun setMediaItem(mediaItem: MediaItem) {
-                silentRetryKey = null
-                player.stop()
-                super.setMediaItem(mediaItem)
-            }
-
-            override fun setMediaItem(
-                mediaItem: MediaItem,
-                startPositionMs: Long
-            ) {
-                silentRetryKey = null
-                player.stop()
-                super.setMediaItem(mediaItem, startPositionMs)
-            }
-
-            override fun setMediaItems(mediaItems: List<MediaItem>) {
-                silentRetryKey = null
-                player.stop()
-                super.setMediaItems(mediaItems)
-            }
-
-            override fun setMediaItems(
-                mediaItems: List<MediaItem>,
-                resetPosition: Boolean
-            ) {
-                silentRetryKey = null
-                player.stop()
-                super.setMediaItems(mediaItems, resetPosition)
-            }
-
-            override fun setMediaItems(
-                mediaItems: List<MediaItem>,
-                startIndex: Int,
-                startPositionMs: Long
-            ) {
-                silentRetryKey = null
-                player.stop()
-                super.setMediaItems(
-                    mediaItems, startIndex, startPositionMs
-                )
+            override fun pauseAtEndOfCurrent(): Boolean {
+                val path = player.currentMediaItem?.mediaId ?: return false
+                val isAudio = File(path).extension.lowercase() in
+                    setOf("mp3", "flac", "wav", "ogg", "m4a", "aac", "opus")
+                return isAudio && !Settings.continuePlay(this@PlaybackService)
             }
         }
+        val sessionPlayer = player
         // V1.5.12: unique action + extra + request code, so the
         // notification tap is distinguishable from a plain app
         // launch and always routes to the current player.
@@ -675,6 +449,7 @@ class PlaybackService : MediaSessionService() {
         }
         mediaSession = null
         exoPlayer = null
+        livePlayer = null
         super.onDestroy()
     }
 

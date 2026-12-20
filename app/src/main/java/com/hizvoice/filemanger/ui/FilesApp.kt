@@ -77,6 +77,7 @@ import com.hizvoice.filemanger.ui.editor.DiffScreen
 import com.hizvoice.filemanger.ui.editor.HexEditorScreen
 import com.hizvoice.filemanger.ui.editor.StructuredViewerScreen
 import com.hizvoice.filemanger.ui.settings.SettingsScreen
+import com.hizvoice.filemanger.ui.components.GlobalProgressCircle
 import java.io.File
 
 private enum class Tab(val label: String, val icon: ImageVector) {
@@ -1029,6 +1030,8 @@ fun FilesApp(
             )
         }
     }
+    // V1.5.20 global progress circle above every screen.
+    GlobalProgressCircle()
     // App snackbar host above the overlay (toasts + root
     // remount summary; Undo is the icon below / in-player).
     Box(modifier = Modifier.fillMaxSize()) {

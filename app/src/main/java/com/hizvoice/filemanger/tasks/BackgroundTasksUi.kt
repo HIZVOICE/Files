@@ -79,23 +79,9 @@ fun TaskProgressDialog(
     onCancel: () -> Unit,
     cancellable: Boolean = true
 ) {
-    AlertDialog(
-        onDismissRequest = { },
-        title = { Text(state.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-        text = { TaskProgressContent(state) },
-        confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PillButton(label = "Hide", onClick = onHide, filled = true)
-                if (cancellable) {
-                    PillButton(
-                        label = "Cancel",
-                        onClick = onCancel,
-                        destructive = true
-                    )
-                }
-            }
-        }
-    )
+    // V1.5.20: no blocking dialog. The global progress
+    // circle (FilesApp) shows this task with % and cancel;
+    // the screen stays fully usable while it runs.
 }
 
 /** Progress bar + detail line, shared by dialog and inline rows. */

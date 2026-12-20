@@ -87,4 +87,5 @@
 # JNI registration and native callbacks look classes up by name,
 # so keep the whole library wholesale — same lesson as
 # commons-compress/smbj above — and gate it in CI's mapping check.
--keep class io.github.anilbeesetti.nextlib.** { *; }
+-keep class org.videolan.** { *; }
+-dontwarn org.videolan.**

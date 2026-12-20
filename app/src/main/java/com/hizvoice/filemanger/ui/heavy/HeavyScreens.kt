@@ -10,6 +10,8 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -31,6 +33,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -63,6 +69,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.hizvoice.filemanger.data.FileEntry
+import com.hizvoice.filemanger.ui.components.GlobalProgress
 import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.heavy.ApkEditor
 import com.hizvoice.filemanger.heavy.BootPart
@@ -1408,6 +1415,7 @@ private val VAULT_TEXT_EXTENSIONS = setOf(
     "srt", "vtt", "properties", "env"
 )
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun VaultScreen(
     onBack: () -> Unit,
@@ -1476,6 +1484,9 @@ fun VaultScreen(
     var openingProgress by remember {
         mutableStateOf<Triple<Int, Int, String>?>(null)
     }
+    var showVaultSettings by remember { mutableStateOf(false) }
+    var menuItem by remember { mutableStateOf<Vault.Item?>(null) }
+    var propsItem by remember { mutableStateOf<Vault.Item?>(null) }
     var changeType by remember { mutableStateOf(credType) }
     var changeEntry by remember { mutableStateOf("") }
     var changePending by remember { mutableStateOf<String?>(null) }
@@ -1852,11 +1863,13 @@ fun VaultScreen(
     ) { uris ->
         val pw = unlocked
         if (uris.isNotEmpty() && pw != null) scope.launch {
+            val vaultJob = GlobalProgress.start("Add to Vault")
             busy = true
             var added = 0
             var failed = 0
             uris.forEachIndexed { index, uri ->
                 transferProgress = Triple(index, uris.size, "picked file ${index + 1}")
+                GlobalProgress.update(vaultJob, "picked file ${index + 1}", if (uris.isEmpty()) null else index.toFloat() / uris.size)
                 val ok = withContext(Dispatchers.IO) {
                     try {
                         val picked = copyPickedToCache(context, uri)
@@ -1871,6 +1884,7 @@ fun VaultScreen(
                 if (ok) added++ else failed++
             }
             transferProgress = null
+            GlobalProgress.finish(vaultJob)
             busy = false
             message = "Added $added file(s) to vault " +
                 "(originals untouched)" +
@@ -1889,6 +1903,7 @@ fun VaultScreen(
             return@LaunchedEffect
         }
         pendingMoveHandled = true
+        val vaultJob = GlobalProgress.start("Move to Vault")
         busy = true
         val existingNames = withContext(Dispatchers.IO) {
             Vault.items(context, pw).map { it.originalName }.toSet()
@@ -1901,6 +1916,7 @@ fun VaultScreen(
         var singleResult: Vault.MoveResult? = null
         pendingMoveFiles.forEachIndexed { index, file ->
             transferProgress = Triple(index, pendingMoveFiles.size, file.name)
+            GlobalProgress.update(vaultJob, file.name, if (pendingMoveFiles.isEmpty()) null else index.toFloat() / pendingMoveFiles.size)
             when {
                 file.isDirectory -> skippedFolders++
                 !file.isFile -> failed++
@@ -1923,6 +1939,10 @@ fun VaultScreen(
             }
         }
         transferProgress = null
+        GlobalProgress.finish(
+            vaultJob,
+            if (failed > 0) listOf("$failed file(s) could not be moved") else emptyList()
+        )
         busy = false
         // V1.5.5: player/photo single-file move reports back
         // and closes (FilesApp does the closing); the vault
@@ -1998,8 +2018,16 @@ fun VaultScreen(
             }
             append(". Back returns to where you were.")
         }
-        refresh(pw)
+        // V1.5.20: PIN once, progress on the circle, then
+        // straight back to Browse — Vault does not stay
+        // open or close itself later.
+        android.widget.Toast.makeText(
+            context, message ?: "Moved to Vault",
+            android.widget.Toast.LENGTH_LONG
+        ).show()
         onMoveDone()
+        lock()
+        onBack()
     }
 
     // V1.5.6: tap an item = open it INSIDE the Vault. The
@@ -2265,8 +2293,12 @@ fun VaultScreen(
                         addPicker.launch(arrayOf("*/*"))
                     }
                     PillButton("Lock", enabled = !busy) { lock() }
+                    PillButton(if (showVaultSettings) "Hide settings" else "Vault settings", enabled = !busy) {
+                        showVaultSettings = !showVaultSettings
+                    }
                 }
                 Spacer(Modifier.height(16.dp))
+                if (showVaultSettings) {
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -2398,55 +2430,147 @@ fun VaultScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(12.dp))
+                }
                 if (items.isEmpty()) {
                     Text("Vault is empty.", style = MaterialTheme.typography.bodyMedium)
                 }
+                // V1.5.20 Vault makeover: compact list rows
+                // like Browse; tap opens in the matching
+                // in-Vault player/viewer; long-press or ⋮
+                // opens Remove / Extract / Delete / Properties.
                 items.forEach { item ->
-                    Card(
-                        Modifier.fillMaxWidth().padding(vertical = 4.dp)
-                            .clickable(enabled = !busy) {
-                                openVaultItem(item)
-                            }
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .padding(vertical = 2.dp)
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainer)
+                            .combinedClickable(
+                                enabled = !busy,
+                                onClick = { openVaultItem(item) },
+                                onLongClick = { menuItem = item }
+                            )
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(Modifier.padding(12.dp)) {
-                            Text(item.originalName,
-                                style = MaterialTheme.typography.bodyLarge)
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                item.originalName,
+                                style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                            )
                             Text(
                                 "encrypted ${FileEntry.formatSize(item.size)}",
-                                style = MaterialTheme.typography.bodySmall
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Spacer(Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                PillButton(
-                                    "Open in Vault", filled = true,
-                                    enabled = !busy,
-                                    onClick = { openVaultItem(item) }
+                        }
+                        Box {
+                            PillButton("⋮", enabled = !busy) {
+                                menuItem = item
+                            }
+                            DropdownMenu(
+                                expanded = menuItem?.storedName ==
+                                    item.storedName,
+                                onDismissRequest = { menuItem = null }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Open") },
+                                    onClick = {
+                                        menuItem = null
+                                        openVaultItem(item)
+                                    }
                                 )
-                                PillButton("Extract to Download", onClick = {
-                                    scope.launch {
-                                        message = withContext(Dispatchers.IO) {
-                                            try {
-                                                val dest = Vault.extract(
-                                                    context, pw, item, downloadDir()
-                                                )
-                                                "Extracted ${dest.name} to Download"
-                                            } catch (e: Exception) {
-                                                "Extract failed: ${e.message}"
+                                DropdownMenuItem(
+                                    text = { Text("Remove from Vault") },
+                                    onClick = {
+                                        menuItem = null
+                                        scope.launch {
+                                            val job = GlobalProgress.start(
+                                                "Remove from Vault"
+                                            )
+                                            message = withContext(Dispatchers.IO) {
+                                                try {
+                                                    val dest = Vault.extract(
+                                                        context, pw, item,
+                                                        downloadDir()
+                                                    )
+                                                    Vault.delete(context, item)
+                                                    "Removed ${dest.name} to Download"
+                                                } catch (e: Exception) {
+                                                    "Remove failed: ${e.message}"
+                                                }
                                             }
+                                            GlobalProgress.finish(job)
+                                            refresh(pw)
                                         }
                                     }
-                                })
-                                PillButton("Delete", destructive = true, onClick = {
-                                    scope.launch {
-                                        withContext(Dispatchers.IO) {
-                                            Vault.delete(context, item)
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Extract to Download") },
+                                    onClick = {
+                                        menuItem = null
+                                        scope.launch {
+                                            val job = GlobalProgress.start(
+                                                "Extract from Vault"
+                                            )
+                                            message = withContext(Dispatchers.IO) {
+                                                try {
+                                                    val dest = Vault.extract(
+                                                        context, pw, item,
+                                                        downloadDir()
+                                                    )
+                                                    "Extracted ${dest.name} to Download"
+                                                } catch (e: Exception) {
+                                                    "Extract failed: ${e.message}"
+                                                }
+                                            }
+                                            GlobalProgress.finish(job)
                                         }
-                                        refresh(pw)
                                     }
-                                })
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Properties") },
+                                    onClick = {
+                                        menuItem = null
+                                        propsItem = item
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Delete") },
+                                    onClick = {
+                                        menuItem = null
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) {
+                                                Vault.delete(context, item)
+                                            }
+                                            refresh(pw)
+                                        }
+                                    }
+                                )
                             }
                         }
                     }
+                }
+                propsItem?.let { item ->
+                    AlertDialog(
+                        onDismissRequest = { propsItem = null },
+                        title = { Text(item.originalName) },
+                        text = {
+                            Text(
+                                "Encrypted size: " +
+                                    FileEntry.formatSize(item.size) +
+                                    "\nStored as: ${item.storedName}" +
+                                    "\nOpens inside the Vault; " +
+                                    "Extract copies it to Download."
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { propsItem = null }) {
+                                Text("OK")
+                            }
+                        }
+                    )
                 }
             }
             error?.let {

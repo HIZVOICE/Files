@@ -13,9 +13,34 @@ else's app. Copy *features / ideas* only, reimplement them your way.
 - **Min SDK:** 30 (Android 11+), **Target SDK:** 35, **Compile SDK:** 35
 - **UI style:** Material 3 Expressive (dynamic colour on Android 12+)
 
-## Updates (V1.5.19)
+## Updates (V1.5.20)
 
-- Top ⋮ sheet cleaned up: the duplicate View options
+- LibVLC is now the official player engine (3.6.5,
+  arm64-only, slim packaging): VLC-level format support
+  including MKV other players refuse, with wired speed,
+  audio/subtitle tracks, external subtitles, equalizer,
+  aspect ratio, audio/subtitle delay, sleep timer,
+  snapshot and shuffle in the player ⋮ menu.
+- Fixed a crash when stopping playback (released player
+  was queried during release).
+- Aspect ratio modes now set scale + aspect + crop so
+  Best fit / Fit / Fill / 16:9 / 4:3 / 16:10 / Original
+  visibly change the picture.
+- Vault is a compact list: tap opens in the matching
+  in-Vault player/viewer, long-press/⋮ has Remove from
+  Vault, Extract to Download, Delete and Properties;
+  fingerprint/credential options collapsed under
+  Vault settings.
+- Global progress circle bottom-corner for move / copy /
+  delete / restore / extract / zip / Vault send /
+  downloads: % ring, tap expands job list with cancel,
+  screen stays fully usable, no blocking dialogs.
+  Vault send asks PIN once and returns to Browse.
+- Auto floating video (PiP) on Home while a video plays,
+  toggle in player ⋮; Vault video never floats.
+- One-time fix: a stuck "Apply view to all" flag from
+  before V1.5.19 is cleared on upgrade.
+- Top ⋮ sheet cleaned up (V1.5.19): the duplicate View options
   (List / Grid / Apply view to all) are removed — the
   List/Grid toggle icon already sits in the top bar, and
   per-context view choices still persist.

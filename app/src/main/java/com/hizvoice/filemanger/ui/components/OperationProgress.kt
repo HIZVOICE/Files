@@ -80,6 +80,7 @@ typealias OperationReport = (
 ) -> Unit
 
 class OperationProgressState {
+    private var globalId: Long? = null
     data class Snapshot(
         val title: String,
         val currentName: String = "",
@@ -115,6 +116,7 @@ class OperationProgressState {
             totalItems = totalItems,
             totalBytes = totalBytes
         )
+        globalId = GlobalProgress.start(title)
         dialogVisible = OperationProgressRules
             .showImmediately(totalItems, totalBytes)
         val grace = launch {
@@ -132,6 +134,15 @@ class OperationProgressState {
                     totalBytes = totalB,
                     running = true
                 )
+                globalId?.let { gid ->
+                    GlobalProgress.update(
+                        gid,
+                        "$name • $done of $total item(s)",
+                        OperationProgressRules.fraction(
+                            done, total, doneBytes, totalB
+                        )
+                    )
+                }
             }
         } finally {
             grace.cancel()
@@ -139,6 +150,8 @@ class OperationProgressState {
     }
 
     fun finish(failures: List<String>) {
+        globalId?.let { GlobalProgress.finish(it, failures) }
+        globalId = null
         val current = snapshot ?: return
         if (failures.isEmpty()) {
             snapshot = null
@@ -154,6 +167,8 @@ class OperationProgressState {
     }
 
     fun dismiss() {
+        globalId?.let { GlobalProgress.dismiss(it) }
+        globalId = null
         snapshot = null
         dialogVisible = false
     }
@@ -165,87 +180,6 @@ fun rememberOperationProgress(): OperationProgressState =
 
 @Composable
 fun OperationProgressDialog(state: OperationProgressState) {
-    val snapshot = state.snapshot ?: return
-    if (!state.dialogVisible) return
-    AlertDialog(
-        // While running there is no safe cancel (a half-moved
-        // batch must finish); failures wait for an explicit OK.
-        onDismissRequest = { if (!snapshot.running) state.dismiss() },
-        title = { Text(snapshot.title) },
-        text = {
-            Column {
-                if (snapshot.running) {
-                    if (snapshot.currentName.isNotBlank()) {
-                        Text(
-                            snapshot.currentName,
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                    }
-                    LinearProgressIndicator(
-                        progress = {
-                            OperationProgressRules.fraction(
-                                snapshot.doneItems,
-                                snapshot.totalItems,
-                                snapshot.doneBytes,
-                                snapshot.totalBytes
-                            )
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        buildString {
-                            append(
-                                "${snapshot.doneItems} of " +
-                                    "${snapshot.totalItems} item(s)"
-                            )
-                            if (snapshot.totalBytes > 0L) {
-                                append(
-                                    " · " +
-                                        FileEntry.formatSize(
-                                            snapshot.doneBytes
-                                        ) + " of " +
-                                        FileEntry.formatSize(
-                                            snapshot.totalBytes
-                                        )
-                                )
-                            }
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    Text(
-                        "${snapshot.failures.size} item(s) could not " +
-                            "be processed:",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Column(
-                        modifier = Modifier
-                            .heightIn(max = 220.dp)
-                            .verticalScroll(rememberScrollState())
-                    ) {
-                        snapshot.failures.forEach { name ->
-                            Text(
-                                "• $name",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            if (!snapshot.running) {
-                TextButton(onClick = { state.dismiss() }) {
-                    Text("OK")
-                }
-            }
-        }
-    )
+    // V1.5.20: no blocking dialog — the global progress
+    // circle shows running work and named failures.
 }

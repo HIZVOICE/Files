@@ -147,6 +147,8 @@ object Settings {
     private const val KEY_PIN_TOOLS_TAB = "pin_tools_tab"
     private const val KEY_CATEGORY_ORDER = "category_order"
     private const val KEY_MENU_STYLE = "menu_style"
+    private const val KEY_AUTO_PIP = "auto_pip"
+    private const val KEY_V1520_MIGRATED = "v1520_migrated"
 
     /** V1.5.17 option-menu style; PILL unless RADIAL was chosen. */
     fun menuStyle(context: Context): MenuStyle =
@@ -261,6 +263,37 @@ object Settings {
     fun applyViewToAll(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getBoolean(KEY_APPLY_VIEW_TO_ALL, false)
+
+    /**
+     * V1.5.20 upgrade migration, run once: clear the orphaned
+     * "Apply view to all" flag (its only switch was removed
+     * in V1.5.19 while the flag stayed honoured, so a tick
+     * from before made every List/Grid change apply
+     * everywhere with no way to untick). Per-context view
+     * modes themselves are kept exactly as stored.
+     */
+    fun migrateV1520(context: Context) {
+        val prefs = context.getSharedPreferences(
+            PREFS, Context.MODE_PRIVATE
+        )
+        if (prefs.getBoolean(KEY_V1520_MIGRATED, false)) return
+        prefs.edit()
+            .putBoolean(KEY_APPLY_VIEW_TO_ALL, false)
+            .putBoolean(KEY_V1520_MIGRATED, true)
+            .apply()
+    }
+
+    /** V1.5.20: auto PiP on Home while video plays. */
+    fun autoPip(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_AUTO_PIP, true)
+
+    fun setAutoPip(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_AUTO_PIP, enabled)
+            .apply()
+    }
 
     fun setApplyViewToAll(context: Context, applyToAll: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
