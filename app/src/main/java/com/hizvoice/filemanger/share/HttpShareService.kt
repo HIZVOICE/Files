@@ -124,7 +124,7 @@ class HttpShareService : Service() {
         private const val NOTIFICATION_ID = 4202
         private const val EXTRA_ROOT = "root_path"
         private const val EXTRA_PIN = "pin"
-        const val ACTION_STOP = "com.hizvoice.filemanger.HTTP_SHARE_STOP"
+        const val ACTION_STOP = "com.hizvoice.filemanger.test.HTTP_SHARE_STOP"
 
         /**
          * Start sharing [rootPath] (blank = internal storage root),

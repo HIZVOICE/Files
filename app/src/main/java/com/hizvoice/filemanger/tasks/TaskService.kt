@@ -173,9 +173,9 @@ class TaskService : Service() {
 
     companion object {
         private const val NOTIFICATION_ID = 4299
-        const val ACTION_CANCEL = "com.hizvoice.filemanger.TASK_CANCEL"
+        const val ACTION_CANCEL = "com.hizvoice.filemanger.test.TASK_CANCEL"
         const val ACTION_CANCEL_ALL =
-            "com.hizvoice.filemanger.TASKS_CANCEL_ALL"
+            "com.hizvoice.filemanger.test.TASKS_CANCEL_ALL"
         const val EXTRA_TASK_ID = "task_id"
 
         /**

@@ -177,9 +177,9 @@ class DownloadService : Service() {
         private const val CHANNEL_ID = "files_downloads"
         private const val NOTIFICATION_ID = 4203
         const val ACTION_PAUSE_ALL =
-            "com.hizvoice.filemanger.DOWNLOADS_PAUSE_ALL"
+            "com.hizvoice.filemanger.test.DOWNLOADS_PAUSE_ALL"
         const val ACTION_CANCEL_ALL =
-            "com.hizvoice.filemanger.DOWNLOADS_CANCEL_ALL"
+            "com.hizvoice.filemanger.test.DOWNLOADS_CANCEL_ALL"
 
         /**
          * Start the service if it is not already running (a repeat

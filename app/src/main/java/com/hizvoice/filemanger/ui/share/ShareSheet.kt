@@ -80,7 +80,7 @@ class CopyPathReceiver : BroadcastReceiver() {
     }
 
     companion object {
-        const val EXTRA_PATHS = "com.hizvoice.filemanger.extra.PATHS"
+        const val EXTRA_PATHS = "com.hizvoice.filemanger.test.extra.PATHS"
     }
 }
 

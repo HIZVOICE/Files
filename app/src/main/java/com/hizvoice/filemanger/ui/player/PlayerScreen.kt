@@ -117,7 +117,8 @@ import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import androidx.media3.ui.PlayerView
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.data.TrashRepository
 import com.hizvoice.filemanger.media.PlaybackPositions
@@ -1089,24 +1090,28 @@ fun PlayerScreen(
         if (isVideo) {
             AndroidView(
                 factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        this.player = player
-                        // ONE transport: Media3's own controller is
-                        // disabled; this screen draws the controls.
-                        useController = false
+                    SurfaceView(ctx).apply {
+                        holder.addCallback(object : SurfaceHolder.Callback {
+                            override fun surfaceCreated(holder: SurfaceHolder) {
+                                PlaybackService.attachVideoSurface(this@apply)
+                            }
+                            override fun surfaceChanged(
+                                holder: SurfaceHolder, format: Int,
+                                width: Int, height: Int
+                            ) {
+                                PlaybackService.attachVideoSurface(this@apply)
+                                PlaybackService.videoSurfaceResized(
+                                    this@apply, width, height
+                                )
+                            }
+                            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                PlaybackService.detachVideoSurface(this@apply)
+                            }
+                        })
                     }
                 },
-                // Rebind only on a real player change: the
-                // surface stays attached across queue
-                // transitions while the service recreates
-                // the decoder against it (V1.5.9); detaching
-                // on every recomposition would churn it.
-                update = { view ->
-                    if (view.player != player) view.player = player
-                },
-                // Detach on release so the surface hands over
-                // cleanly to background playback / PiP.
-                onRelease = { view -> view.player = null },
+                update = { view -> PlaybackService.attachVideoSurface(view) },
+                onRelease = { view -> PlaybackService.detachVideoSurface(view) },
                 modifier = Modifier.fillMaxSize()
             )
         } else {

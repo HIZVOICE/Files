@@ -9,7 +9,7 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.hizvoice.filemanger"
+        applicationId = "com.hizvoice.filemanger.test"
         minSdk = 30
         targetSdk = 35
         // V1.0.6: NextLib FFmpeg native decoders ship per-ABI;
@@ -17,8 +17,8 @@ android {
         ndk {
             abiFilters += "arm64-v8a"
         }
-        versionCode = 44
-        versionName = "1.5.19"
+        versionCode = 3903
+        versionName = "1.5.19-test-libvlc"
     }
 
     // V1.3.0 fixed signing key (Hizvoice: uninstall before every
@@ -128,8 +128,7 @@ dependencies {
     // media3-session (V1.0.2) moves playback into a MediaSessionService
     // so audio keeps playing in the background with notification controls.
     implementation("androidx.media3:media3-exoplayer:1.8.0")
-    implementation("androidx.media3:media3-ui:1.8.0")
-    implementation("androidx.media3:media3-session:1.8.0")
+        implementation("androidx.media3:media3-session:1.8.0")
     // V1.0.6 AVI playback: Media3's AviExtractor (present since
     // 1.4.1, fixes accumulated to 1.8.0) demuxes AVI, but codec
     // support is device MediaCodec only. NextLib (anilbeesetti/
@@ -141,7 +140,7 @@ dependencies {
     // V1.5.7: AC3/EAC3/DTS/TrueHD are FORCED to FFmpeg in
     // media/FilesRenderersFactory (platform claims them, then
     // fails); no new dependency, no APK size change from this.
-    implementation("io.github.anilbeesetti:nextlib-media3ext:1.8.0-0.9.0")
+    implementation("org.videolan.android:libvlc-all:3.6.5") // TEST LibVLC engine, arm64 slice only via abiFilters
 
     // V1.0.4 payload.bin extraction: pure-Java XZ + bzip2 decoders
     // (REPLACE_XZ / REPLACE_BZ operations). Both are plain Java with
