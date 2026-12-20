@@ -181,14 +181,12 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
         return equalizer
     }
     fun equalizerBands(): List<Pair<Float, Float>> {
-        val eq = equalizer ?: return try {
-            val probe = MediaPlayer.Equalizer.create()
-            (0 until probe.bandCount).map {
-                probe.getBandFrequency(it) to 0f
-            }
-        } catch (_: Exception) { emptyList() }
+        val eq = equalizer
         return try {
-            (0 until eq.bandCount).map { eq.getBandFrequency(it) to eq.getAmp(it) }
+            (0 until MediaPlayer.Equalizer.getBandCount()).map {
+                MediaPlayer.Equalizer.getBandFrequency(it) to
+                    (eq?.getAmp(it) ?: 0f)
+            }
         } catch (_: Exception) { emptyList() }
     }
     fun setEqualizerBand(band: Int, ampDb: Float) {
