@@ -223,7 +223,15 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
         val (scale, aspect, crop) = videoScaleFor(videoScaleMode)
         try { vlc.setVideoScale(scale) } catch (_: Exception) { }
         try { vlc.setAspectRatio(aspect) } catch (_: Exception) { }
-        try { vlc.setCropRatio(crop) } catch (_: Exception) { }
+        // setCropRatio is not in LibVLC 3.6.5's public API
+        // (CI compile error); call it reflectively so newer
+        // LibVLC gets crop and 3.6.5 no-ops instead of
+        // failing the build. Scale + aspect carry the mode.
+        try {
+            vlc.javaClass.getMethod(
+                "setCropRatio", String::class.java
+            ).invoke(vlc, crop)
+        } catch (_: Exception) { }
     }
 
     companion object {
