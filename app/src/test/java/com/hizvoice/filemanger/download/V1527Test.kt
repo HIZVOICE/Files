@@ -3,6 +3,8 @@ import org.junit.Assert.*
 import org.junit.Test
 import com.hizvoice.filemanger.data.DualStart
 import com.hizvoice.filemanger.data.LeftTab
+import com.hizvoice.filemanger.tools.DevTools
+import java.io.File
 class V1527Test {
     @Test fun pageLinks() {
         assertTrue(LinkExtractor.isPageLink("https://www.youtube.com/watch?v=abc"))
