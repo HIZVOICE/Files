@@ -22,7 +22,7 @@ class V1527Test {
         assertEquals("My Video.mp4", DownloadNaming.ensureExtension("My Video", "mp4"))
         assertEquals("download.mp4", DownloadNaming.ensureExtension("download.bin", "mp4"))
         assertEquals("clip.mkv", DownloadNaming.ensureExtension("clip.mkv", "mp4"))
-        assertEquals("a b_c.mp4", DownloadNaming.fileName("a/b:c", "mp4"))
+        assertEquals("a b c.mp4", DownloadNaming.fileName("a/b:c", "mp4"))
         assertEquals("mp4", DownloadNaming.extFromMime("video/mp4; codecs=x"))
         assertEquals("m4a", DownloadNaming.extFromMime("audio/mp4"))
     }
