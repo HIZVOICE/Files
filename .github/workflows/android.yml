@@ -54,7 +54,15 @@ jobs:
           echo "FILES_KEYSTORE_PASSWORD=$FILES_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
 
       - name: Unit tests (payload extraction fixture)
-        run: ./gradlew testDebugUnitTest --stacktrace
+        run: |
+          set +e
+          ./gradlew testDebugUnitTest --stacktrace > unit.log 2>&1
+          CODE=$?
+          tail -100 unit.log
+          if [ $CODE -ne 0 ]; then
+            grep -E "^e: |FAILED|AssertionError|expected" unit.log | head -30 | while IFS= read -r line; do echo "::error::$line"; done
+          fi
+          exit $CODE
 
       - name: Build debug APK
         run: ./gradlew assembleDebug --stacktrace
