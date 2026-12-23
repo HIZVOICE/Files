@@ -32,4 +32,24 @@ class V1527Test {
         assertEquals(DualStart.INTERNAL, DualStart.fromStored(null))
         assertEquals(DualStart.ROOT, DualStart.fromStored("ROOT"))
     }
+    @Test fun sevenZCreateTestSplitUpdate() {
+        val dir = java.nio.file.Files.createTempDirectory("sz").toFile()
+        val a = File(dir, "a.txt").apply { writeText("hello ".repeat(500)) }
+        val dest = File(dir, "out.7z")
+        val r = DevTools.createArchive(listOf(a), dest, DevTools.CreateFormat.SEVEN_Z,
+            password = "pw123".toCharArray(),
+            sevenZ = DevTools.SevenZOptions(level = 9, dictMb = 8))
+        assertEquals(1, r.files)
+        val t = DevTools.testArchive(dest, "pw123".toCharArray())
+        assertEquals(1, t.entries); assertEquals(3000L, t.bytes)
+        val b = File(dir, "b.txt").apply { writeText("world") }
+        DevTools.createArchive(listOf(b), dest, DevTools.CreateFormat.SEVEN_Z,
+            password = "pw123".toCharArray(),
+            sevenZ = DevTools.SevenZOptions(update = true))
+        assertEquals(2, DevTools.testArchive(dest, "pw123".toCharArray()).entries)
+        val parts = DevTools.splitVolumes(dest, 100)
+        assertTrue(parts > 1); assertTrue(File(dir, "out.7z.001").exists())
+        val bench = DevTools.benchmark7z(1, 1)
+        assertTrue(bench.mbPerSec > 0)
+    }
 }

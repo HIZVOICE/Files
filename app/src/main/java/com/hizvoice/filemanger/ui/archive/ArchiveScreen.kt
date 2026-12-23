@@ -54,7 +54,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hizvoice.filemanger.archive.ArchiveEntryInfo
+import com.hizvoice.filemanger.archive.ArchiveKind
 import com.hizvoice.filemanger.archive.ArchiveSupport
+import com.hizvoice.filemanger.tools.DevTools
 import com.hizvoice.filemanger.archive.Axml
 import com.hizvoice.filemanger.archive.ExtractResult
 import com.hizvoice.filemanger.data.FileEntry
@@ -151,6 +153,7 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit, onOpenFolder: (File) ->
     }
     // V1.4.3: .xml entry preview (AXML inside APKs decoded).
     var preview by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var testMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     fun openXmlPreview(row: ArchiveRow) {
@@ -462,6 +465,47 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit, onOpenFolder: (File) ->
                         modifier = Modifier.weight(1f)
                     )
                 }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(horizontal = 16.dp)) {
+                PillButton(label = "Test integrity", onClick = {
+                    testMessage = "Testing…"
+                    scope.launch {
+                        testMessage = withContext(Dispatchers.IO) {
+                            try {
+                                if (ArchiveSupport.kindFor(archiveFile) == ArchiveKind.SEVEN_Z) {
+                                    val r = DevTools.testArchive(archiveFile,
+                                        archivePassword.takeIf { it.isNotEmpty() }?.toCharArray())
+                                    "OK: ${r.entries} files, ${FileEntry.formatSize(r.bytes)} verified"
+                                } else {
+                                    val tmp = java.nio.file.Files.createTempDirectory("files-test").toFile()
+                                    try {
+                                        val r = ArchiveSupport.extract(archiveFile, tmp, null, "",
+                                            password = archivePassword.takeIf { it.isNotEmpty() }?.toCharArray())
+                                        "OK: ${r.extractedFiles} files, ${FileEntry.formatSize(r.extractedBytes)} verified"
+                                    } finally { tmp.deleteRecursively() }
+                                }
+                            } catch (e: Exception) {
+                                "FAILED: " + (e.message ?: e.javaClass.simpleName)
+                            }
+                        }
+                    }
+                }, modifier = Modifier.weight(1f))
+                PillButton(label = "7z benchmark", onClick = {
+                    testMessage = "Benchmarking…"
+                    scope.launch {
+                        testMessage = withContext(Dispatchers.IO) {
+                            try {
+                                val r = DevTools.benchmark7z()
+                                "LZMA2 L5/16MB: %.1f MB/s, ratio %.0f%% (%d ms)".format(r.mbPerSec, r.ratioPercent, r.millis)
+                            } catch (e: Exception) { "Benchmark failed: ${e.message}" }
+                        }
+                    }
+                }, modifier = Modifier.weight(1f))
+            }
+            testMessage?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
             }
             Text(
                 "Extract all/selected → ${subfolder.name}/ • " +

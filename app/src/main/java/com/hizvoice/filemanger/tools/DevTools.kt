@@ -1,6 +1,10 @@
 package com.hizvoice.filemanger.tools
 
+import org.apache.commons.compress.archivers.sevenz.SevenZFile
+import org.apache.commons.compress.archivers.sevenz.SevenZMethod
+import org.apache.commons.compress.archivers.sevenz.SevenZMethodConfiguration
 import org.apache.commons.compress.archivers.sevenz.SevenZOutputFile
+import org.tukaani.xz.LZMA2Options
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
 import org.apache.commons.compress.archivers.zip.ZipArchiveEntry
@@ -63,7 +67,82 @@ object DevTools {
 
     enum class CreateFormat { ZIP_DEFLATE, ZIP_STORE, TAR_GZ, SEVEN_Z }
 
-    data class CreateResult(val files: Int, val bytes: Long, val cancelled: Boolean)
+    data class CreateResult(val files: Int, val bytes: Long, val cancelled: Boolean, val parts: Int = 1)
+
+    /** V1.5.27 7-Zip options. Honest library limits (commons-compress
+     *  1.23): AES-256 content encryption yes, filename/header
+     *  encryption NO (header stays readable), solid blocks NO
+     *  (one folder per file), ISO/WIM/CAB/DMG read NO, SFX NO.
+     *  Level/dictionary/split/update/test/benchmark are ours. */
+    data class SevenZOptions(
+        val level: Int = 5, val dictMb: Int = 16,
+        val splitMb: Int = 0, val update: Boolean = false
+    )
+    data class TestResult(val entries: Int, val bytes: Long)
+    data class BenchResult(val mbPerSec: Double, val ratioPercent: Double, val millis: Long)
+
+    /** Integrity test: read every entry fully (CRC checked by the
+     *  library). 7z direct; other kinds via extract-to-temp. */
+    fun testArchive(file: File, password: CharArray? = null,
+                    isCancelled: () -> Boolean = { false }): TestResult {
+        var entries = 0; var bytes = 0L
+        SevenZFile(file, password).use { z ->
+            while (true) {
+                val e = z.nextEntry ?: break
+                if (isCancelled()) throw InterruptedException("cancelled")
+                if (!e.isDirectory) {
+                    val buf = ByteArray(128 * 1024)
+                    while (true) { val n = z.read(buf); if (n <= 0) break; bytes += n }
+                    entries++
+                }
+            }
+        }
+        return TestResult(entries, bytes)
+    }
+
+    /** LZMA2 benchmark on 8 MiB mixed text/random data. */
+    fun benchmark7z(level: Int = 5, dictMb: Int = 16): BenchResult {
+        val data = ByteArray(8 * 1024 * 1024)
+        val rnd = java.util.Random(42)
+        val words = "the quick brown fox files archive compression ".toByteArray()
+        for (i in data.indices) data[i] = if (i % 3 == 0) rnd.nextInt(256).toByte() else words[i % words.size]
+        val opts = LZMA2Options(level.coerceIn(1, 9)).apply { setDictSize(dictMb.coerceIn(1, 64) * 1024 * 1024) }
+        var outBytes = 0L
+        val counting = object : java.io.OutputStream() {
+            override fun write(b: Int) { outBytes++ }
+            override fun write(b: ByteArray, off: Int, len: Int) { outBytes += len }
+        }
+        val t0 = System.nanoTime()
+        opts.getOutputStream(counting).use { it.write(data) }
+        val ms = (System.nanoTime() - t0) / 1_000_000
+        return BenchResult(
+            (data.size / 1048576.0) / (ms.coerceAtLeast(1) / 1000.0),
+            outBytes * 100.0 / data.size, ms)
+    }
+
+    /** Split [file] into .001/.002... parts of [partBytes]; deletes
+     *  the original, returns part count. */
+    fun splitVolumes(file: File, partBytes: Long): Int {
+        if (partBytes <= 0 || file.length() <= partBytes) return 1
+        var part = 1; var remaining = file.length()
+        FileInputStream(file).use { input ->
+            val buf = ByteArray(256 * 1024)
+            while (remaining > 0) {
+                val out = File(file.parentFile, file.name + ".%03d".format(part))
+                var left = minOf(partBytes, remaining)
+                FileOutputStream(out).use { o ->
+                    while (left > 0) {
+                        val n = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+                        if (n <= 0) break
+                        o.write(buf, 0, n); left -= n; remaining -= n
+                    }
+                }
+                part++
+            }
+        }
+        file.delete()
+        return part - 1
+    }
 
     /**
      * Pack [sources] (files/folders, recursive) into [dest].
@@ -77,12 +156,38 @@ object DevTools {
         // V1.4.3: optional AES-256 password, SEVEN_Z only
         // (commons-compress SevenZOutputFile password ctor, 1.23+).
         password: CharArray? = null,
+        sevenZ: SevenZOptions = SevenZOptions(),
         isCancelled: () -> Boolean = { false },
         onProgress: (String, Long, Long) -> Unit = { _, _, _ -> }
     ): CreateResult {
+        // V1.5.27 update mode: existing 7z entries extracted to a
+        // temp folder and merged under the new sources (new wins).
+        var updateTemp: File? = null
+        val effectiveSources = if (format == CreateFormat.SEVEN_Z && sevenZ.update && dest.exists()) {
+            val tmp = java.nio.file.Files.createTempDirectory("files-7z-update").toFile()
+            updateTemp = tmp
+            val pw0 = password?.takeIf { it.isNotEmpty() }
+            SevenZFile(dest, pw0).use { z ->
+                while (true) {
+                    val e = z.nextEntry ?: break
+                    val out = File(tmp, e.name)
+                    if (!out.canonicalPath.startsWith(tmp.canonicalPath)) continue
+                    if (e.isDirectory) out.mkdirs() else {
+                        out.parentFile?.mkdirs()
+                        FileOutputStream(out).use { o ->
+                            val buf = ByteArray(128 * 1024)
+                            while (true) { val n = z.read(buf); if (n <= 0) break; o.write(buf, 0, n) }
+                        }
+                    }
+                }
+            }
+            val newNames = sources.map { it.name }.toSet()
+            val kept = tmp.listFiles()?.filter { it.name !in newNames } ?: emptyList()
+            kept + sources
+        } else sources
         val entries = mutableListOf<Pair<File, String>>()
         var total = 0L
-        for (source in sources) {
+        for (source in effectiveSources) {
             val parent = source.parentFile
             fun walk(file: File) {
                 val rel = if (parent != null) {
@@ -108,7 +213,14 @@ object DevTools {
                     // SevenZOutputFile needs random access to the
                     // destination file itself (no stream wrapper).
                     val pw = password?.takeIf { it.isNotEmpty() }
+                    val szOpts = sevenZ
                     SevenZOutputFile(dest, pw).use { sevenZ ->
+                        sevenZ.setContentMethods(listOf(
+                            if (szOpts.level <= 0) SevenZMethodConfiguration(SevenZMethod.COPY)
+                            else SevenZMethodConfiguration(SevenZMethod.LZMA2,
+                                LZMA2Options(szOpts.level.coerceIn(1, 9)).apply {
+                                    setDictSize(szOpts.dictMb.coerceIn(1, 64) * 1024 * 1024)
+                                })))
                         for ((file, rel) in entries) {
                             if (isCancelled()) {
                                 return CreateResult(files, done, true)
@@ -213,7 +325,10 @@ object DevTools {
             dest.delete()
             return CreateResult(files, done, true)
         }
-        return CreateResult(files, done, false)
+        updateTemp?.deleteRecursively()
+        val parts = if (format == CreateFormat.SEVEN_Z && sevenZ.splitMb > 0)
+            splitVolumes(dest, sevenZ.splitMb * 1024L * 1024L) else 1
+        return CreateResult(files, done, false, parts)
     }
 
     private fun crc32(file: File): Long {

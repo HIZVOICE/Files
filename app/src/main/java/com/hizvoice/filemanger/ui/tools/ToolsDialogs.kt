@@ -311,6 +311,10 @@ fun CreateArchiveDialog(
         else -> ".zip"
     }
     var archivePassword by remember { mutableStateOf("") }
+    var szLevel by remember { mutableStateOf(5) }
+    var szDict by remember { mutableStateOf(16) }
+    var szSplit by remember { mutableStateOf(0) }
+    var szUpdate by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = { if (!running) onDismiss() },
@@ -357,6 +361,30 @@ fun CreateArchiveDialog(
                                 .PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text("Level / dictionary / split (MB)", style = MaterialTheme.typography.bodySmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(0, 1, 5, 9).forEach { lv ->
+                            PillButton(label = if (lv == szLevel) "✓ L$lv" else "L$lv",
+                                onClick = { szLevel = lv }, filled = lv == szLevel)
+                        }
+                        listOf(1, 8, 16, 32, 64).forEach { d ->
+                            PillButton(label = if (d == szDict) "✓ ${d}MB" else "${d}MB",
+                                onClick = { szDict = d }, filled = d == szDict)
+                        }
+                    }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(0, 10, 100, 700).forEach { sp ->
+                            PillButton(label = if (sp == szSplit) "✓ " + (if (sp == 0) "No split" else "Split ${sp}MB")
+                                else if (sp == 0) "No split" else "Split ${sp}MB",
+                                onClick = { szSplit = sp }, filled = sp == szSplit)
+                        }
+                        PillButton(label = if (szUpdate) "✓ Update existing" else "Update existing",
+                            onClick = { szUpdate = !szUpdate }, filled = szUpdate)
+                    }
+                    Text("AES-256 encrypts contents; filenames stay visible and solid blocks are not supported by the library.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (running) {
                     Spacer(modifier = Modifier.height(12.dp))
@@ -378,6 +406,7 @@ fun CreateArchiveDialog(
                     val pw = archivePassword
                         .takeIf { it.isNotEmpty() }?.toCharArray()
                     val srcs = sources
+                    val szOpts = DevTools.SevenZOptions(szLevel, szDict, szSplit, szUpdate)
                     withNotifications {
                         handledTaskId = null
                         taskId = BackgroundTasks.start(
@@ -388,6 +417,7 @@ fun CreateArchiveDialog(
                         ) { handle ->
                             val result = DevTools.createArchive(
                                 srcs, dest, fmt, password = pw,
+                                sevenZ = szOpts,
                                 isCancelled = { handle.isCancelled() },
                                 onProgress = { entry, done, total ->
                                     handle.progress(entry, done, total)
@@ -398,8 +428,8 @@ fun CreateArchiveDialog(
                                 dest.delete()
                                 "Compress cancelled"
                             } else {
-                                "Created ${dest.name} " +
-                                    "(${FileEntry.formatSize(dest.length())})"
+                                if (result.parts > 1) "Created ${dest.name}.001… (${result.parts} parts)"
+                                else "Created ${dest.name} (${FileEntry.formatSize(dest.length())})"
                             }
                         }
                     }
