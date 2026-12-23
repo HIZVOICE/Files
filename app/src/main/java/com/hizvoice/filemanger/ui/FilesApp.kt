@@ -57,6 +57,9 @@ import androidx.compose.ui.unit.dp
 import com.hizvoice.filemanger.data.Permissions
 import com.hizvoice.filemanger.media.PlaybackService
 import com.hizvoice.filemanger.data.ThemeMode
+import com.hizvoice.filemanger.ui.theme.LocalGlassStyle
+import com.hizvoice.filemanger.ui.theme.glassEdge
+import com.hizvoice.filemanger.ui.theme.glassContainerColor
 import com.hizvoice.filemanger.data.TrashRepository
 import com.hizvoice.filemanger.ui.browse.BrowseScreen
 import com.hizvoice.filemanger.ui.browse.OpenHandlers
@@ -129,7 +132,9 @@ fun FilesApp(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     dynamicColor: Boolean = true,
     onThemeModeChange: (ThemeMode) -> Unit = {},
-    onDynamicColorChange: (Boolean) -> Unit = {}
+    onDynamicColorChange: (Boolean) -> Unit = {},
+    reduceEffects: Boolean = false,
+    onReduceEffectsChange: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
 
@@ -738,6 +743,8 @@ fun FilesApp(
                 dynamicColor = dynamicColor,
                 onThemeModeChange = onThemeModeChange,
                 onDynamicColorChange = onDynamicColorChange,
+                reduceEffects = reduceEffects,
+                onReduceEffectsChange = onReduceEffectsChange,
                 onBack = {
                     showSettings = false
                     applyToolsTabPinned(Settings.toolsTabPinned(context)); cmdTab = Settings.cmdTabReplacesRecent(context)
@@ -976,6 +983,8 @@ fun FilesApp(
             dynamicColor = dynamicColor,
             onThemeModeChange = onThemeModeChange,
             onDynamicColorChange = onDynamicColorChange,
+            reduceEffects = reduceEffects,
+            onReduceEffectsChange = onReduceEffectsChange,
             onBack = {
                 showSettings = false
                 applyToolsTabPinned(Settings.toolsTabPinned(context)); cmdTab = Settings.cmdTabReplacesRecent(context)
@@ -1119,9 +1128,18 @@ private fun SlimTabBar(
     cmdTab: Boolean = false,
     onSelect: (Tab) -> Unit
 ) {
+    val glass = LocalGlassStyle.current
+    val floating = glass.glass || glass.hyperOs
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        tonalElevation = 3.dp
+        color = if (glass.glass) glassContainerColor(0.80f)
+            else MaterialTheme.colorScheme.surfaceContainer,
+        tonalElevation = 3.dp,
+        shape = if (floating) RoundedCornerShape(28.dp)
+            else RoundedCornerShape(0.dp),
+        modifier = if (floating) Modifier
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .glassEdge(RoundedCornerShape(28.dp))
+            else Modifier
     ) {
         Row(
             modifier = Modifier

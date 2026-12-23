@@ -1,5 +1,6 @@
 package com.hizvoice.filemanger.ui.browse
 
+import com.hizvoice.filemanger.ui.theme.glassEdge
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -191,6 +192,7 @@ internal fun RadialMenuOverlay(
                     modifier = Modifier
                         .align(Alignment.Center)
                         .size(RadialSizes.CENTER_DP.dp)
+                        .glassEdge(CircleShape)
                         .semantics {
                             contentDescription =
                                 "Close menu for ${entry.name}"
@@ -291,6 +293,7 @@ private fun RadialCircle(
         shadowElevation = 8.dp,
         modifier = modifier
             .size(RadialSizes.ITEM_DP.dp)
+            .glassEdge(CircleShape)
             .semantics { contentDescription = label }
             .clickable { onClick() }
     ) {
@@ -461,6 +464,7 @@ internal fun SelectionBarOrRadial(
                     modifier = Modifier
                         .align(Alignment.Center)
                         .size(RadialSizes.CENTER_DP.dp)
+                        .glassEdge(CircleShape)
                         .semantics {
                             contentDescription =
                                 "$count selected, close menu"

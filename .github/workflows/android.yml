@@ -166,9 +166,9 @@ jobs:
           Files ${VERSION} — open-source Android file manager by Hizvoice.
 
           ## What's new in ${VERSION}
-          - CMD prompt now tracks you: echoed commands show once as Download > su, and the prompt label follows cd, su (root shows #) and exit.
-          - CMD duplicate shell prompt gone: the shell's own :/storage/... $ line no longer appears above your prompt.
-          - CMD Enter ↵, cursor at prompt, extra-keys above keyboard and session persistence kept.
+          - New Appearance themes with preview cards: Files Classic (default), Liquid Glass Light, Liquid Glass Dark, AMOLED Black and HyperOS-clean.
+          - Liquid Glass is now whole-UI: frosted translucent bars, cards, sheets, dialogs, menus, player and Vault over an aurora backdrop, with specular edges and floating detached bars.
+          - Reduce effects toggle for smoother performance: glass stays, blur and press morph turn off.
           ## Credits and licences
           - Video/audio playback uses LibVLC 3.6.5 by the VideoLAN team (videolan.org), licensed under the GNU Lesser General Public License v2.1 (LGPL-2.1). LibVLC source: code.videolan.org/videolan/vlc
           - Bundled adb (platform-tools 34, arm64) via termux-adb-fastboot, Apache License 2.0.

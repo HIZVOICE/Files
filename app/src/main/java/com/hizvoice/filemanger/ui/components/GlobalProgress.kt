@@ -1,5 +1,6 @@
 package com.hizvoice.filemanger.ui.components
 
+import com.hizvoice.filemanger.ui.theme.glassEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -299,6 +300,7 @@ fun GlobalProgressCircle(modifier: Modifier = Modifier) {
                 .padding(end = 16.dp, bottom = 84.dp)
                 .size(56.dp)
                 .clip(CircleShape)
+                .glassEdge(CircleShape)
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                 .clickable { expanded = !expanded },
             contentAlignment = Alignment.Center

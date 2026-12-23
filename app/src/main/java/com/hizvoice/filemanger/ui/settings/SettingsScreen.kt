@@ -1,6 +1,8 @@
 package com.hizvoice.filemanger.ui.settings
 
 import android.content.Intent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -9,7 +11,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -27,6 +33,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.hizvoice.filemanger.data.Permissions
@@ -59,6 +69,8 @@ fun SettingsScreen(
     dynamicColor: Boolean,
     onThemeModeChange: (ThemeMode) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
+    reduceEffects: Boolean = false,
+    onReduceEffectsChange: (Boolean) -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -195,53 +207,64 @@ fun SettingsScreen(
         }
 
         Spacer(modifier = Modifier.height(16.dp))
-        Text("Theme", style = MaterialTheme.typography.titleMedium)
+        Text("Appearance", style = MaterialTheme.typography.titleMedium)
         Spacer(modifier = Modifier.height(8.dp))
 
+        // V1.5.26: whole-UI themes with live preview cards.
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ThemePreviewCard("Files Classic", "Default, follows phone",
+                    themeMode == ThemeMode.SYSTEM, Modifier.weight(1f),
+                    listOf(Color(0xFFF6F5FA), Color(0xFFDCE2FF)), Color.White, Color(0xFF4C5ED9)
+                ) { onThemeModeChange(ThemeMode.SYSTEM) }
+                ThemePreviewCard("Liquid Glass Light", "Real frosted glass",
+                    themeMode == ThemeMode.LIQUID_GLASS_LIGHT, Modifier.weight(1f),
+                    listOf(Color(0xFFBFD9FF), Color(0xFFF2C9FF), Color(0xFFB8F1E2)),
+                    Color.White.copy(alpha = 0.62f), Color(0xFF4C5ED9)
+                ) { onThemeModeChange(ThemeMode.LIQUID_GLASS_LIGHT) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ThemePreviewCard("Liquid Glass Dark", "Real frosted glass",
+                    themeMode == ThemeMode.LIQUID_GLASS_DARK, Modifier.weight(1f),
+                    listOf(Color(0xFF14213D), Color(0xFF3B2A63), Color(0xFF0E3A3A)),
+                    Color.White.copy(alpha = 0.22f), Color(0xFFB7C2FF)
+                ) { onThemeModeChange(ThemeMode.LIQUID_GLASS_DARK) }
+                ThemePreviewCard("AMOLED Black", "True black, battery saver",
+                    themeMode == ThemeMode.PURE_BLACK, Modifier.weight(1f),
+                    listOf(Color.Black, Color(0xFF111116)), Color(0xFF1A1A20), Color(0xFFB7C2FF)
+                ) { onThemeModeChange(ThemeMode.PURE_BLACK) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ThemePreviewCard("HyperOS-clean", "Clean, soft, our own UI",
+                    themeMode == ThemeMode.HYPEROS, Modifier.weight(1f),
+                    listOf(Color(0xFFF2F2F6), Color(0xFFE9E9F0)), Color.White, Color(0xFF3482FF)
+                ) { onThemeModeChange(ThemeMode.HYPEROS) }
+                ThemePreviewCard("Liquid Glass Auto", "Glass follows phone",
+                    themeMode == ThemeMode.LIQUID_GLASS, Modifier.weight(1f),
+                    listOf(Color(0xFF8FB7FF), Color(0xFF2A3247)), Color.White.copy(alpha = 0.45f), Color.White
+                ) { onThemeModeChange(ThemeMode.LIQUID_GLASS) }
+            }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(vertical = 8.dp)) {
-                ThemeModeRow(
-                    label = "System default",
-                    supporting = "Follow the phone's light/dark setting",
-                    selected = themeMode == ThemeMode.SYSTEM,
-                    onClick = { onThemeModeChange(ThemeMode.SYSTEM) }
-                )
-                ThemeModeRow(
-                    label = "Light",
-                    supporting = "Always light",
-                    selected = themeMode == ThemeMode.LIGHT,
-                    onClick = { onThemeModeChange(ThemeMode.LIGHT) }
-                )
-                ThemeModeRow(
-                    label = "Dark",
-                    supporting = "Always dark",
-                    selected = themeMode == ThemeMode.DARK,
-                    onClick = { onThemeModeChange(ThemeMode.DARK) }
-                )
-                ThemeModeRow(
-                    label = "Pure black",
-                    supporting = "True black background for AMOLED screens",
-                    selected = themeMode == ThemeMode.PURE_BLACK,
-                    onClick = { onThemeModeChange(ThemeMode.PURE_BLACK) }
-                )
-                ThemeModeRow(
-                    label = "Liquid Glass",
-                    supporting = "Frosted glass, follows the phone's light/dark",
-                    selected = themeMode == ThemeMode.LIQUID_GLASS,
-                    onClick = { onThemeModeChange(ThemeMode.LIQUID_GLASS) }
-                )
-                ThemeModeRow(
-                    label = "Liquid Glass Light",
-                    supporting = "Frosted light glass, always light",
-                    selected = themeMode == ThemeMode.LIQUID_GLASS_LIGHT,
-                    onClick = { onThemeModeChange(ThemeMode.LIQUID_GLASS_LIGHT) }
-                )
-                ThemeModeRow(
-                    label = "Liquid Glass Dark",
-                    supporting = "Frosted dark glass, always dark",
-                    selected = themeMode == ThemeMode.LIQUID_GLASS_DARK,
-                    onClick = { onThemeModeChange(ThemeMode.LIQUID_GLASS_DARK) }
-                )
+                ThemeModeRow("Light", "Classic, always light",
+                    themeMode == ThemeMode.LIGHT) { onThemeModeChange(ThemeMode.LIGHT) }
+                ThemeModeRow("Dark", "Classic, always dark",
+                    themeMode == ThemeMode.DARK) { onThemeModeChange(ThemeMode.DARK) }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                        .clickable { onReduceEffectsChange(!reduceEffects) }
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Reduce effects", style = MaterialTheme.typography.bodyLarge)
+                        Text("Glass without blur or press morph — smoother on camellia",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(checked = reduceEffects, onCheckedChange = onReduceEffectsChange)
+                }
             }
         }
 
@@ -589,7 +612,7 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(8.dp))
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp)) {
-                Text("Files 1.5.25", style = MaterialTheme.typography.bodyLarge)
+                Text("Files 1.5.26", style = MaterialTheme.typography.bodyLarge)
                 Text(
                     "com.hizvoice.filemanger — open-source file manager by Hizvoice",
                     style = MaterialTheme.typography.bodySmall
@@ -707,5 +730,40 @@ private fun ThemeModeRow(
             Text(label, style = MaterialTheme.typography.bodyLarge)
             Text(supporting, style = MaterialTheme.typography.bodySmall)
         }
+    }
+}
+
+@Composable
+private fun ThemePreviewCard(
+    label: String, supporting: String, selected: Boolean,
+    modifier: Modifier, backdrop: List<Color>, card: Color,
+    accent: Color, onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(22.dp)
+    Column(
+        modifier = modifier.clip(shape)
+            .background(Brush.linearGradient(backdrop))
+            .border(if (selected) 2.dp else 1.dp,
+                if (selected) accent else Color.White.copy(alpha = 0.45f), shape)
+            .clickable { onClick() }.padding(12.dp)
+    ) {
+        Box(Modifier.fillMaxWidth().height(34.dp).clip(RoundedCornerShape(14.dp))
+            .background(card)
+            .border(1.dp, Color.White.copy(alpha = 0.65f), RoundedCornerShape(14.dp))) {
+            Box(Modifier.padding(8.dp).size(width = 44.dp, height = 8.dp)
+                .clip(RoundedCornerShape(50)).background(accent))
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(label, style = MaterialTheme.typography.bodyMedium)
+                Text(supporting, style = MaterialTheme.typography.bodySmall)
+            }
+            if (selected) Text("✓", color = accent, style = MaterialTheme.typography.titleMedium)
+        }
+        Spacer(Modifier.height(8.dp))
+        Box(Modifier.fillMaxWidth().height(22.dp).clip(RoundedCornerShape(50))
+            .background(card)
+            .border(1.dp, Color.White.copy(alpha = 0.55f), RoundedCornerShape(50)))
     }
 }

@@ -67,7 +67,8 @@ class MainActivity : FragmentActivity() {
             // app-wide immediately (state -> FilesTheme recomposes).
             var themeMode by remember { mutableStateOf(Settings.themeMode(this)) }
             var dynamicColor by remember { mutableStateOf(Settings.dynamicColor(this)) }
-            FilesTheme(themeMode = themeMode, dynamicColor = dynamicColor) {
+            var reduceEffects by remember { mutableStateOf(Settings.reduceEffects(this)) }
+            FilesTheme(themeMode = themeMode, dynamicColor = dynamicColor, reduceEffects = reduceEffects) {
                 // V1.2.0 global nav-bar insets (Hizvoice: gesture bar
                 // overlapped bottom pills EVERYWHERE — image viewer,
                 // PDF, editor, hex, archive, player, Trash...).
@@ -95,6 +96,11 @@ class MainActivity : FragmentActivity() {
                     onDynamicColorChange = { enabled ->
                         dynamicColor = enabled
                         Settings.setDynamicColor(this@MainActivity, enabled)
+                    },
+                    reduceEffects = reduceEffects,
+                    onReduceEffectsChange = { enabled ->
+                        reduceEffects = enabled
+                        Settings.setReduceEffects(this@MainActivity, enabled)
                     }
                 )
                 }

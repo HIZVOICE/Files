@@ -22,6 +22,18 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Shapes
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.unit.dp
 
 // Material 3 Expressive — main UI style for Files.
 // All theming lives here in Kotlin. NO XML themes, NO XML layouts.
@@ -86,13 +98,13 @@ private fun ColorScheme.toLiquidGlass(dark: Boolean): ColorScheme = if (dark) co
     // contrast over the aurora in both modes.
     background = Color.Transparent,
     onBackground = Color(0xFFF2F4FF),
-    surface = Color(0xFF1E2433).copy(alpha = 0.88f),
+    surface = Color(0xFF1E2433).copy(alpha = 0.82f),
     onSurface = Color(0xFFF2F4FF),
     surfaceVariant = Color(0xFF2A3247).copy(alpha = 0.85f),
     onSurfaceVariant = Color(0xFFD6DDF2),
     surfaceContainerLowest = Color(0xFF141926).copy(alpha = 0.85f),
     surfaceContainerLow = Color(0xFF1A2130).copy(alpha = 0.88f),
-    surfaceContainer = Color(0xFF202839).copy(alpha = 0.90f),
+    surfaceContainer = Color(0xFF202839).copy(alpha = 0.84f),
     surfaceContainerHigh = Color(0xFF273146).copy(alpha = 0.94f),
     surfaceContainerHighest = Color(0xFF2F3A54).copy(alpha = 0.95f),
     surfaceDim = Color(0xFF121722).copy(alpha = 0.88f),
@@ -103,13 +115,13 @@ private fun ColorScheme.toLiquidGlass(dark: Boolean): ColorScheme = if (dark) co
 ) else copy(
     background = Color.Transparent,
     onBackground = Color(0xFF141824),
-    surface = Color.White.copy(alpha = 0.88f),
+    surface = Color.White.copy(alpha = 0.82f),
     onSurface = Color(0xFF141824),
     surfaceVariant = Color(0xFFE8ECF7).copy(alpha = 0.85f),
     onSurfaceVariant = Color(0xFF39415C),
     surfaceContainerLowest = Color.White.copy(alpha = 0.85f),
     surfaceContainerLow = Color.White.copy(alpha = 0.88f),
-    surfaceContainer = Color.White.copy(alpha = 0.90f),
+    surfaceContainer = Color.White.copy(alpha = 0.84f),
     surfaceContainerHigh = Color.White.copy(alpha = 0.94f),
     surfaceContainerHighest = Color.White.copy(alpha = 0.95f),
     surfaceDim = Color(0xFFDDE3F2).copy(alpha = 0.88f),
@@ -128,11 +140,94 @@ private fun liquidGlassBackdrop(dark: Boolean): Brush = if (dark) {
     )
 }
 
+
+/** V1.5.26 whole-UI theme style, read by shared components. */
+data class GlassStyle(
+    val glass: Boolean = false,
+    val dark: Boolean = false,
+    val reduceEffects: Boolean = false,
+    val hyperOs: Boolean = false,
+    val amoled: Boolean = false
+)
+val LocalGlassStyle = compositionLocalOf { GlassStyle() }
+
+/** Pure theme rules, unit-tested (V1526Test). */
+object ThemeRules {
+    fun glassAlpha(requested: Float): Float = requested.coerceIn(0.78f, 0.96f)
+    fun isGlass(mode: com.hizvoice.filemanger.data.ThemeMode): Boolean =
+        mode.name.startsWith("LIQUID_GLASS")
+    val appearanceThemes: List<com.hizvoice.filemanger.data.ThemeMode> = listOf(
+        com.hizvoice.filemanger.data.ThemeMode.SYSTEM,
+        com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS_LIGHT,
+        com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS_DARK,
+        com.hizvoice.filemanger.data.ThemeMode.PURE_BLACK,
+        com.hizvoice.filemanger.data.ThemeMode.HYPEROS
+    )
+}
+
+/** Specular top edge + refraction hairline + soft shadow. Classic = no-op. */
+@Composable
+fun Modifier.glassEdge(shape: Shape): Modifier {
+    val g = LocalGlassStyle.current
+    if (!g.glass) return this
+    val edge = Brush.verticalGradient(
+        listOf(
+            Color.White.copy(alpha = if (g.dark) 0.55f else 0.95f),
+            Color.White.copy(alpha = 0.08f),
+            Color.White.copy(alpha = if (g.dark) 0.28f else 0.55f)
+        )
+    )
+    return this
+        .shadow(if (g.reduceEffects) 2.dp else 10.dp, shape, clip = false)
+        .clip(shape)
+        .border(1.dp, edge, shape)
+}
+
+/** Frosted fill for bars/sheets/cards. Alpha floor = readability guard. */
+@Composable
+fun glassContainerColor(alpha: Float = 0.84f): Color {
+    val g = LocalGlassStyle.current
+    val base = MaterialTheme.colorScheme.surfaceContainer
+    if (!g.glass) return base
+    return base.copy(alpha = ThemeRules.glassAlpha(alpha))
+}
+
+private fun ColorScheme.toHyperOs(dark: Boolean): ColorScheme = if (dark) copy(
+    background = Color(0xFF101014), surface = Color(0xFF1B1B21),
+    surfaceVariant = Color(0xFF26262E), surfaceContainerLow = Color(0xFF17171D),
+    surfaceContainer = Color(0xFF1E1E26), surfaceContainerHigh = Color(0xFF26262F),
+    surfaceContainerHighest = Color(0xFF2E2E38),
+    outline = Color(0xFF3C3C48), outlineVariant = Color(0xFF2C2C36)
+) else copy(
+    background = Color(0xFFF2F2F6), surface = Color.White,
+    surfaceVariant = Color(0xFFE9E9F0), surfaceContainerLow = Color(0xFFF7F7FA),
+    surfaceContainer = Color.White, surfaceContainerHigh = Color(0xFFF2F2F7),
+    surfaceContainerHighest = Color(0xFFECECF2),
+    outline = Color(0xFFC9C9D4), outlineVariant = Color(0xFFE2E2EA)
+)
+
+@Composable
+private fun AuroraBackdrop(dark: Boolean, reduce: Boolean) {
+    Box(Modifier.fillMaxSize().background(liquidGlassBackdrop(dark))) {
+        val blob = Modifier.size(340.dp)
+            .then(if (!reduce && Build.VERSION.SDK_INT >= 31) Modifier.blur(70.dp) else Modifier)
+        Box(blob.offset(x = (-90).dp, y = (-70).dp)
+            .background(Color(0xFF5B8CFF).copy(alpha = if (dark) 0.50f else 0.42f), RoundedCornerShape(50)))
+        Box(blob.offset(x = 190.dp, y = 150.dp)
+            .background(Color(0xFFB46BFF).copy(alpha = if (dark) 0.42f else 0.34f), RoundedCornerShape(50)))
+        Box(blob.offset(x = (-60).dp, y = 520.dp)
+            .background(Color(0xFF2ED3B7).copy(alpha = if (dark) 0.34f else 0.30f), RoundedCornerShape(50)))
+        Box(blob.offset(x = 230.dp, y = 680.dp)
+            .background(Color(0xFFFF7AB6).copy(alpha = if (dark) 0.30f else 0.26f), RoundedCornerShape(50)))
+    }
+}
+
 @Composable
 fun FilesTheme(
     themeMode: com.hizvoice.filemanger.data.ThemeMode =
         com.hizvoice.filemanger.data.ThemeMode.SYSTEM,
     dynamicColor: Boolean = true,
+    reduceEffects: Boolean = false,
     content: @Composable () -> Unit
 ) {
     // Settings picks System / Light / Dark / Pure black; SYSTEM follows
@@ -140,6 +235,7 @@ fun FilesTheme(
     // backgrounds for AMOLED screens.
     val pureBlack =
         themeMode == com.hizvoice.filemanger.data.ThemeMode.PURE_BLACK
+    val hyperOs = themeMode == com.hizvoice.filemanger.data.ThemeMode.HYPEROS
     val liquidGlass = themeMode in setOf(
         com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS,
         com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS_LIGHT,
@@ -154,6 +250,7 @@ fun FilesTheme(
         com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS -> isSystemInDarkTheme()
         com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS_LIGHT -> false
         com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS_DARK -> true
+        com.hizvoice.filemanger.data.ThemeMode.HYPEROS -> isSystemInDarkTheme()
     }
     val baseScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
@@ -167,6 +264,7 @@ fun FilesTheme(
     val colorScheme = when {
         pureBlack -> baseScheme.toPureBlack()
         liquidGlass -> baseScheme.toLiquidGlass(darkTheme)
+        hyperOs -> baseScheme.toHyperOs(darkTheme)
         else -> baseScheme
     }
     // V1.5.6 status-bar root cause: enableEdgeToEdge() picks
@@ -191,16 +289,29 @@ fun FilesTheme(
             }
         }
     }
-    MaterialTheme(colorScheme = colorScheme) {
-        if (liquidGlass) {
-            // Aurora backdrop the frosted surfaces float over.
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(liquidGlassBackdrop(darkTheme))
-            ) { content() }
-        } else {
-            content()
+    val shapes = if (liquidGlass || hyperOs) Shapes(
+        extraSmall = RoundedCornerShape(12.dp),
+        small = RoundedCornerShape(16.dp),
+        medium = RoundedCornerShape(22.dp),
+        large = RoundedCornerShape(28.dp),
+        extraLarge = RoundedCornerShape(34.dp)
+    ) else Shapes()
+    CompositionLocalProvider(
+        LocalGlassStyle provides GlassStyle(
+            glass = liquidGlass, dark = darkTheme,
+            reduceEffects = reduceEffects, hyperOs = hyperOs,
+            amoled = pureBlack
+        )
+    ) {
+        MaterialTheme(colorScheme = colorScheme, shapes = shapes) {
+            if (liquidGlass) {
+                Box(Modifier.fillMaxSize()) {
+                    AuroraBackdrop(darkTheme, reduceEffects)
+                    content()
+                }
+            } else {
+                content()
+            }
         }
     }
 }
@@ -260,5 +371,6 @@ fun isAppDarkTheme(context: android.content.Context): Boolean {
         com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS -> systemDark
         com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS_LIGHT -> false
         com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS_DARK -> true
+        com.hizvoice.filemanger.data.ThemeMode.HYPEROS -> systemDark
     }
 }

@@ -33,6 +33,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hizvoice.filemanger.data.Settings
+import com.hizvoice.filemanger.ui.theme.LocalGlassStyle
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -314,10 +315,11 @@ fun TerminalScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(Color.Black).imePadding()) {
+    val glassChrome = LocalGlassStyle.current.glass
+    Column(Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (glassChrome) 0.88f else 1f)).imePadding()) {
         // Title bar like PC CMD
         Row(
-            Modifier.fillMaxWidth().background(Color(0xFF1A1A1A))
+            Modifier.fillMaxWidth().background(Color(0xFF1A1A1A).copy(alpha = if (glassChrome) 0.72f else 1f))
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -455,7 +457,7 @@ fun TerminalScreen(
 
         // Extra-keys row (above keyboard via imePadding)
         Row(
-            Modifier.fillMaxWidth().background(Color(0xFF111111))
+            Modifier.fillMaxWidth().background(Color(0xFF111111).copy(alpha = if (glassChrome) 0.72f else 1f))
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 4.dp, vertical = 4.dp)
         ) {

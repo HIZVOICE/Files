@@ -1,6 +1,14 @@
 package com.hizvoice.filemanger.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.graphicsLayer
+import com.hizvoice.filemanger.ui.theme.LocalGlassStyle
+import com.hizvoice.filemanger.ui.theme.glassEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.height
@@ -39,7 +47,16 @@ fun PillButton(
     destructive: Boolean = false,
     enabled: Boolean = true
 ) {
+    val glass = LocalGlassStyle.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        if (pressed && glass.glass && !glass.reduceEffects) 0.94f else 1f,
+        label = "pillMorph"
+    )
     val mod = modifier.height(PillHeight)
+        .graphicsLayer { scaleX = scale; scaleY = scale }
+        .glassEdge(PillShape)
     when {
         destructive && filled -> Button(
             onClick = onClick,
@@ -50,6 +67,7 @@ fun PillButton(
                 containerColor = MaterialTheme.colorScheme.errorContainer,
                 contentColor = MaterialTheme.colorScheme.onErrorContainer
             ),
+            interactionSource = interaction,
             modifier = mod
         ) { Text(label, maxLines = 1, softWrap = false) }
         filled -> Button(
@@ -57,6 +75,7 @@ fun PillButton(
             enabled = enabled,
             shape = PillShape,
             contentPadding = PillContentPadding,
+            interactionSource = interaction,
             modifier = mod
         ) { Text(label, maxLines = 1, softWrap = false) }
         else -> OutlinedButton(
@@ -71,6 +90,7 @@ fun PillButton(
             } else {
                 ButtonDefaults.outlinedButtonColors()
             },
+            interactionSource = interaction,
             modifier = mod
         ) { Text(label, maxLines = 1, softWrap = false) }
     }

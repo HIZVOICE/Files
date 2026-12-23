@@ -3,7 +3,7 @@ package com.hizvoice.filemanger.data
 import android.content.Context
 
 /** Theme choice from Settings. SYSTEM follows the phone; PURE_BLACK is the AMOLED true-black variant (V0.1.5). */
-enum class ThemeMode { SYSTEM, LIGHT, DARK, PURE_BLACK, LIQUID_GLASS, LIQUID_GLASS_LIGHT, LIQUID_GLASS_DARK }
+enum class ThemeMode { SYSTEM, LIGHT, DARK, PURE_BLACK, LIQUID_GLASS, LIQUID_GLASS_LIGHT, LIQUID_GLASS_DARK, HYPEROS }
 
 /** Browse/Recent/archive layout (V1.0.7 grid toggle). */
 enum class ViewMode { LIST, GRID }
@@ -131,6 +131,7 @@ object Settings {
     private const val PREFS = "files_prefs"
     private const val KEY_THEME_MODE = "theme_mode"
     private const val KEY_DYNAMIC_COLOR = "dynamic_color"
+    private const val KEY_REDUCE_EFFECTS = "reduce_effects"
     private const val KEY_SORT_ORDER = "sort_order"
     private const val KEY_SHOW_HIDDEN = "show_hidden"
     private const val KEY_CATEGORY_COUNTS = "category_counts_cache"
@@ -188,6 +189,16 @@ object Settings {
             .edit()
             .putBoolean(KEY_DYNAMIC_COLOR, enabled)
             .apply()
+    }
+
+    /** V1.5.26: Reduce effects — glass without blur/morph (camellia perf). */
+    fun reduceEffects(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_REDUCE_EFFECTS, false)
+
+    fun setReduceEffects(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_REDUCE_EFFECTS, enabled).apply()
     }
 
     fun sortOrder(context: Context): SortOrder {

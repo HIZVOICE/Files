@@ -13,11 +13,9 @@ else's app. Copy *features / ideas* only, reimplement them your way.
 - **Min SDK:** 30 (Android 11+), **Target SDK:** 35, **Compile SDK:** 35
 - **UI style:** Material 3 Expressive (dynamic colour on Android 12+)
 
-## Updates (V1.5.25)
+## Updates (V1.5.26)
 
-- CMD prompt tracks you: echoed commands show once as
-  `Download > su`, prompt label follows cd/su/exit
-  (root shows `#`), no duplicate shell prompt.
+- Whole-UI theme system: Files Classic, Liquid Glass Light/Dark (real frosted glass everywhere), AMOLED Black, HyperOS-clean, with preview cards and Reduce effects.
 
 ## Updates (V1.5.24)
 
