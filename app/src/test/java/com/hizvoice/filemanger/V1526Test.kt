@@ -11,14 +11,12 @@ class V1526Test {
     @Test fun appearanceThemes() {
         assertEquals(5, ThemeRules.appearanceThemes.size)
         assertEquals(ThemeMode.SYSTEM, ThemeRules.appearanceThemes.first())
-        assertTrue(ThemeMode.HYPEROS in ThemeRules.appearanceThemes)
         assertTrue(ThemeMode.PURE_BLACK in ThemeRules.appearanceThemes)
     }
     @Test fun glassDetection() {
         assertTrue(ThemeRules.isGlass(ThemeMode.LIQUID_GLASS_LIGHT))
         assertTrue(ThemeRules.isGlass(ThemeMode.LIQUID_GLASS_DARK))
         assertFalse(ThemeRules.isGlass(ThemeMode.SYSTEM))
-        assertFalse(ThemeRules.isGlass(ThemeMode.HYPEROS))
     }
     @Test fun alphaFloorReadability() {
         assertEquals(0.78f, ThemeRules.glassAlpha(0.2f), 0.001f)

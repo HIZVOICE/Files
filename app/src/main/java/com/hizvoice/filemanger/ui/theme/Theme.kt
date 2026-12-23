@@ -146,7 +146,6 @@ data class GlassStyle(
     val glass: Boolean = false,
     val dark: Boolean = false,
     val reduceEffects: Boolean = false,
-    val hyperOs: Boolean = false,
     val amoled: Boolean = false
 )
 val LocalGlassStyle = compositionLocalOf { GlassStyle() }
@@ -160,8 +159,7 @@ object ThemeRules {
         com.hizvoice.filemanger.data.ThemeMode.SYSTEM,
         com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS_LIGHT,
         com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS_DARK,
-        com.hizvoice.filemanger.data.ThemeMode.PURE_BLACK,
-        com.hizvoice.filemanger.data.ThemeMode.HYPEROS
+        com.hizvoice.filemanger.data.ThemeMode.PURE_BLACK
     )
 }
 
@@ -192,20 +190,6 @@ fun glassContainerColor(alpha: Float = 0.84f): Color {
     return base.copy(alpha = ThemeRules.glassAlpha(alpha))
 }
 
-private fun ColorScheme.toHyperOs(dark: Boolean): ColorScheme = if (dark) copy(
-    background = Color(0xFF101014), surface = Color(0xFF1B1B21),
-    surfaceVariant = Color(0xFF26262E), surfaceContainerLow = Color(0xFF17171D),
-    surfaceContainer = Color(0xFF1E1E26), surfaceContainerHigh = Color(0xFF26262F),
-    surfaceContainerHighest = Color(0xFF2E2E38),
-    outline = Color(0xFF3C3C48), outlineVariant = Color(0xFF2C2C36)
-) else copy(
-    background = Color(0xFFF2F2F6), surface = Color.White,
-    surfaceVariant = Color(0xFFE9E9F0), surfaceContainerLow = Color(0xFFF7F7FA),
-    surfaceContainer = Color.White, surfaceContainerHigh = Color(0xFFF2F2F7),
-    surfaceContainerHighest = Color(0xFFECECF2),
-    outline = Color(0xFFC9C9D4), outlineVariant = Color(0xFFE2E2EA)
-)
-
 @Composable
 private fun AuroraBackdrop(dark: Boolean, reduce: Boolean) {
     Box(Modifier.fillMaxSize().background(liquidGlassBackdrop(dark))) {
@@ -235,7 +219,6 @@ fun FilesTheme(
     // backgrounds for AMOLED screens.
     val pureBlack =
         themeMode == com.hizvoice.filemanger.data.ThemeMode.PURE_BLACK
-    val hyperOs = themeMode == com.hizvoice.filemanger.data.ThemeMode.HYPEROS
     val liquidGlass = themeMode in setOf(
         com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS,
         com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS_LIGHT,
@@ -250,7 +233,6 @@ fun FilesTheme(
         com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS -> isSystemInDarkTheme()
         com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS_LIGHT -> false
         com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS_DARK -> true
-        com.hizvoice.filemanger.data.ThemeMode.HYPEROS -> isSystemInDarkTheme()
     }
     val baseScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
@@ -264,7 +246,6 @@ fun FilesTheme(
     val colorScheme = when {
         pureBlack -> baseScheme.toPureBlack()
         liquidGlass -> baseScheme.toLiquidGlass(darkTheme)
-        hyperOs -> baseScheme.toHyperOs(darkTheme)
         else -> baseScheme
     }
     // V1.5.6 status-bar root cause: enableEdgeToEdge() picks
@@ -289,7 +270,7 @@ fun FilesTheme(
             }
         }
     }
-    val shapes = if (liquidGlass || hyperOs) Shapes(
+    val shapes = if (liquidGlass) Shapes(
         extraSmall = RoundedCornerShape(12.dp),
         small = RoundedCornerShape(16.dp),
         medium = RoundedCornerShape(22.dp),
@@ -299,7 +280,7 @@ fun FilesTheme(
     CompositionLocalProvider(
         LocalGlassStyle provides GlassStyle(
             glass = liquidGlass, dark = darkTheme,
-            reduceEffects = reduceEffects, hyperOs = hyperOs,
+            reduceEffects = reduceEffects,
             amoled = pureBlack
         )
     ) {
@@ -371,6 +352,5 @@ fun isAppDarkTheme(context: android.content.Context): Boolean {
         com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS -> systemDark
         com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS_LIGHT -> false
         com.hizvoice.filemanger.data.ThemeMode.LIQUID_GLASS_DARK -> true
-        com.hizvoice.filemanger.data.ThemeMode.HYPEROS -> systemDark
     }
 }

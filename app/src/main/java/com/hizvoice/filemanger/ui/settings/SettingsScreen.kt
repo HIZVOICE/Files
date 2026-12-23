@@ -238,10 +238,6 @@ fun SettingsScreen(
                 ) { onThemeModeChange(ThemeMode.PURE_BLACK) }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                ThemePreviewCard("HyperOS-clean", "Clean, soft, our own UI",
-                    themeMode == ThemeMode.HYPEROS, Modifier.weight(1f),
-                    listOf(Color(0xFFF2F2F6), Color(0xFFE9E9F0)), Color.White, Color(0xFF3482FF)
-                ) { onThemeModeChange(ThemeMode.HYPEROS) }
                 ThemePreviewCard("Liquid Glass Auto", "Glass follows phone",
                     themeMode == ThemeMode.LIQUID_GLASS, Modifier.weight(1f),
                     listOf(Color(0xFF8FB7FF), Color(0xFF2A3247)), Color.White.copy(alpha = 0.45f), Color.White

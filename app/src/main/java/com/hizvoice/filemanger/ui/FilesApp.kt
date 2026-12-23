@@ -1149,7 +1149,7 @@ private fun SlimTabBar(
     onSelect: (Tab) -> Unit
 ) {
     val glass = LocalGlassStyle.current
-    val floating = glass.glass || glass.hyperOs
+    val floating = glass.glass
     Surface(
         color = if (glass.glass) glassContainerColor(0.80f)
             else MaterialTheme.colorScheme.surfaceContainer,
