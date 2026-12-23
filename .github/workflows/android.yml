@@ -174,14 +174,7 @@ jobs:
           Files ${VERSION} — open-source Android file manager by Hizvoice.
 
           ## What's new in ${VERSION}
-          - Downloader now extracts page links: paste or share a YouTube, TikTok, Facebook, Instagram or X link, choose quality or audio-only, saved to Download with the video title. Public posts only; login/private/DRM cannot be downloaded.
-          - Downloads always get the correct file extension (from content type and file magic), so videos open in the player instead of showing no viewer.
-          - Finished downloads have an Open button. Direct file links work as before, with pause/resume/cancel.
-          - Dual Pane MT-style left/right pages: swipe or tap to switch, copy/move between panes, root-aware start and remembered folders (Settings → Dual Pane start).
-          - Settings → Tabs left-tab chooser: Recent, CMD, Dual Pane or Root. Recent stays default; the old CMD-replace setting migrates automatically.
-          - Torrent/magnet download (libtorrent native), Files Download share target, downloads MediaStore-scanned into Recent; extractor prefers no-watermark stream where exposed.
-          - HyperOS theme removed (saved choice moves to Files Classic).
-          - 7-Zip: level 0/1/5/9, dictionary 1-64 MB, split volumes (.001...), update existing, AES-256 content encryption, integrity test + LZMA2 benchmark. Library limits: filenames visible (no header encryption), no solid, no ISO/WIM/CAB/DMG, no SFX.
+          - Fix page-link download failing with no host / unable to resolve host "u002f": TikTok/Facebook/Instagram/X stream URLs embedded with \u002F escapes are now decoded correctly in all extractors.
           ## Credits and licences
           - Video/audio playback uses LibVLC 3.6.5 by the VideoLAN team (videolan.org), licensed under the GNU Lesser General Public License v2.1 (LGPL-2.1). LibVLC source: code.videolan.org/videolan/vlc
           - Bundled adb (platform-tools 34, arm64) via termux-adb-fastboot, Apache License 2.0.

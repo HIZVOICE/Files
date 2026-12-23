@@ -622,7 +622,7 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(8.dp))
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp)) {
-                Text("Files 1.5.27", style = MaterialTheme.typography.bodyLarge)
+                Text("Files 1.5.28", style = MaterialTheme.typography.bodyLarge)
                 Text(
                     "com.hizvoice.filemanger — open-source file manager by Hizvoice",
                     style = MaterialTheme.typography.bodySmall

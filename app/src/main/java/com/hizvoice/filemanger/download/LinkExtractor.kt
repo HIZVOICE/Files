@@ -53,14 +53,14 @@ object LinkExtractor {
         val opts = mutableListOf<ExtractOption>()
         val muxed = sd.optJSONArray("formats")
         if (muxed != null) for (i in 0 until muxed.length()) {
-            val f = muxed.getJSONObject(i); val u = f.optString("url"); if (u.isBlank()) continue
+            val f = muxed.getJSONObject(i); val u = unescape(f.optString("url")); if (u.isBlank()) continue
             val mime = f.optString("mimeType"); val ext = DownloadNaming.extFromMime(mime) ?: "mp4"
             opts += ExtractOption("Video ${f.optString("qualityLabel").ifBlank { f.optInt("height").toString() + "p" }}", u, ext)
         }
         val adaptive = sd.optJSONArray("adaptiveFormats")
         var bestAudio: ExtractOption? = null; var bestBitrate = -1
         if (adaptive != null) for (i in 0 until adaptive.length()) {
-            val f = adaptive.getJSONObject(i); val u = f.optString("url"); if (u.isBlank()) continue
+            val f = adaptive.getJSONObject(i); val u = unescape(f.optString("url")); if (u.isBlank()) continue
             val mime = f.optString("mimeType")
             if (mime.startsWith("audio") && f.optInt("bitrate") > bestBitrate) {
                 bestBitrate = f.optInt("bitrate")
@@ -102,8 +102,10 @@ object LinkExtractor {
             Regex(""""$field"\s*:\s*"([^"]+)"""")
                 .findAll(html).forEach { urls += unescape(it.groupValues[1]) }
         }
-        Regex("""https?:\\?/\\?/[^"'\\ ]+\.(?:mp4|m3u8)(?:\?[^"'\\ ]*)?""").findAll(html).take(20)
-            .forEach { urls += unescape(it.value) }
+        listOf(html, unescape(html)).forEach { page ->
+            Regex("""https?:\\?/\\?/[^"'\\ ]+\.(?:mp4|m3u8)(?:\?[^"'\\ ]*)?""").findAll(page).take(20)
+                .forEach { urls += unescape(it.value) }
+        }
         val opts = urls.map { it.trim() }.filter { it.startsWith("http") && !it.contains(".m3u8") }
             .distinct().take(6).mapIndexed { i, u ->
                 ExtractOption(if (i == 0) "Video (best / no watermark if exposed)" else "Video option ${i + 1}", u, "mp4")
@@ -118,8 +120,22 @@ object LinkExtractor {
             Regex("""<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${Regex.escape(prop)}["']""", RegexOption.IGNORE_CASE))
         return patterns.firstNotNullOfOrNull { it.find(html)?.groupValues?.get(1) }?.let { unescape(it) }
     }
-    fun unescape(s: String): String = s.replace("\\/", "/").replace("\\u0026", "&")
-        .replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">")
+    /** Decode JSON/HTML escapes. TikTok embeds https:\u002F\u002Fhost
+     *  (sometimes \\u002F); without decoding, host parses as "u002f"
+     *  and download fails DNS (phone bug V1.5.27, same as Grab V1). */
+    fun unescape(s: String): String {
+        var out = s
+        repeat(2) {
+            out = Regex("""\\+u([0-9a-fA-F]{4})""").replace(out) {
+                it.groupValues[1].toInt(16).toChar().toString()
+            }
+        }
+        return out.replace("\\/", "/").replace("\\\"", "\"")
+            .replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'")
+            .replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">")
+            .replace(Regex("""&#(\d+);""")) { it.groupValues[1].toIntOrNull()?.toChar()?.toString() ?: it.value }
+            .replace(Regex("""&#x([0-9a-fA-F]+);""")) { it.groupValues[1].toIntOrNull(16)?.toChar()?.toString() ?: it.value }
+    }
 }
 
 /** Filename + extension logic: MIME, magic bytes, sanitized title. */

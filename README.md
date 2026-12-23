@@ -13,6 +13,9 @@ else's app. Copy *features / ideas* only, reimplement them your way.
 - **Min SDK:** 30 (Android 11+), **Target SDK:** 35, **Compile SDK:** 35
 - **UI style:** Material 3 Expressive (dynamic colour on Android 12+)
 
+## Updates (V1.5.28)
+- Fix extractor \u002F URL decode (host "u002f" DNS fail).
+
 ## Updates (V1.5.27)
 
 - Downloader extracts page links (YouTube, TikTok, Facebook, Instagram, X) with quality/audio choice; share a link to Files.
