@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shortcut_download">Download link</string>
+    <string name="shortcut_download_long">Download shared link with Files</string>
+</resources>

@@ -8,8 +8,8 @@
         android:shortcutId="download_link"
         android:enabled="true"
         android:icon="@mipmap/ic_launcher"
-        android:shortcutShortLabel="Download link"
-        android:shortcutLongLabel="Download shared link with Files">
+        android:shortcutShortLabel="@string/shortcut_download"
+        android:shortcutLongLabel="@string/shortcut_download_long">
         <intent
             android:action="android.intent.action.SEND"
             android:targetPackage="com.hizvoice.filemanger"
