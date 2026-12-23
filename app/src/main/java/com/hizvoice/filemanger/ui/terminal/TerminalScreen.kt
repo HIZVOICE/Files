@@ -49,20 +49,62 @@ private fun stripAnsi(s: String): String =
         .replace("\r\n", "\n").replace("\r", "\n")
 
 /**
- * V1.5.24: remove shell prompt lines so only our prompt shows.
- * Android mksh prints ":/storage/.../Download $ " (PS1 env is
- * ignored), our PS1 form "/path > ", root "#", user@host forms.
- * Only whole prompt-only lines are removed; command output and
- * echoed commands are kept.
+ * V1.5.25: one prompt, tracking cwd/root.
+ * Shell echoes prompt+command (":/storage/.../Download $ su");
+ * render it once as our prompt ("Download > su", root "#").
+ * Prompt-only lines are dropped (input row is the prompt) but
+ * parsed for cwd/root state after cd/su/exit.
  */
-internal fun stripShellPromptLines(output: String): String =
-    output.lineSequence().filterNot { line ->
-        val t = line.trimEnd()
-        Regex("^:?.*/[^\n]*\\s[$#]$").matches(t) ||
-        Regex("^/[^>\n]* >$").matches(t) ||
-        Regex("^[^\\s@]+@[^\\s:]+:[^\n]*[$#]$").matches(t) ||
-        Regex("^[$#]$").matches(t.trim())
+internal data class ShellPrompt(val cwd: String, val root: Boolean?)
+
+private val promptRegexes = listOf(
+    // mksh ":/path $ cmd" / ":/path # cmd", PS1 "/path > cmd"
+    Regex("^:?(/.+?)\\s+([$#>])(?:\\s(.*))?$"),
+    // user@host:/path$ cmd, host:/path # cmd
+    Regex("^[^\\s@]+(?:@[^\\s:]+)?:(/.+?)\\s*([$#])(?:\\s(.*))?$"),
+    // bare "$ cmd" / "# cmd"
+    Regex("^([$#])(?:\\s(.*))?$")
+)
+
+internal fun parseShellPromptLine(line: String): Pair<ShellPrompt, String>? {
+    val t = line.trimEnd()
+    for ((i, re) in promptRegexes.withIndex()) {
+        val m = re.matchEntire(t) ?: continue
+        return if (i < 2) {
+            val cwd = m.groupValues[1].trim()
+            val mark = m.groupValues[2]
+            // ">" PS1 says nothing about root; $/# do.
+            ShellPrompt(cwd, when (mark) { "#" -> true; "$" -> false; else -> null }) to
+                m.groupValues[3]
+        } else {
+            ShellPrompt("", m.groupValues[1] == "#") to m.groupValues[2]
+        }
+    }
+    return null
+}
+
+internal fun promptLabel(cwd: String, root: Boolean): String {
+    val base = cwd.trimEnd('/').substringAfterLast('/').ifBlank { "/" }
+    return "$base ${if (root) "#" else ">"}"
+}
+
+internal fun renderTerminalOutput(output: String): String =
+    output.lineSequence().mapNotNull { line ->
+        val parsed = parseShellPromptLine(line)
+        when {
+            parsed == null -> line
+            parsed.second.isBlank() -> null // prompt-only: input row shows it
+            else -> promptLabel(parsed.first.cwd, parsed.first.root == true) +
+                " " + parsed.second
+        }
     }.joinToString("\n")
+
+internal fun stripShellPromptLines(output: String): String =
+    renderTerminalOutput(output)
+
+internal fun parseLastShellPrompt(output: String): ShellPrompt? =
+    output.lineSequence().mapNotNull { parseShellPromptLine(it)?.first }
+        .lastOrNull { it.cwd.isNotBlank() || it.root != null }
 
 /**
  * V1.5.23 CMD black box: one prompt line in flow, extra-keys
@@ -77,9 +119,33 @@ object CmdSession {
     var root by mutableStateOf(false)
     var lastStartDir: String? = null
     var readerStarted = false
+    var pendingRoot: Boolean? = null
     private val scope = kotlinx.coroutines.CoroutineScope(
         kotlinx.coroutines.Dispatchers.IO
     )
+    /** Track cd/su/exit so the prompt label follows the shell. */
+    fun noteSubmitted(cmd: String) {
+        val c = cmd.trim()
+        when {
+            c == "su" || c.startsWith("su ") || c.startsWith("su -") ->
+                pendingRoot = true
+            c == "exit" && root -> pendingRoot = false
+            c == "cd" -> cwd = "/storage/emulated/0"
+            c.startsWith("cd ") -> {
+                val target = c.removePrefix("cd ").trim()
+                    .trim('\'', '"')
+                cwd = when {
+                    target == "~" || target == "\$HOME" ->
+                        "/storage/emulated/0"
+                    target.startsWith("/") -> target
+                    target == ".." -> cwd.trimEnd('/')
+                        .substringBeforeLast('/', "/").ifBlank { "/" }
+                    target == "." -> cwd
+                    else -> cwd.trimEnd('/') + "/" + target
+                }
+            }
+        }
+    }
     fun startReader(sess: PtySession) {
         if (readerStarted) return
         readerStarted = true
@@ -94,15 +160,20 @@ object CmdSession {
                         val text = stripAnsi(String(buf, 0, n, Charsets.UTF_8))
                         withContext(Dispatchers.Main) {
                             output = (output + text).takeLast(200_000)
-                            Regex("(?m)^(/[^>\n]*) > ?$").findAll(output)
-                                .lastOrNull()?.let { cwd = it.groupValues[1] }
+                            parseLastShellPrompt(output)?.let { p ->
+                                if (p.cwd.isNotBlank()) cwd = p.cwd
+                                // $/# prompt decides; ">" PS1 keeps
+                                // the su/exit we just submitted.
+                                root = p.root ?: pendingRoot ?: root
+                                pendingRoot = null
+                            }
                         }
                     }
                 }
             } catch (_: Exception) {}
             withContext(Dispatchers.Main) {
                 output += "\n[shell exited — reopen CMD to restart]\n"
-                session = null; readerStarted = false; root = false
+                session = null; readerStarted = false; root = false; pendingRoot = null
             }
         }
     }
@@ -137,6 +208,7 @@ fun TerminalScreen(
         CmdSession.session?.let { existing ->
             if (CmdSession.lastStartDir != startDir.absolutePath) {
                 CmdSession.lastStartDir = startDir.absolutePath
+                CmdSession.noteSubmitted("cd " + startDir.absolutePath)
                 existing.write("cd '" + startDir.absolutePath.replace("'", "'\\''") + "'\n")
             }
             return@remember existing
@@ -195,6 +267,7 @@ fun TerminalScreen(
             context.getSharedPreferences("files_terminal", 0).edit()
                 .putString("history", history.joinToString("\n")).apply()
         }
+        CmdSession.noteSubmitted(cmd)
         send(cmd + "\n")
     }
 
@@ -264,6 +337,7 @@ fun TerminalScreen(
                     if (!root && !Settings.rootEnabled(context)) {
                         output += "\nEnable Root in Settings first.\n"
                     } else {
+                        CmdSession.noteSubmitted(if (!root) "su" else "exit")
                         root = !root
                         send(if (root) "su\n" else "exit\n")
                     }
@@ -306,7 +380,7 @@ fun TerminalScreen(
         ) {
             SelectionContainer {
                 Text(
-                    stripShellPromptLines(output).trimEnd('\n'),
+                    renderTerminalOutput(output).trimEnd('\n'),
                     color = TermWhite,
                     fontFamily = FontFamily.Monospace,
                     fontSize = fontSize.sp,
@@ -318,7 +392,7 @@ fun TerminalScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                "${cwdLabel.substringAfterLast('/').ifBlank { "/" }} ${if (root) "#" else ">"} ",
+                promptLabel(cwdLabel, root) + " ",
                 color = TermGreen, fontFamily = FontFamily.Monospace,
                 fontSize = fontSize.sp, maxLines = 1
             )

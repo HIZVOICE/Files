@@ -166,9 +166,9 @@ jobs:
           Files ${VERSION} — open-source Android file manager by Hizvoice.
 
           ## What's new in ${VERSION}
-          - CMD keyboard fixed: Enter shows ↵ Enter in CMD, not the ✓ Done checkmark.
-          - CMD cursor fixed: typing starts immediately after the Download > prompt, not at the far right of the screen.
-          - CMD duplicate prompt removed: only one prompt line shows; the shell's own :/storage/... $ line no longer appears above it.
+          - CMD prompt now tracks you: echoed commands show once as Download > su, and the prompt label follows cd, su (root shows #) and exit.
+          - CMD duplicate shell prompt gone: the shell's own :/storage/... $ line no longer appears above your prompt.
+          - CMD Enter ↵, cursor at prompt, extra-keys above keyboard and session persistence kept.
           ## Credits and licences
           - Video/audio playback uses LibVLC 3.6.5 by the VideoLAN team (videolan.org), licensed under the GNU Lesser General Public License v2.1 (LGPL-2.1). LibVLC source: code.videolan.org/videolan/vlc
           - Bundled adb (platform-tools 34, arm64) via termux-adb-fastboot, Apache License 2.0.
