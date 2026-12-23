@@ -95,13 +95,18 @@ object LinkExtractor {
             meta(html, p)?.let { urls += it }
         }
         // Embedded JSON stream fields (TikTok playAddr, FB/IG video_versions, X variants)
-        Regex(""""(?:playAddr|downloadAddr|play_url|video_url|browser_native_hd_url|browser_native_sd_url|contentUrl)"\s*:\s*"([^"]+)"""")
-            .findAll(html).forEach { urls += unescape(it.groupValues[1]) }
+        // No-watermark first: TikTok playAddr is the clean stream,
+        // downloadAddr carries the watermark. Order = preference.
+        listOf("playAddr", "play_url", "browser_native_hd_url", "video_url",
+            "contentUrl", "browser_native_sd_url", "downloadAddr").forEach { field ->
+            Regex(""""$field"\s*:\s*"([^"]+)"""")
+                .findAll(html).forEach { urls += unescape(it.groupValues[1]) }
+        }
         Regex("""https?:\\?/\\?/[^"'\\ ]+\.(?:mp4|m3u8)(?:\?[^"'\\ ]*)?""").findAll(html).take(20)
             .forEach { urls += unescape(it.value) }
         val opts = urls.map { it.trim() }.filter { it.startsWith("http") && !it.contains(".m3u8") }
             .distinct().take(6).mapIndexed { i, u ->
-                ExtractOption(if (i == 0) "Video (best found)" else "Video option ${i + 1}", u, "mp4")
+                ExtractOption(if (i == 0) "Video (best / no watermark if exposed)" else "Video option ${i + 1}", u, "mp4")
             }
         if (opts.isEmpty()) throw IllegalStateException(
             "No video found on that page — it may need login, be private, or use DRM streaming")

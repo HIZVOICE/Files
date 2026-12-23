@@ -68,6 +68,8 @@ import com.hizvoice.filemanger.download.DownloadNaming
 import com.hizvoice.filemanger.download.ExtractResult
 import com.hizvoice.filemanger.download.FilesDownloads
 import com.hizvoice.filemanger.download.LinkExtractor
+import com.hizvoice.filemanger.download.TorrentEngine
+import com.hizvoice.filemanger.tasks.BackgroundTasks
 import com.hizvoice.filemanger.network.ConnectionStore
 import com.hizvoice.filemanger.network.NetworkPaths
 import com.hizvoice.filemanger.network.RemoteProtocol
@@ -345,7 +347,7 @@ fun NetworkScreen(
     // ---- downloads ----
     var downloadUrl by remember { mutableStateOf(
         context.getSharedPreferences("files_downloads", android.content.Context.MODE_PRIVATE)
-            .getString("pending_url", "") ?: "") }
+            .let { it.getString("pending_torrent", null) ?: it.getString("pending_url", "") ?: "" }) }
     var extracting by remember { mutableStateOf(false) }
     var extractResult by remember { mutableStateOf<ExtractResult?>(null) }
     var downloadError by remember { mutableStateOf<String?>(null) }
@@ -368,6 +370,24 @@ fun NetworkScreen(
         val raw = downloadUrl.trim()
         if (raw.isBlank()) {
             downloadError = "Paste a download link first."
+            return
+        }
+        if (TorrentEngine.isMagnet(raw) || raw.endsWith(".torrent", true)) {
+            downloadError = null
+            context.getSharedPreferences("files_downloads", android.content.Context.MODE_PRIVATE)
+                .edit().remove("pending_url").remove("pending_torrent").apply()
+            val destDir = android.os.Environment.getExternalStoragePublicDirectory(
+                android.os.Environment.DIRECTORY_DOWNLOADS)
+            withNotificationPermission {
+                BackgroundTasks.start(context, "Torrent ${TorrentEngine.magnetName(raw)}",
+                    key = "torrent:" + raw.hashCode()) { handle ->
+                    val name = TorrentEngine.download(context, raw, destDir,
+                        isCancelled = { handle.isCancelled() },
+                        onProgress = { label, done, total -> handle.progress(label, done, total) })
+                    "Torrent done: $name (in Download)"
+                }
+                downloadUrl = ""
+            }
             return
         }
         val url = if (raw.contains("://")) raw else "https://$raw"
@@ -851,7 +871,7 @@ fun NetworkScreen(
                         value = downloadUrl,
                         onChange = { downloadUrl = it },
                         label = "Download link",
-                        supporting = "Direct file or YouTube/TikTok/Facebook/Instagram/X page link — saved to Download"
+                        supporting = "Direct file, YouTube/TikTok/Facebook/Instagram/X page link, or magnet link — saved to Download"
                     )
                     downloadError?.let {
                         Text(

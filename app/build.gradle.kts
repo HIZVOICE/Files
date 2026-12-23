@@ -152,7 +152,8 @@ dependencies {
     // V1.5.7: AC3/EAC3/DTS/TrueHD are FORCED to FFmpeg in
     // media/FilesRenderersFactory (platform claims them, then
     // fails); no new dependency, no APK size change from this.
-    implementation("org.videolan.android:libvlc-all:3.6.5") // V1.5.20 LibVLC engine, arm64 slice only via abiFilters
+    implementation("org.videolan.android:libvlc-all:3.6.5")
+    implementation("com.frostwire:jlibtorrent-android:2.1.3.5") // V1.5.27 torrent/magnet, arm64 slice via abiFilters, own R8 rules // V1.5.20 LibVLC engine, arm64 slice only via abiFilters
 
     // V1.0.4 payload.bin extraction: pure-Java XZ + bzip2 decoders
     // (REPLACE_XZ / REPLACE_BZ operations). Both are plain Java with

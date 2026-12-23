@@ -20,6 +20,8 @@ dependencyResolutionManagement {
         // artifacts, mavenCentral stays as fallback.
         maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }
         mavenCentral()
+        // V1.5.27 torrent engine (jlibtorrent Android AAR)
+        maven { url = uri("https://dl.frostwire.com/maven") }
     }
 }
 rootProject.name = "Files"

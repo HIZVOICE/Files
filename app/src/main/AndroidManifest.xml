@@ -65,11 +65,25 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
             <!-- V1.5.27 share a link to Files -> downloader -->
-            <intent-filter>
+            <intent-filter android:label="Files Download">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
+            <!-- V1.5.27 magnet + .torrent open -->
+            <intent-filter android:label="Files Torrent">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="magnet" />
+            </intent-filter>
+            <intent-filter android:label="Files Torrent">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/x-bittorrent" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
 
         <!-- V1.4.1: Copy path custom action inside system share chooser. -->

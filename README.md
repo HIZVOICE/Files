@@ -19,6 +19,7 @@ else's app. Copy *features / ideas* only, reimplement them your way.
 - Downloads always get the correct extension (MIME + magic bytes); finished downloads open in the player/viewer.
 - Dual Pane MT-style left/right pages (swipe/tap switch, copy/move between, root-aware start, remembered folders).
 - Settings → Tabs: left tab chooser Recent / CMD / Dual Pane / Root (Recent default; CMD-replace setting migrates).
+- Torrent/magnet download (libtorrent native), Files Download share target, downloads MediaStore-scanned into Recent; extractor prefers no-watermark stream where exposed.
 - HyperOS theme removed (saved choice moves to Files Classic).
 - 7-Zip: level 0/1/5/9, dictionary 1-64 MB, split volumes (.001...), update existing, AES-256 content encryption, integrity test + LZMA2 benchmark. Library limits: filenames visible (no header encryption), no solid, no ISO/WIM/CAB/DMG, no SFX.
 

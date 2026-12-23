@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <share-target android:targetClass="com.hizvoice.filemanger.MainActivity">
+        <data android:mimeType="text/plain" />
+        <category android:name="com.hizvoice.filemanger.category.DOWNLOAD_LINK" />
+    </share-target>
+    <shortcut
+        android:shortcutId="download_link"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="Download link"
+        android:shortcutLongLabel="Download shared link with Files">
+        <intent
+            android:action="android.intent.action.SEND"
+            android:targetPackage="com.hizvoice.filemanger"
+            android:targetClass="com.hizvoice.filemanger.MainActivity" />
+        <categories android:name="com.hizvoice.filemanger.category.DOWNLOAD_LINK" />
+    </shortcut>
+</shortcuts>

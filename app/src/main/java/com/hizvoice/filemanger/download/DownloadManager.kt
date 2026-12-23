@@ -715,6 +715,13 @@ object FilesDownloads {
             return
         }
         val size = dest.length()
+        // V1.5.27: MediaStore scan so downloads show in Recent/galleries.
+        appContext?.let { ctx ->
+            runCatching {
+                android.media.MediaScannerConnection.scanFile(
+                    ctx, arrayOf(dest.absolutePath), null, null)
+            }
+        }
         transition(record, generation) {
             it.copy(
                 state = DownloadState.DONE,
