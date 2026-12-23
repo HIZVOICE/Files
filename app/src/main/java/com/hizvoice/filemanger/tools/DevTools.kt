@@ -113,7 +113,7 @@ object DevTools {
             override fun write(b: ByteArray, off: Int, len: Int) { outBytes += len }
         }
         val t0 = System.nanoTime()
-        opts.getOutputStream(counting).use { it.write(data) }
+        org.tukaani.xz.XZOutputStream(counting, opts).use { it.write(data) }
         val ms = (System.nanoTime() - t0) / 1_000_000
         return BenchResult(
             (data.size / 1048576.0) / (ms.coerceAtLeast(1) / 1000.0),
