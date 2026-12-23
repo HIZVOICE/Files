@@ -8,6 +8,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -25,6 +27,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hizvoice.filemanger.data.Settings
@@ -42,6 +47,22 @@ private fun stripAnsi(s: String): String =
     s.replace(Regex("\u001B\\[[0-9;?]*[A-Za-z]"), "")
         .replace(Regex("\u001B\\][^\u0007]*\u0007"), "")
         .replace("\r\n", "\n").replace("\r", "\n")
+
+/**
+ * V1.5.24: remove shell prompt lines so only our prompt shows.
+ * Android mksh prints ":/storage/.../Download $ " (PS1 env is
+ * ignored), our PS1 form "/path > ", root "#", user@host forms.
+ * Only whole prompt-only lines are removed; command output and
+ * echoed commands are kept.
+ */
+internal fun stripShellPromptLines(output: String): String =
+    output.lineSequence().filterNot { line ->
+        val t = line.trimEnd()
+        Regex("^:?.*/[^\n]*\\s[$#]$").matches(t) ||
+        Regex("^/[^>\n]* >$").matches(t) ||
+        Regex("^[^\\s@]+@[^\\s:]+:[^\n]*[$#]$").matches(t) ||
+        Regex("^[$#]$").matches(t.trim())
+    }.joinToString("\n")
 
 /**
  * V1.5.23 CMD black box: one prompt line in flow, extra-keys
@@ -159,8 +180,8 @@ fun TerminalScreen(
 
     fun send(text: String) { session?.write(text) }
 
-    fun submit() {
-        var cmd = input
+    fun submit(cmdOverride: String? = null) {
+        var cmd = cmdOverride ?: input
         input = ""; histIndex = -1
         if (ctrlArmed && cmd.isNotEmpty()) {
             val c = cmd[0].uppercaseChar()
@@ -285,7 +306,7 @@ fun TerminalScreen(
         ) {
             SelectionContainer {
                 Text(
-                    output.replace(Regex("(?m)^/[^>\n]* > ?$"), "").trimEnd('\n'),
+                    stripShellPromptLines(output).trimEnd('\n'),
                     color = TermWhite,
                     fontFamily = FontFamily.Monospace,
                     fontSize = fontSize.sp,
@@ -303,13 +324,29 @@ fun TerminalScreen(
             )
             BasicTextField(
                 value = input,
-                onValueChange = { input = it },
+                onValueChange = { value ->
+                    // Enter arrives as newline (multiline/raw):
+                    // submit it, never keep it in the field.
+                    if (value.contains('\n')) {
+                        submit(value.substringBefore('\n'))
+                    } else input = value
+                },
                 textStyle = TextStyle(
                     color = TermWhite, fontFamily = FontFamily.Monospace,
                     fontSize = fontSize.sp
                 ),
                 cursorBrush = SolidColor(TermGreen),
-                singleLine = true,
+                // V1.5.24: multiline + ImeAction.None so the
+                // keyboard shows ↵ Enter, never ✓ Done.
+                singleLine = false,
+                maxLines = 3,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    keyboardType = KeyboardType.Ascii,
+                    imeAction = ImeAction.None
+                ),
+                keyboardActions = KeyboardActions(),
                 modifier = Modifier.weight(1f).focusRequester(focus)
                     .onPreviewKeyEvent { ev ->
                         if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -339,15 +376,6 @@ fun TerminalScreen(
                         }
                     }
             )
-            // Blinking block cursor
-            var blink by remember { mutableStateOf(true) }
-            LaunchedEffect(Unit) { while (true) { delay(530); blink = !blink } }
-            Box(
-                Modifier.size(width = 9.dp, height = 18.dp)
-                    .background(if (blink) TermGreen else Color.Black)
-            )
-            Text("⏎", color = TermGreen, fontSize = 18.sp,
-                modifier = Modifier.clickable { submit() }.padding(8.dp))
         }
         }
 

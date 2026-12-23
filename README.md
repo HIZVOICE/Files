@@ -13,6 +13,11 @@ else's app. Copy *features / ideas* only, reimplement them your way.
 - **Min SDK:** 30 (Android 11+), **Target SDK:** 35, **Compile SDK:** 35
 - **UI style:** Material 3 Expressive (dynamic colour on Android 12+)
 
+## Updates (V1.5.24)
+
+- CMD keyboard Enter is ↵ (not ✓ Done), cursor sits
+  right after the prompt, duplicate shell prompt removed.
+
 ## Updates (V1.5.23)
 
 - Trash Cancel safe (metadata per item, partial Undo).
