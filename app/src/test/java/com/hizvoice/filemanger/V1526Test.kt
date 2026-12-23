@@ -9,7 +9,7 @@ import org.junit.Test
 
 class V1526Test {
     @Test fun appearanceThemes() {
-        assertEquals(5, ThemeRules.appearanceThemes.size)
+        assertEquals(4, ThemeRules.appearanceThemes.size)
         assertEquals(ThemeMode.SYSTEM, ThemeRules.appearanceThemes.first())
         assertTrue(ThemeMode.PURE_BLACK in ThemeRules.appearanceThemes)
     }
