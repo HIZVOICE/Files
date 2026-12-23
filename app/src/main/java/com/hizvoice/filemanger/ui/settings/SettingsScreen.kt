@@ -69,6 +69,7 @@ fun SettingsScreen(
     var rootMessage by remember { mutableStateOf<String?>(null) }
     // V1.4.3: pin Tools as a bottom tab (default off; FilesApp
     // re-syncs the bar/route when Settings closes).
+    var cmdTab by remember { mutableStateOf(Settings.cmdTabReplacesRecent(context)) }
     var toolsTabPinned by remember { mutableStateOf(Settings.toolsTabPinned(context)) }
     // V1.5.17: option-menu style (Pill default / Radial).
     var menuStyle by remember { mutableStateOf(Settings.menuStyle(context)) }
@@ -391,6 +392,34 @@ fun SettingsScreen(
                     onCheckedChange = {
                         toolsTabPinned = it
                         Settings.setToolsTabPinned(context, it)
+                    }
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+                    .clickable {
+                        cmdTab = !cmdTab
+                        Settings.setCmdTabReplacesRecent(context, cmdTab)
+                    }
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("CMD tab instead of Recent", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "Bottom bar shows CMD (terminal) where Recent was. Browse stays middle/default, Clean unchanged. Off: Recent tab (default).",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Switch(
+                    checked = cmdTab,
+                    onCheckedChange = {
+                        cmdTab = it
+                        Settings.setCmdTabReplacesRecent(context, it)
                     }
                 )
             }

@@ -89,3 +89,6 @@
 # commons-compress/smbj above — and gate it in CI's mapping check.
 -keep class org.videolan.** { *; }
 -dontwarn org.videolan.**
+
+# V1.5.22 JNI PTY
+-keep class com.hizvoice.filemanger.ui.terminal.PtyNative { *; }

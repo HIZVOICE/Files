@@ -17,8 +17,8 @@ android {
         ndk {
             abiFilters += "arm64-v8a"
         }
-        versionCode = 46
-        versionName = "1.5.21"
+        versionCode = 47
+        versionName = "1.5.22"
     }
 
     // V1.3.0 fixed signing key (Hizvoice: uninstall before every
@@ -83,6 +83,12 @@ android {
     buildFeatures {
         compose = true
     }
+
+    // V1.5.22 PTY native (cpp/pty.c) for CMD terminal.
+    externalNativeBuild {
+        cmake { path = file("src/main/cpp/CMakeLists.txt") }
+    }
+    ndkVersion = "26.3.11579264"
 
     packaging {
         // V1.5.20 LibVLC slim packaging: compress native libs in

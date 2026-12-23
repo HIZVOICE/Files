@@ -86,6 +86,9 @@ object GlobalProgress {
         if (failures.isEmpty()) {
             jobs.remove(id)
         } else {
+            // V1.5.22: failed jobs auto-expire, never stick forever.
+            android.os.Handler(android.os.Looper.getMainLooper())
+                .postDelayed({ jobs.remove(id) }, 60_000)
             jobs[id]?.let {
                 jobs[id] = it.copy(
                     fraction = 1f,

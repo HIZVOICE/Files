@@ -1032,6 +1032,10 @@ fun BrowseScreen(
             pillEntry = null
             onMoveToVault(listOf(entry.file))
         },
+        onTerminalHere = {
+            val dir = if (entry.isDirectory) entry.file else entry.file.parentFile
+            onOpenSystem("terminal:" + (dir?.absolutePath ?: "/sdcard/Download"))
+        },
         onOpenLocation = {
             pushHistory()
             categoryFilter = null
@@ -1352,6 +1356,10 @@ fun BrowseScreen(
                         // disappearing behind it) is visible.
                         SortChip("Pin Dev tab", toolsTabPinned) {
                             onToolsTabPinnedChange(!toolsTabPinned)
+                        }
+                        SortChip("Terminal here", false) {
+                            showTopSheet = false
+                            onOpenSystem("terminal:" + currentDir.absolutePath)
                         }
                     }
                     Spacer(modifier = Modifier.height(16.dp))
@@ -2722,7 +2730,8 @@ internal data class RowActions(
     val onAddToHome: () -> Unit = {},
     // V1.5.3: Move to Vault (files only; folders are skipped
     // honestly by the vault move flow).
-    val onMoveToVault: () -> Unit = {}
+    val onMoveToVault: () -> Unit = {},
+    val onTerminalHere: () -> Unit = {}
 )
 
 @Composable
@@ -3619,6 +3628,7 @@ internal fun ActionChipSheet(
                 // TASK-C
                 ActionChip("Add to home screen") { onDismiss(); actions.onAddToHome() }
                 ActionChip("Symlink") { onDismiss(); actions.onSymlink() }
+                ActionChip("Terminal here") { onDismiss(); actions.onTerminalHere() }
             }
             Spacer(modifier = Modifier.height(24.dp))
         }

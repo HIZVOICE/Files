@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -88,6 +89,7 @@ private enum class Tab(val label: String, val icon: ImageVector) {
     // deliberately plain remember so a process restart lands
     // on Browse again.
     RECENT("Recent", Icons.Filled.Schedule),
+    CMD("CMD", Icons.Filled.Terminal),
     BROWSE("Browse", Icons.Filled.Folder),
     CLEAN("Clean", Icons.Filled.CleaningServices),
     // V1.5.1: Root joins the bottom bar only while root mode is
@@ -332,6 +334,9 @@ fun FilesApp(
     var toolsTabPinned by remember {
         mutableStateOf(Settings.toolsTabPinned(context))
     }
+    var cmdTab by remember {
+        mutableStateOf(Settings.cmdTabReplacesRecent(context))
+    }
     var showTools by remember { mutableStateOf(false) }
 
     // V1.5.1: root turned off (in Settings) while the Root tab
@@ -346,8 +351,12 @@ fun FilesApp(
             barVisible = true
         }
     }
-    val effectiveTab =
-        if (tab == Tab.ROOT && !rootEnabledPref) Tab.BROWSE else tab
+    val effectiveTab = when {
+        tab == Tab.ROOT && !rootEnabledPref -> Tab.BROWSE
+        tab == Tab.CMD && !cmdTab -> Tab.BROWSE
+        tab == Tab.RECENT && cmdTab -> Tab.BROWSE
+        else -> tab
+    }
 
     // Single place pin changes land (Browse ⋮ toggle, and re-sync
     // after Settings, which writes the pref itself). Pinning while
@@ -492,6 +501,7 @@ fun FilesApp(
                     selected = effectiveTab,
                     toolsTabPinned = toolsTabPinned,
                     rootEnabled = rootEnabledPref,
+                    cmdTab = cmdTab,
                     onSelect = { selected ->
                         if (selected == tab) {
                             // V1.5.0 re-tap: Browse/Root = Back up
@@ -502,6 +512,7 @@ fun FilesApp(
                                 Tab.BROWSE -> browseRetapNonce++
                                 Tab.ROOT -> rootRetapNonce++
                                 Tab.RECENT -> recentResetNonce++
+                                Tab.CMD -> Unit // keep session
                                 Tab.CLEAN -> cleanResetNonce++
                                 Tab.TOOLS -> Unit
                             }
@@ -579,6 +590,14 @@ fun FilesApp(
                         externalRefreshNonce = filesRefreshNonce
                     )
                 }
+                Tab.CMD -> com.hizvoice.filemanger.ui.terminal.TerminalScreen(
+                    startDir = java.io.File(
+                        android.os.Environment.getExternalStorageDirectory(),
+                        "Download"
+                    ),
+                    embedded = true,
+                    onBack = { tab = Tab.BROWSE; barVisible = true }
+                )
                 Tab.CLEAN -> key(cleanResetNonce) {
                     CleanScreen(
                         onBarVisibilityChange = { barVisible = it },
@@ -707,7 +726,7 @@ fun FilesApp(
         if (showSettings) {
             BackHandler {
                 showSettings = false
-                applyToolsTabPinned(Settings.toolsTabPinned(context))
+                applyToolsTabPinned(Settings.toolsTabPinned(context)); cmdTab = Settings.cmdTabReplacesRecent(context)
             }
             SettingsScreen(
                 themeMode = themeMode,
@@ -716,7 +735,7 @@ fun FilesApp(
                 onDynamicColorChange = onDynamicColorChange,
                 onBack = {
                     showSettings = false
-                    applyToolsTabPinned(Settings.toolsTabPinned(context))
+                    applyToolsTabPinned(Settings.toolsTabPinned(context)); cmdTab = Settings.cmdTabReplacesRecent(context)
                 }
             )
         } else {
@@ -907,16 +926,6 @@ fun FilesApp(
                 onBack = { systemPage = null }
             )
         }
-        "terminal" -> {
-            BackHandler { systemPage = null }
-            com.hizvoice.filemanger.ui.heavy.TerminalScreen(
-                startDir = java.io.File(
-                    android.os.Environment.getExternalStorageDirectory(),
-                    "Download"
-                ),
-                onBack = { systemPage = null }
-            )
-        }
         "vault" -> {
             BackHandler { systemPage = null }
             com.hizvoice.filemanger.ui.heavy.VaultScreen(
@@ -935,6 +944,18 @@ fun FilesApp(
                 onBack = { systemPage = null }
             )
         }
+        else -> if (systemPage!!.startsWith("terminal")) {
+            BackHandler { systemPage = null }
+            val dir = systemPage!!.removePrefix("terminal:")
+                .takeIf { it.isNotBlank() && it != "terminal" }
+            com.hizvoice.filemanger.ui.terminal.TerminalScreen(
+                startDir = dir?.let { java.io.File(it) } ?: java.io.File(
+                    android.os.Environment.getExternalStorageDirectory(),
+                    "Download"
+                ),
+                onBack = { systemPage = null }
+            )
+        }
     }
     }
 
@@ -943,7 +964,7 @@ fun FilesApp(
         // the bottom bar / Tools route match the saved choice.
         BackHandler {
             showSettings = false
-            applyToolsTabPinned(Settings.toolsTabPinned(context))
+            applyToolsTabPinned(Settings.toolsTabPinned(context)); cmdTab = Settings.cmdTabReplacesRecent(context)
         }
         SettingsScreen(
             themeMode = themeMode,
@@ -952,7 +973,7 @@ fun FilesApp(
             onDynamicColorChange = onDynamicColorChange,
             onBack = {
                 showSettings = false
-                applyToolsTabPinned(Settings.toolsTabPinned(context))
+                applyToolsTabPinned(Settings.toolsTabPinned(context)); cmdTab = Settings.cmdTabReplacesRecent(context)
             }
         )
     }
@@ -1090,6 +1111,7 @@ private fun SlimTabBar(
     selected: Tab,
     toolsTabPinned: Boolean,
     rootEnabled: Boolean,
+    cmdTab: Boolean = false,
     onSelect: (Tab) -> Unit
 ) {
     Surface(
@@ -1107,6 +1129,8 @@ private fun SlimTabBar(
             Tab.values()
                 .filter { it != Tab.TOOLS || toolsTabPinned }
                 .filter { it != Tab.ROOT || rootEnabled }
+                .filter { it != Tab.RECENT || !cmdTab }
+                .filter { it != Tab.CMD || cmdTab }
                 .forEach { tab ->
                 val isSelected = tab == selected
                 Column(

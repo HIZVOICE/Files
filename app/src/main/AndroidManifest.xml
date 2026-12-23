@@ -29,6 +29,8 @@
     <!-- FTP share (per-file Share): find the Wi-Fi address to serve on. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- V1.5.22 adb mDNS discovery -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <!-- V1.3.0 vault biometric unlock. -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 

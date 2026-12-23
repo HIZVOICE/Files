@@ -113,6 +113,7 @@ import com.hizvoice.filemanger.ui.reader.TextReaderScreen
 import com.hizvoice.filemanger.ui.reader.isImageFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.KeyStore
@@ -207,9 +208,10 @@ private fun copyPickedToCache(
     return try {
         context.contentResolver.openInputStream(uri)?.use { input ->
             dest.outputStream().use { input.copyTo(it) }
-        } ?: return null
+        } ?: run { dir.deleteRecursively(); return null }
         dest
     } catch (e: Exception) {
+        dir.deleteRecursively()
         null
     }
 }
@@ -902,119 +904,6 @@ fun ApkEditorScreen(file: File, onBack: () -> Unit, onOpenDex: (File) -> Unit) {
     }
 }
 
-// --------------------------------------------------------------- terminal
-
-@Composable
-fun TerminalScreen(startDir: File, onBack: () -> Unit) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var cwd by remember { mutableStateOf(startDir) }
-    var root by remember { mutableStateOf(false) }
-    var command by remember { mutableStateOf("") }
-    var output by remember {
-        mutableStateOf(
-            "Files terminal — sh shell, no PTY (interactive programs " +
-                "won't work). cwd follows cd.\n"
-        )
-    }
-    var history by remember { mutableStateOf<List<String>>(emptyList()) }
-    var busy by remember { mutableStateOf(false) }
-    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
-
-    Scaffold(topBar = { HeavyTopBar("Terminal", onBack) }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                PillButton(if (root) "Root shell" else "User shell", filled = root) {
-                    if (!root && !Settings.rootEnabled(context)) {
-                        output += "\nEnable Root in Settings first."
-                    } else {
-                        root = !root
-                    }
-                }
-                PillButton("Copy output") {
-                    clipboard.setText(
-                        androidx.compose.ui.text.AnnotatedString(output)
-                    )
-                }
-                PillButton("Clear") { output = "" }
-            }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "${if (root) "#" else "$"} ${cwd.absolutePath}",
-                style = MaterialTheme.typography.bodySmall,
-                fontFamily = FontFamily.Monospace
-            )
-            Box(
-                Modifier.weight(1f).fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-            ) {
-                Text(
-                    output, style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace
-                )
-            }
-            if (history.isNotEmpty()) {
-                Row(
-                    Modifier.fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    history.takeLast(8).forEach { h ->
-                        PillButton(h.take(24)) { command = h }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    command, { command = it },
-                    label = { Text("Command") }, singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(Modifier.padding(horizontal = 4.dp))
-                PillButton("Run", filled = true, enabled = !busy && command.isNotBlank(),
-                    onClick = {
-                        val cmd = command.trim()
-                        command = ""
-                        history = history + cmd
-                        output += "\n${if (root) "#" else "$"} $cmd\n"
-                        if (cmd == "cd" || cmd.startsWith("cd ")) {
-                            val target = cmd.removePrefix("cd").trim()
-                                .ifBlank { Environment.getExternalStorageDirectory().absolutePath }
-                            val resolved = if (target.startsWith("/")) {
-                                File(target)
-                            } else {
-                                File(cwd, target)
-                            }
-                            cwd = try {
-                                resolved.canonicalFile
-                            } catch (e: Exception) {
-                                resolved
-                            }
-                            output += "cwd ${cwd.absolutePath}\n"
-                        } else {
-                            busy = true
-                            scope.launch {
-                                val result = withContext(Dispatchers.IO) {
-                                    try {
-                                        ShellRunner.run(cmd, cwd, root)
-                                    } catch (e: Exception) {
-                                        "error: ${e.message}"
-                                    }
-                                }
-                                output += result + "\n"
-                                busy = false
-                            }
-                        }
-                    })
-            }
-        }
-    }
-}
-
 // ------------------------------------------------------------------ vault
 
 private object BiometricWrap {
@@ -1418,6 +1307,11 @@ private val VAULT_TEXT_EXTENSIONS = setOf(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
+private object VaultInFlight {
+    val paths = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+}
+
+@Composable
 fun VaultScreen(
     onBack: () -> Unit,
     // V1.5.21 Move to Vault from Browse/Recent/Bookmarks/
@@ -1590,17 +1484,16 @@ fun VaultScreen(
             try {
                 val existingNames = try {
                     Vault.items(appContext, pwCopy)
-                        .map { it.originalName }.toSet()
-                } catch (e: Exception) { emptySet() }
+                        .map { it.originalName }.toMutableSet()
+                } catch (e: Exception) { mutableSetOf<String>() }
+                val totalBytes = files.sumOf { if (it.isFile) it.length() else 0L }.coerceAtLeast(1L)
+                var doneBytes = 0L
                 files.forEachIndexed { index, file ->
                     if (handle.isCancelled()) {
                         cancelled = true
                         return@forEachIndexed
                     }
-                    handle.progress(
-                        file.name, index.toLong(),
-                        files.size.toLong()
-                    )
+                    handle.progress(file.name, doneBytes, totalBytes)
                     when {
                         file.isDirectory -> skippedFolders++
                         !file.isFile -> failedNames += file.name
@@ -1608,24 +1501,37 @@ fun VaultScreen(
                             if (file.name in existingNames) {
                                 duplicates++
                             }
+                            existingNames += file.name
+                            val canon = try { file.canonicalPath } catch (e: Exception) { file.absolutePath }
+                            if (!VaultInFlight.paths.add(canon)) {
+                                failedNames += file.name + " (already moving)"
+                                return@forEachIndexed
+                            }
                             val result = try {
-                                Vault.moveIn(appContext, pwCopy, file)
-                            } catch (e: Exception) { null }
+                                Vault.moveIn(
+                                    appContext, pwCopy, file,
+                                    isCancelled = { handle.isCancelled() }
+                                ) { done, _ ->
+                                    handle.progress(file.name, doneBytes + done, totalBytes)
+                                }
+                            } catch (e: com.hizvoice.filemanger.heavy.VaultCancelledException) {
+                                cancelled = true; null
+                            } catch (e: Exception) { null } finally {
+                                VaultInFlight.paths.remove(canon)
+                            }
+                            if (cancelled) return@forEachIndexed
                             if (result != null) singleResult = result
                             when {
                                 result == null ->
                                     failedNames += file.name
-                                result.originalRemoved -> moved++
-                                else -> keptOriginal++
+                                result.originalRemoved -> { moved++; doneBytes += file.length() }
+                                else -> { keptOriginal++; doneBytes += file.length() }
                             }
                         }
                     }
                 }
                 if (handle.isCancelled()) cancelled = true
-                handle.progress(
-                    "Done", files.size.toLong(),
-                    files.size.toLong()
-                )
+                if (!cancelled) handle.progress("Done", totalBytes, totalBytes)
                 summary = buildString {
                     append(
                         if (files.size == 1 && moved == 1) {
@@ -1667,7 +1573,7 @@ fun VaultScreen(
                 // Outcome + toast on Main; the origin screen
                 // may have been left meanwhile — FilesApp
                 // guards that (toast only, no forced nav).
-                withContext(Dispatchers.Main) {
+                withContext(NonCancellable + Dispatchers.Main) {
                     moveDone()
                     val callback = resultCallback
                     if (callback != null && files.size == 1) {
@@ -2065,29 +1971,36 @@ fun VaultScreen(
     ) { uris ->
         val pw = unlocked
         if (uris.isNotEmpty() && pw != null) scope.launch {
-            val vaultJob = GlobalProgress.start("Add to Vault")
+            val cancelFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+            val vaultJob = GlobalProgress.start("Add to Vault") { cancelFlag.set(true) }
             busy = true
             var added = 0
             var failed = 0
+            try {
             uris.forEachIndexed { index, uri ->
+                if (cancelFlag.get()) return@forEachIndexed
                 transferProgress = Triple(index, uris.size, "picked file ${index + 1}")
                 GlobalProgress.update(vaultJob, "picked file ${index + 1}", if (uris.isEmpty()) null else index.toFloat() / uris.size)
                 val ok = withContext(Dispatchers.IO) {
+                    var picked: File? = null
                     try {
-                        val picked = copyPickedToCache(context, uri)
+                        picked = copyPickedToCache(context, uri)
                             ?: return@withContext false
-                        Vault.add(context, pw, picked)
-                        picked.delete()
+                        Vault.add(context, pw, picked, isCancelled = { cancelFlag.get() })
                         true
                     } catch (e: Exception) {
                         false
+                    } finally {
+                        picked?.parentFile?.deleteRecursively()
                     }
                 }
                 if (ok) added++ else failed++
             }
-            transferProgress = null
-            GlobalProgress.finish(vaultJob)
-            busy = false
+            } finally {
+                transferProgress = null
+                GlobalProgress.finish(vaultJob)
+                busy = false
+            }
             message = "Added $added file(s) to vault " +
                 "(originals untouched)" +
                 if (failed > 0) "; $failed could not be read" else ""
@@ -2551,22 +2464,23 @@ fun VaultScreen(
                                     onClick = {
                                         menuItem = null
                                         scope.launch {
-                                            val job = GlobalProgress.start(
-                                                "Remove from Vault"
-                                            )
+                                            val cancelFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+                                            val job = GlobalProgress.start("Remove from Vault") { cancelFlag.set(true) }
+                                            try {
                                             message = withContext(Dispatchers.IO) {
                                                 try {
                                                     val dest = Vault.extract(
                                                         context, pw, item,
-                                                        downloadDir()
+                                                        downloadDir(),
+                                                        isCancelled = { cancelFlag.get() }
                                                     )
-                                                    Vault.delete(context, item)
-                                                    "Removed ${dest.name} to Download"
+                                                    if (cancelFlag.get()) { dest.delete(); "Remove cancelled — vault copy kept" }
+                                                    else { Vault.delete(context, item); "Removed ${dest.name} to Download" }
                                                 } catch (e: Exception) {
                                                     "Remove failed: ${e.message}"
                                                 }
                                             }
-                                            GlobalProgress.finish(job)
+                                            } finally { GlobalProgress.finish(job) }
                                             refresh(pw)
                                         }
                                     }
@@ -2576,21 +2490,22 @@ fun VaultScreen(
                                     onClick = {
                                         menuItem = null
                                         scope.launch {
-                                            val job = GlobalProgress.start(
-                                                "Extract from Vault"
-                                            )
+                                            val cancelFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+                                            val job = GlobalProgress.start("Extract from Vault") { cancelFlag.set(true) }
+                                            try {
                                             message = withContext(Dispatchers.IO) {
                                                 try {
                                                     val dest = Vault.extract(
                                                         context, pw, item,
-                                                        downloadDir()
+                                                        downloadDir(),
+                                                        isCancelled = { cancelFlag.get() }
                                                     )
                                                     "Extracted ${dest.name} to Download"
                                                 } catch (e: Exception) {
                                                     "Extract failed: ${e.message}"
                                                 }
                                             }
-                                            GlobalProgress.finish(job)
+                                            } finally { GlobalProgress.finish(job) }
                                         }
                                     }
                                 )

@@ -145,6 +145,7 @@ object Settings {
     private const val KEY_APPLY_VIEW_TO_ALL = "view_apply_to_all"
     private const val KEY_BOOKMARKS = "bookmarks"
     private const val KEY_PIN_TOOLS_TAB = "pin_tools_tab"
+    private const val KEY_CMD_TAB = "cmd_tab_replaces_recent"
     private const val KEY_CATEGORY_ORDER = "category_order"
     private const val KEY_MENU_STYLE = "menu_style"
     private const val KEY_AUTO_PIP = "auto_pip"
@@ -414,6 +415,16 @@ object Settings {
     fun toolsTabPinned(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getBoolean(KEY_PIN_TOOLS_TAB, false)
+
+    /** V1.5.22: replace Recent tab with CMD terminal. Default false = Recent. */
+    fun cmdTabReplacesRecent(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_CMD_TAB, false)
+
+    fun setCmdTabReplacesRecent(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_CMD_TAB, enabled).apply()
+    }
 
     fun setToolsTabPinned(context: Context, pinned: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

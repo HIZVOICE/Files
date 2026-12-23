@@ -116,7 +116,11 @@ class OperationProgressState {
             totalItems = totalItems,
             totalBytes = totalBytes
         )
-        globalId = GlobalProgress.start(title)
+        // V1.5.22: per-run id (overlapping runs don't orphan),
+        // cancel flag wired to circle Cancel.
+        val cancelFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+        val runId = GlobalProgress.start(title) { cancelFlag.set(true) }
+        globalId = runId
         dialogVisible = OperationProgressRules
             .showImmediately(totalItems, totalBytes)
         val grace = launch {
@@ -124,7 +128,8 @@ class OperationProgressState {
             if (snapshot?.running == true) dialogVisible = true
         }
         try {
-            block { name, done, total, doneBytes, totalB ->
+            val result = block { name, done, total, doneBytes, totalB ->
+                if (cancelFlag.get()) throw kotlinx.coroutines.CancellationException("cancelled")
                 snapshot = Snapshot(
                     title = title,
                     currentName = name,
@@ -134,16 +139,25 @@ class OperationProgressState {
                     totalBytes = totalB,
                     running = true
                 )
-                globalId?.let { gid ->
-                    GlobalProgress.update(
-                        gid,
+                GlobalProgress.update(
+                        runId,
                         "$name • $done of $total item(s)",
                         OperationProgressRules.fraction(
                             done, total, doneBytes, totalB
                         )
                     )
-                }
             }
+            result
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // Leaving screen / Cancel: circle job always clears.
+            GlobalProgress.finish(runId)
+            if (globalId == runId) globalId = null
+            snapshot = null; dialogVisible = false
+            throw e
+        } catch (e: Exception) {
+            GlobalProgress.finish(runId, listOf(e.message ?: "failed"))
+            if (globalId == runId) globalId = null
+            throw e
         } finally {
             grace.cancel()
         }

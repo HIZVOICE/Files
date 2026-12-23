@@ -608,10 +608,12 @@ object ApkEditor {
  * FVLT1 writer still round-trips with the old single-shot
  * reader for files small enough for the old code.
  */
+class VaultCancelledException : Exception("cancelled")
+
 internal object VaultCrypto {
     private const val ITERATIONS = 120_000
     const val CHUNK_SIZE = 1024 * 1024
-    private const val IO_CHUNK = 64 * 1024
+    private const val IO_CHUNK = 256 * 1024
     private const val TAG_SIZE = 16
     val MAGIC_V1 = "FVLT1".toByteArray(Charsets.US_ASCII)
     val MAGIC_V2 = "FVLT2".toByteArray(Charsets.US_ASCII)
@@ -689,10 +691,11 @@ internal object VaultCrypto {
         private val out: java.io.OutputStream
     ) : java.io.OutputStream() {
         private val random = SecureRandom()
-        private val salt = ByteArray(16).also { random.nextBytes(it) }
+        val salt = ByteArray(16).also { random.nextBytes(it) }
         private val baseNonce = ByteArray(12).also { random.nextBytes(it) }
         private val header = ByteArray(HEADER_V2)
-        private val key = key(password, salt)
+        val derivedKey = key(password, salt)
+        private val key get() = derivedKey
         private val buffer = ByteArray(CHUNK_SIZE)
         private var filled = 0
         private var index = 0L
@@ -751,20 +754,28 @@ internal object VaultCrypto {
         override fun flush() = out.flush()
     }
 
-    /** Write FVLT2 header + sealed chunks of [plain] to [out]. */
+    /** Write FVLT2 header + sealed chunks of [plain] to [out].
+     * Returns encryptor so verify can reuse derived key (V1.5.22:
+     * no second 120k PBKDF2). [onProgress] = plaintext bytes. */
     fun encryptStream(
         password: CharArray,
         plain: java.io.InputStream,
-        out: java.io.OutputStream
-    ) {
+        out: java.io.OutputStream,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (Long) -> Unit = {}
+    ): ChunkedEncryptor {
         val encryptor = ChunkedEncryptor(password, out)
         val buf = ByteArray(IO_CHUNK)
+        var done = 0L
         while (true) {
+            if (isCancelled()) throw VaultCancelledException()
             val n = plain.read(buf)
             if (n < 0) break
-            if (n > 0) encryptor.write(buf, 0, n)
+            if (n > 0) { encryptor.write(buf, 0, n); done += n; onProgress(done) }
         }
+        if (isCancelled()) throw VaultCancelledException()
         encryptor.finish()
+        return encryptor
     }
 
     /** Capture-prefix / skip sink shared by both decrypt paths. */
@@ -816,16 +827,19 @@ internal object VaultCrypto {
         input: java.io.InputStream,
         out: java.io.OutputStream?,
         capturePrefix: Int = 0,
-        skipPlainBytes: Long = 0
+        skipPlainBytes: Long = 0,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (Long) -> Unit = {},
+        prederived: Pair<ByteArray, SecretKeySpec>? = null
     ): ByteArray {
         val magic = ByteArray(5)
         require(readFully(input, magic, 0, 5) == 5) { "not a vault file" }
         val sink = PlainSink(out, capturePrefix, skipPlainBytes)
         when {
             magic.contentEquals(MAGIC_V2) ->
-                decryptV2(password, input, magic, sink)
+                decryptV2(password, input, magic, sink, isCancelled, onProgress, prederived)
             magic.contentEquals(MAGIC_V1) ->
-                decryptV1(password, input, sink)
+                decryptV1(password, input, sink, isCancelled, onProgress)
             else -> throw IllegalArgumentException("not a vault file")
         }
         return sink.finish()
@@ -835,7 +849,10 @@ internal object VaultCrypto {
         password: CharArray,
         input: java.io.InputStream,
         magic: ByteArray,
-        sink: PlainSink
+        sink: PlainSink,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (Long) -> Unit = {},
+        prederived: Pair<ByteArray, SecretKeySpec>? = null
     ) {
         val rest = ByteArray(HEADER_V2 - 5)
         require(readFully(input, rest, 0, rest.size) == rest.size) {
@@ -848,10 +865,14 @@ internal object VaultCrypto {
         require(chunkSize in 1024..(4L * 1024 * 1024)) {
             "vault chunk size out of range"
         }
-        val key = key(password, salt)
+        // V1.5.22: reuse encrypt-side derived key when salt matches
+        // (verify pass) — saves second 120k PBKDF2 per file.
+        val key = if (prederived != null && prederived.first.contentEquals(salt)) prederived.second else key(password, salt)
         var index = 0L
+        var plainDone = 0L
         val lenBuf = ByteArray(4)
         while (true) {
+            if (isCancelled()) throw VaultCancelledException()
             val got = readFully(input, lenBuf, 0, 4)
             require(got == 4) { "vault file truncated (no final chunk)" }
             val frameLen = u32be(lenBuf, 0)
@@ -883,6 +904,7 @@ internal object VaultCrypto {
             cipher.updateAAD(chunkAad(header, index, final = false))
             val plain = cipher.doFinal(frame)
             sink.write(plain, 0, plain.size)
+            plainDone += plain.size; onProgress(plainDone)
             index++
         }
     }
@@ -1076,7 +1098,9 @@ internal object VaultCrypto {
     private fun decryptV1(
         password: CharArray,
         input: java.io.InputStream,
-        sink: PlainSink
+        sink: PlainSink,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (Long) -> Unit = {}
     ) {
         val rest = ByteArray(HEADER_V1 - 5)
         require(readFully(input, rest, 0, rest.size) == rest.size) {
@@ -1092,7 +1116,9 @@ internal object VaultCrypto {
         // GHASH (over ciphertext) + CTR (to plaintext).
         var hold = ByteArray(0)
         val buf = ByteArray(IO_CHUNK)
+        var plainDone = 0L
         while (true) {
+            if (isCancelled()) throw VaultCancelledException()
             val n = input.read(buf)
             if (n < 0) break
             if (n == 0) continue
@@ -1105,6 +1131,7 @@ internal object VaultCrypto {
             ghash.update(combined, 0, cipherLen)
             ctr.xorInPlace(combined, 0, cipherLen)
             sink.write(combined, 0, cipherLen)
+            plainDone += cipherLen; onProgress(plainDone)
             hold = combined.copyOfRange(cipherLen, combined.size)
         }
         require(hold.size == TAG_SIZE) { "vault file truncated (tag)" }
@@ -1432,7 +1459,11 @@ object Vault {
         return parseHeader(plain)
     }
 
-    fun add(context: Context, password: CharArray, src: File): Item {
+    fun add(
+        context: Context, password: CharArray, src: File,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (Long, Long) -> Unit = { _, _ -> }
+    ): Item {
         val nameBytes = src.name.toByteArray(Charsets.UTF_8)
         require(nameBytes.size <= 65535) { "file name too long for vault" }
         val header = ByteArray(2 + nameBytes.size)
@@ -1458,27 +1489,39 @@ object Vault {
             // (V1.5.6 FVLT2): a large file is never loaded whole,
             // and no Cipher call ever sees more than one chunk —
             // the 62 MB doFinal OOM cannot recur at any size.
+            val total = header.size + src.length()
+            var encryptor: VaultCrypto.ChunkedEncryptor? = null
             java.io.SequenceInputStream(
                 java.io.ByteArrayInputStream(header),
-                src.inputStream().buffered()
+                src.inputStream().buffered(256 * 1024)
             ).use { plain ->
-                tmp.outputStream().buffered().use { out ->
-                    VaultCrypto.encryptStream(password, plain, out)
+                tmp.outputStream().buffered(256 * 1024).use { out ->
+                    encryptor = VaultCrypto.encryptStream(
+                        password, plain, out, isCancelled
+                    ) { done -> onProgress(done / 2, total) }
                 }
             }
+            if (isCancelled()) throw VaultCancelledException()
             // Verify before the original may be removed: decrypt
             // the whole stored item back (chunk by chunk, discard
             // sink) so every chunk tag is checked, not just the
             // name header.
-            val captured = tmp.inputStream().buffered().use { input ->
+            val enc = encryptor!!
+            val captured = tmp.inputStream().buffered(256 * 1024).use { input ->
                 VaultCrypto.decryptStream(
-                    password, input, null, capturePrefix = 2 + 4096
+                    password, input, null, capturePrefix = 2 + 4096,
+                    isCancelled = isCancelled,
+                    onProgress = { done -> onProgress(total / 2 + done / 2, total) },
+                    prederived = enc.salt to enc.derivedKey
                 )
             }
             check(parseHeader(captured).first == src.name) {
                 "vault verify failed for ${src.name}"
             }
+            // Cancel before commit: no vault item, original untouched.
+            if (isCancelled()) throw VaultCancelledException()
             check(tmp.renameTo(dest)) { "could not store ${src.name}" }
+            onProgress(total, total)
         } catch (e: Exception) {
             tmp.delete()
             throw e
@@ -1497,8 +1540,19 @@ object Vault {
      * [MoveResult.originalRemoved] is false so the UI can say so —
      * never a state where both copies are gone.
      */
-    fun moveIn(context: Context, password: CharArray, src: File): MoveResult {
-        val item = add(context, password, src)
+    fun moveIn(
+        context: Context, password: CharArray, src: File,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (Long, Long) -> Unit = { _, _ -> }
+    ): MoveResult {
+        val item = add(context, password, src, isCancelled, onProgress)
+        if (isCancelled()) {
+            // Cancel landed after commit but before original delete:
+            // remove vault copy, keep original — never both gone,
+            // never silently moved after Cancel.
+            delete(context, item)
+            throw VaultCancelledException()
+        }
         val removed = try {
             src.delete()
         } catch (e: Exception) {
@@ -1507,8 +1561,11 @@ object Vault {
         return MoveResult(item, removed)
     }
 
-    fun extract(context: Context, password: CharArray, item: Item, destDir: File): File =
-        extractInternal(context, password, item, destDir, exactDest = null)
+    fun extract(
+        context: Context, password: CharArray, item: Item, destDir: File,
+        isCancelled: () -> Boolean = { false }
+    ): File =
+        extractInternal(context, password, item, destDir, exactDest = null, isCancelled = isCancelled)
 
     /**
      * V1.5.5 Undo for a player/photo Vault move: extract [item]
@@ -1537,7 +1594,8 @@ object Vault {
         password: CharArray,
         item: Item,
         destDir: File,
-        exactDest: File?
+        exactDest: File?,
+        isCancelled: () -> Boolean = { false }
     ): File {
         val stored = File(dir(context), item.storedName)
         // Pass 1: read the original name from the header prefix.
@@ -1557,14 +1615,16 @@ object Vault {
         // If authentication somehow fails now, remove the partial
         // (unauthenticated) output instead of leaving it behind.
         try {
-            stored.inputStream().buffered().use { input ->
-                dest.outputStream().buffered().use { out ->
+            stored.inputStream().buffered(256 * 1024).use { input ->
+                dest.outputStream().buffered(256 * 1024).use { out ->
                     VaultCrypto.decryptStream(
                         password, input, out,
-                        skipPlainBytes = 2L + nameLen
+                        skipPlainBytes = 2L + nameLen,
+                        isCancelled = isCancelled
                     )
                 }
             }
+            if (isCancelled()) throw VaultCancelledException()
         } catch (e: Exception) {
             dest.delete()
             throw e
