@@ -348,6 +348,7 @@ fun FilesApp(
     }
     var leftTab by remember { mutableStateOf(Settings.leftTab(context)) }
     var showTools by remember { mutableStateOf(false) }
+    var openConnection by remember { mutableStateOf<SavedConnection?>(null) }
     LaunchedEffect(openDownloadsRequest) {
         if (openDownloadsRequest == null) return@LaunchedEffect
         systemPage = null; showSettings = false; showTools = false; openConnection = null
@@ -397,7 +398,6 @@ fun FilesApp(
             showTools = true
         }
     }
-    var openConnection by remember { mutableStateOf<SavedConnection?>(null) }
 
     // TASK-C: shortcut intent -> folder browses, file jumps to
     // its location highlighted; missing path just lands on Browse.
