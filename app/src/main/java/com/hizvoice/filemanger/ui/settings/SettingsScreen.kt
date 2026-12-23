@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Icon
@@ -36,6 +37,7 @@ import java.io.File
 import com.hizvoice.filemanger.data.MenuStyle
 import com.hizvoice.filemanger.data.ThemeMode
 import com.hizvoice.filemanger.root.RootShell
+import com.hizvoice.filemanger.ui.terminal.AdbManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,6 +72,12 @@ fun SettingsScreen(
     // V1.4.3: pin Tools as a bottom tab (default off; FilesApp
     // re-syncs the bar/route when Settings closes).
     var cmdTab by remember { mutableStateOf(Settings.cmdTabReplacesRecent(context)) }
+    var adbPaired by remember { mutableStateOf(AdbManager.isPaired(context)) }
+    var adbAuto by remember { mutableStateOf(Settings.adbAutoReconnect(context)) }
+    var adbPairPort by remember { mutableStateOf("") }
+    var adbPairCode by remember { mutableStateOf("") }
+    var adbMessage by remember { mutableStateOf<String?>(null) }
+    var adbBusy by remember { mutableStateOf(false) }
     var toolsTabPinned by remember { mutableStateOf(Settings.toolsTabPinned(context)) }
     // V1.5.17: option-menu style (Pill default / Radial).
     var menuStyle by remember { mutableStateOf(Settings.menuStyle(context)) }
@@ -425,6 +433,119 @@ fun SettingsScreen(
             }
         }
 
+
+        Spacer(modifier = Modifier.height(16.dp))
+        Text("CMD / ADB", style = MaterialTheme.typography.titleMedium)
+        Spacer(modifier = Modifier.height(8.dp))
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    if (adbPaired) "adb: paired (remembered)" else "adb: not paired",
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                Text(
+                    "adb is bundled hidden in CMD — type adb commands there. " +
+                        "Pairing is only for non-root use; with root you can ignore this. " +
+                        "Pair once: Developer options → Wireless debugging → " +
+                        "Pair device with pairing code. Enter ONLY the pairing port " +
+                        "shown in that pairing dialog (not the connect port on the " +
+                        "main Wireless debugging screen) and the 6-digit code. " +
+                        "After reboot, turn Wireless debugging ON and Files " +
+                        "reconnects itself — no code again.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    adbPairPort, { adbPairPort = it.filter { c -> c.isDigit() } },
+                    label = { Text("Pairing port only (e.g. 37123)") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    adbPairCode, { adbPairCode = it.filter { c -> c.isDigit() } },
+                    label = { Text("6-digit pairing code") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row {
+                    Button(
+                        enabled = !adbBusy && adbPairPort.isNotBlank() &&
+                            adbPairCode.length == 6,
+                        onClick = {
+                            adbBusy = true; adbMessage = "Pairing…"
+                            scope.launch {
+                                val out = withContext(Dispatchers.IO) {
+                                    AdbManager.pair(
+                                        context, "127.0.0.1:$adbPairPort", adbPairCode
+                                    )
+                                }
+                                adbPaired = AdbManager.isPaired(context)
+                                adbMessage = out
+                                if (adbPaired) {
+                                    AdbManager.discoverAndConnect(context) {
+                                        adbMessage = it
+                                    }
+                                }
+                                adbBusy = false
+                            }
+                        }
+                    ) { Text("Pair") }
+                    Spacer(modifier = Modifier.padding(horizontal = 4.dp))
+                    OutlinedButton(
+                        enabled = !adbBusy && adbPaired,
+                        onClick = {
+                            adbMessage = "Connecting…"
+                            AdbManager.discoverAndConnect(context) {
+                                adbMessage = it
+                            }
+                        }
+                    ) { Text("Connect now") }
+                    Spacer(modifier = Modifier.padding(horizontal = 4.dp))
+                    OutlinedButton(
+                        enabled = !adbBusy && adbPaired,
+                        onClick = {
+                            adbBusy = true
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    AdbManager.forget(context)
+                                }
+                                adbPaired = false
+                                adbMessage = "adb pairing forgotten."
+                                adbBusy = false
+                            }
+                        }
+                    ) { Text("Forget") }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                        .clickable {
+                            adbAuto = !adbAuto
+                            Settings.setAdbAutoReconnect(context, adbAuto)
+                        }
+                        .padding(vertical = 8.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Auto-reconnect", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "When CMD opens, reconnect remembered adb automatically.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Switch(
+                        checked = adbAuto,
+                        onCheckedChange = {
+                            adbAuto = it
+                            Settings.setAdbAutoReconnect(context, it)
+                        }
+                    )
+                }
+                adbMessage?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+
         Spacer(modifier = Modifier.height(16.dp))
         Text("Root", style = MaterialTheme.typography.titleMedium)
         Spacer(modifier = Modifier.height(8.dp))
@@ -468,7 +589,7 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(8.dp))
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp)) {
-                Text("Files 1.5.21", style = MaterialTheme.typography.bodyLarge)
+                Text("Files 1.5.23", style = MaterialTheme.typography.bodyLarge)
                 Text(
                     "com.hizvoice.filemanger — open-source file manager by Hizvoice",
                     style = MaterialTheme.typography.bodySmall

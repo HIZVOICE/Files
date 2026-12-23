@@ -493,7 +493,10 @@ fun FilesApp(
                 // V1.5.3: no tab bar under an overlay — it must
                 // not receive taps (a Browse re-tap underneath
                 // the player unwound the category to Categories).
-                visible = barVisible && !overlayOpen,
+                visible = barVisible && !overlayOpen &&
+                    !(effectiveTab == Tab.CMD &&
+                        androidx.compose.foundation.layout.WindowInsets.ime
+                            .getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0),
                 enter = slideInVertically(initialOffsetY = { it }),
                 exit = slideOutVertically(targetOffsetY = { it })
             ) {

@@ -13,6 +13,19 @@ else's app. Copy *features / ideas* only, reimplement them your way.
 - **Min SDK:** 30 (Android 11+), **Target SDK:** 35, **Compile SDK:** 35
 - **UI style:** Material 3 Expressive (dynamic colour on Android 12+)
 
+## Updates (V1.5.23)
+
+- Trash Cancel safe (metadata per item, partial Undo).
+- CMD one prompt line, extra-keys above keyboard,
+  session persists across tabs.
+- adb hidden in PATH; pairing in Settings → CMD / ADB.
+
+## Updates (V1.5.22)
+
+- Vault cancel safe + faster, circle jobs never stick.
+- CMD black-box PTY terminal, bundled adb remembered
+  wireless pairing, CMD tab instead of Recent option.
+
 ## Updates (V1.5.21)
 
 - Sending files to Vault no longer opens the Vault:

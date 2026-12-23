@@ -166,13 +166,9 @@ jobs:
           Files ${VERSION} — open-source Android file manager by Hizvoice.
 
           ## What's new in ${VERSION}
-          - Vault move Cancel is now safe: cancelling mid-file stops encrypting, the original is NOT deleted, and you still get the summary, player advance and Undo. Failures are named.
-          - Progress circle jobs no longer stick forever when you leave the screen mid-job; failed jobs clear themselves.
-          - Vault moves are faster: the key is derived once per file instead of twice, with bigger buffers and real byte progress on the circle. Verify before deleting the original is kept; vault format unchanged.
-          - Terminal rebuilt as a PC CMD black box: real PTY shell (cd, pipes and su persist), history, tab completion, ESC/TAB/CTRL/ALT/arrow extra-keys row, Ctrl+C/Ctrl+Z, copy/paste, save log to Download, open Terminal here from any folder, root toggle, pinch zoom.
-          - adb inside the terminal: pair wireless debugging once and it is remembered across reboot and updates — after reboot just turn Wireless debugging ON and Files reconnects itself, no code again. Status in the title bar, Forget adb in the extra-keys row.
-          - Settings → Tabs: CMD tab instead of Recent. Off by default (Recent unchanged); on, the bottom bar shows CMD where Recent was, Browse stays middle/default, Clean unchanged.
-
+          - Trash Cancel is safe: cancelling Move to Trash, Restore, Delete forever or Empty bin mid-job keeps metadata correct — items already moved show in the Recycle Bin with Undo, the rest stay where they were. No orphaned files.
+          - CMD cleaned up: one prompt line where you type (no duplicate bottom input), extra-keys row stays above the keyboard, tab bar hides while typing, and the session (cd/su) survives switching tabs.
+          - adb moved out of CMD: it stays bundled hidden in PATH and works when you type adb commands. Pairing now lives in Settings → CMD / ADB with clear pairing-port-only instructions, remembered connection, Connect now, Forget and an auto-reconnect toggle. Root users can ignore pairing.
           ## Credits and licences
           - Video/audio playback uses LibVLC 3.6.5 by the VideoLAN team (videolan.org), licensed under the GNU Lesser General Public License v2.1 (LGPL-2.1). LibVLC source: code.videolan.org/videolan/vlc
           - Bundled adb (platform-tools 34, arm64) via termux-adb-fastboot, Apache License 2.0.

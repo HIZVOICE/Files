@@ -10,10 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,11 +44,48 @@ private fun stripAnsi(s: String): String =
         .replace("\r\n", "\n").replace("\r", "\n")
 
 /**
- * V1.5.22 CMD black box terminal: real PTY shell (persistent
- * cd/pipes/su), history, tab completion, extra-keys row,
- * Ctrl+C/Z, copy/paste, save log, root toggle, pinch zoom,
- * bundled adb with remembered wireless pairing.
+ * V1.5.23 CMD black box: one prompt line in flow, extra-keys
+ * above keyboard, session persists across tab switches.
+ * adb is bundled hidden in PATH only (type `adb ...`);
+ * pairing lives in Settings -> CMD / ADB, not here.
  */
+object CmdSession {
+    var session: PtySession? = null
+    var output by mutableStateOf("")
+    var cwd by mutableStateOf("")
+    var root by mutableStateOf(false)
+    var lastStartDir: String? = null
+    var readerStarted = false
+    private val scope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.Dispatchers.IO
+    )
+    fun startReader(sess: PtySession) {
+        if (readerStarted) return
+        readerStarted = true
+        if (output.isBlank()) output = "Files Terminal — PTY shell.\n"
+        scope.launch {
+            val buf = ByteArray(8192)
+            try {
+                while (true) {
+                    val n = sess.input.read(buf)
+                    if (n < 0) break
+                    if (n > 0) {
+                        val text = stripAnsi(String(buf, 0, n, Charsets.UTF_8))
+                        withContext(Dispatchers.Main) {
+                            output = (output + text).takeLast(200_000)
+                            Regex("(?m)^(/[^>\n]*) > ?$").findAll(output)
+                                .lastOrNull()?.let { cwd = it.groupValues[1] }
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+            withContext(Dispatchers.Main) {
+                output += "\n[shell exited — reopen CMD to restart]\n"
+                session = null; readerStarted = false; root = false
+            }
+        }
+    }
+}
 @Composable
 fun TerminalScreen(
     startDir: File,
@@ -61,17 +95,13 @@ fun TerminalScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
-    var output by remember { mutableStateOf("") }
+    var output by CmdSession::output
     var input by remember { mutableStateOf("") }
-    var cwdLabel by remember { mutableStateOf(startDir.absolutePath) }
-    var root by remember { mutableStateOf(false) }
+    val cwdLabel = CmdSession.cwd.ifBlank { startDir.absolutePath }
+    var root by CmdSession::root
     var fontSize by remember { mutableFloatStateOf(13f) }
     var ctrlArmed by remember { mutableStateOf(false) }
     var altArmed by remember { mutableStateOf(false) }
-    var adbStatus by remember {
-        mutableStateOf(if (AdbManager.isPaired(context)) "adb paired" else "adb not paired")
-    }
-    var showPair by remember { mutableStateOf(false) }
     var history by remember {
         mutableStateOf(
             context.getSharedPreferences("files_terminal", 0)
@@ -83,6 +113,13 @@ fun TerminalScreen(
     val focus = remember { FocusRequester() }
 
     val session = remember {
+        CmdSession.session?.let { existing ->
+            if (CmdSession.lastStartDir != startDir.absolutePath) {
+                CmdSession.lastStartDir = startDir.absolutePath
+                existing.write("cd '" + startDir.absolutePath.replace("'", "'\\''") + "'\n")
+            }
+            return@remember existing
+        }
         try {
             val bin = AdbManager.binDir(context)
             val env = mutableMapOf(
@@ -95,8 +132,12 @@ fun TerminalScreen(
             env.putAll(AdbManager.env(context))
             // adb HOME must win for key storage
             env["HOME"] = AdbManager.homeDir(context).absolutePath
-            PtySession(startDir, env)
-        } catch (e: Exception) {
+            PtySession(startDir, env).also {
+                CmdSession.session = it
+                CmdSession.lastStartDir = startDir.absolutePath
+                CmdSession.cwd = startDir.absolutePath
+            }
+        } catch (e: Throwable) {
             null
         }
     }
@@ -104,40 +145,17 @@ fun TerminalScreen(
     LaunchedEffect(session) {
         if (session == null) {
             output = "PTY failed to start\n"
-            return@LaunchedEffect
-        }
-        output = "Files Terminal — PTY shell. adb bundled; " +
-            "pair once, remembered. Type 'adb devices'.\n"
-        withContext(Dispatchers.IO) {
-            val buf = ByteArray(8192)
-            try {
-                while (true) {
-                    val n = session.input.read(buf)
-                    if (n < 0) break
-                    if (n > 0) {
-                        val text = stripAnsi(String(buf, 0, n, Charsets.UTF_8))
-                        withContext(Dispatchers.Main) {
-                            output = (output + text).takeLast(200_000)
-                            // prompt path tracking: last "… > " line
-                            Regex("""(?m)^(/[^>\n]*) > ?$""").findAll(output)
-                                .lastOrNull()?.let { cwdLabel = it.groupValues[1] }
-                        }
-                    }
-                }
-            } catch (_: Exception) {}
-            withContext(Dispatchers.Main) { output += "\n[shell exited]\n" }
-        }
+        } else CmdSession.startReader(session)
     }
     LaunchedEffect(output) { scroll.animateScrollTo(scroll.maxValue) }
     LaunchedEffect(Unit) {
         focus.requestFocus()
-        // Auto-reconnect remembered adb (after reboot: user only
-        // turns Wireless debugging ON, then opens CMD).
-        if (AdbManager.isPaired(context)) {
-            AdbManager.discoverAndConnect(context) { adbStatus = it }
+        // Silent auto-reconnect if enabled in Settings.
+        if (Settings.adbAutoReconnect(context) && AdbManager.isPaired(context)) {
+            AdbManager.discoverAndConnect(context) { }
         }
     }
-    DisposableEffect(Unit) { onDispose { session?.close() } }
+    // V1.5.23: no dispose-close — session survives tab switches.
 
     fun send(text: String) { session?.write(text) }
 
@@ -202,7 +220,7 @@ fun TerminalScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(Color.Black)) {
+    Column(Modifier.fillMaxSize().background(Color.Black).imePadding()) {
         // Title bar like PC CMD
         Row(
             Modifier.fillMaxWidth().background(Color(0xFF1A1A1A))
@@ -214,18 +232,13 @@ fun TerminalScreen(
                     modifier = Modifier.clickable { onBack() }.padding(6.dp))
             }
             Column(Modifier.weight(1f)) {
-                Text("Files Terminal — $adbStatus",
-                    color = TermWhite, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+                Text("Files Terminal",
+                    color = TermWhite, fontFamily = FontFamily.Monospace,
+                    fontSize = 13.sp, maxLines = 1)
                 Text(cwdLabel, color = TermDim,
                     fontFamily = FontFamily.Monospace, fontSize = 11.sp, maxLines = 1)
             }
             listOf(
-                "ADB" to {
-                    if (AdbManager.isPaired(context)) {
-                        adbStatus = "adb connecting…"
-                        AdbManager.discoverAndConnect(context) { adbStatus = it }
-                    } else showPair = true
-                },
                 (if (root) "ROOT#" else "root") to {
                     if (!root && !Settings.rootEnabled(context)) {
                         output += "\nEnable Root in Settings first.\n"
@@ -257,33 +270,30 @@ fun TerminalScreen(
             }
         }
 
-        // Black box output, selectable, pinch zoom
-        Box(
+        // One flow: output, then prompt line at cursor.
+        // Trailing shell prompt stripped — input row is it.
+        Column(
             Modifier.weight(1f).fillMaxWidth()
+                .verticalScroll(scroll)
                 .pointerInput(Unit) {
                     detectTransformGestures { _, _, zoom, _ ->
                         fontSize = (fontSize * zoom).coerceIn(9f, 26f)
                     }
                 }
                 .clickable { focus.requestFocus() }
+                .padding(horizontal = 8.dp, vertical = 4.dp)
         ) {
             SelectionContainer {
                 Text(
-                    output,
+                    output.replace(Regex("(?m)^/[^>\n]* > ?$"), "").trimEnd('\n'),
                     color = TermWhite,
                     fontFamily = FontFamily.Monospace,
                     fontSize = fontSize.sp,
-                    lineHeight = (fontSize * 1.35f).sp,
-                    modifier = Modifier.fillMaxSize()
-                        .verticalScroll(scroll).padding(8.dp)
+                    lineHeight = (fontSize * 1.35f).sp
                 )
             }
-        }
-
-        // Prompt input line
         Row(
-            Modifier.fillMaxWidth().background(Color.Black)
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+            Modifier.fillMaxWidth().background(Color.Black),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
@@ -339,8 +349,9 @@ fun TerminalScreen(
             Text("⏎", color = TermGreen, fontSize = 18.sp,
                 modifier = Modifier.clickable { submit() }.padding(8.dp))
         }
+        }
 
-        // Extra-keys row
+        // Extra-keys row (above keyboard via imePadding)
         Row(
             Modifier.fillMaxWidth().background(Color(0xFF111111))
                 .horizontalScroll(rememberScrollState())
@@ -379,12 +390,6 @@ fun TerminalScreen(
                 "|" to { input += "|" },
                 "Paste" to {
                     clipboard.getText()?.text?.let { input += it.replace("\n", " ") }
-                },
-                "Forget adb" to {
-                    scope.launch(Dispatchers.IO) {
-                        AdbManager.forget(context)
-                        withContext(Dispatchers.Main) { adbStatus = "adb not paired" }
-                    }
                 }
             )
             keys.forEach { (label, action) ->
@@ -401,50 +406,4 @@ fun TerminalScreen(
         }
     }
 
-    if (showPair) {
-        var hostPort by remember { mutableStateOf("127.0.0.1:") }
-        var code by remember { mutableStateOf("") }
-        var result by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showPair = false },
-            title = { Text("Pair adb (once, remembered)") },
-            text = {
-                Column {
-                    Text(
-                        "Developer options → Wireless debugging → " +
-                            "Pair device with pairing code. Enter IP:port " +
-                            "and 6-digit code. After reboot, only turn " +
-                            "Wireless debugging ON — Files reconnects itself. " +
-                            "OTG other phone: adb USB needs host permission " +
-                            "Android may refuse; wireless is the reliable route."
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(hostPort, { hostPort = it },
-                        label = { Text("IP:pairing-port") }, singleLine = true)
-                    OutlinedTextField(code, { code = it },
-                        label = { Text("Pairing code") }, singleLine = true)
-                    if (result.isNotBlank()) Text(result)
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    scope.launch {
-                        result = "Pairing…"
-                        val out = withContext(Dispatchers.IO) {
-                            AdbManager.pair(context, hostPort, code)
-                        }
-                        result = out
-                        if (AdbManager.isPaired(context)) {
-                            adbStatus = "adb paired — connecting…"
-                            AdbManager.discoverAndConnect(context) { adbStatus = it }
-                            showPair = false
-                        }
-                    }
-                }) { Text("Pair") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showPair = false }) { Text("Cancel") }
-            }
-        )
-    }
 }

@@ -146,6 +146,7 @@ object Settings {
     private const val KEY_BOOKMARKS = "bookmarks"
     private const val KEY_PIN_TOOLS_TAB = "pin_tools_tab"
     private const val KEY_CMD_TAB = "cmd_tab_replaces_recent"
+    private const val KEY_ADB_AUTO = "adb_auto_reconnect"
     private const val KEY_CATEGORY_ORDER = "category_order"
     private const val KEY_MENU_STYLE = "menu_style"
     private const val KEY_AUTO_PIP = "auto_pip"
@@ -424,6 +425,16 @@ object Settings {
     fun setCmdTabReplacesRecent(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_CMD_TAB, enabled).apply()
+    }
+
+    /** V1.5.23: adb auto-reconnect on CMD open. Default on. */
+    fun adbAutoReconnect(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_ADB_AUTO, true)
+
+    fun setAdbAutoReconnect(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_ADB_AUTO, enabled).apply()
     }
 
     fun setToolsTabPinned(context: Context, pinned: Boolean) {

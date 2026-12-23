@@ -196,7 +196,8 @@ object TrashRepository {
         val failed = mutableListOf<File>()
         var doneBytes = 0L
         var counter = 0
-        files.forEachIndexed { index, file ->
+        try {
+        for ((index, file) in files.withIndex()) {
             onProgress(file.name, index, files.size, doneBytes, totalBytes)
             val size = sizes[index]
             val moved = when {
@@ -213,6 +214,9 @@ object TrashRepository {
                         )
                         items += item
                         trashed += item
+                        // V1.5.23: metadata per item — Cancel can
+                        // never orphan a moved file.
+                        writeMeta(items)
                         true
                     } else false
                 }
@@ -223,7 +227,10 @@ object TrashRepository {
                 file.name, index + 1, files.size, doneBytes, totalBytes
             )
         }
-        writeMeta(items)
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            // Cancel: return partial so caller shows Undo for
+            // what landed; rest stay untouched in place.
+        } finally { writeMeta(items) }
         return trashed to failed
     }
 
@@ -258,7 +265,8 @@ object TrashRepository {
         val failed = mutableListOf<File>()
         var doneBytes = 0L
         var counter = 0
-        files.forEachIndexed { index, file ->
+        try {
+        for ((index, file) in files.withIndex()) {
             onProgress(file.name, index, files.size, doneBytes, totalBytes)
             val size = sizes[index]
             var moved = false
@@ -280,6 +288,7 @@ object TrashRepository {
                     )
                     items += item
                     trashed += item
+                    writeMeta(items)
                 }
             }
             if (!moved) failed += file
@@ -288,7 +297,8 @@ object TrashRepository {
                 file.name, index + 1, files.size, doneBytes, totalBytes
             )
         }
-        writeMeta(items)
+        } catch (_: kotlinx.coroutines.CancellationException) {
+        } finally { writeMeta(items) }
         return trashed to failed
     }
 
@@ -350,7 +360,8 @@ object TrashRepository {
         var done = 0
         val failed = mutableListOf<TrashItem>()
         val restoredIds = mutableSetOf<String>()
-        toRestore.forEachIndexed { index, item ->
+        try {
+        for ((index, item) in toRestore.withIndex()) {
             onProgress(
                 item.name, index, toRestore.size, doneBytes, totalBytes
             )
@@ -366,6 +377,7 @@ object TrashRepository {
             if (ok) {
                 done++
                 restoredIds += item.id
+                writeMeta(readMeta().filter { it.id !in restoredIds })
             } else {
                 failed += item
             }
@@ -375,8 +387,11 @@ object TrashRepository {
                 doneBytes, totalBytes
             )
         }
-        if (restoredIds.isNotEmpty()) {
-            writeMeta(readMeta().filter { it.id !in restoredIds })
+        } catch (_: kotlinx.coroutines.CancellationException) {
+        } finally {
+            if (restoredIds.isNotEmpty()) {
+                writeMeta(readMeta().filter { it.id !in restoredIds })
+            }
         }
         return done to failed
     }
@@ -394,7 +409,8 @@ object TrashRepository {
         var done = 0
         val failed = mutableListOf<TrashItem>()
         val deletedIds = mutableSetOf<String>()
-        toDelete.forEachIndexed { index, item ->
+        try {
+        for ((index, item) in toDelete.withIndex()) {
             onProgress(
                 item.name, index, toDelete.size, doneBytes, totalBytes
             )
@@ -403,6 +419,7 @@ object TrashRepository {
             ) {
                 done++
                 deletedIds += item.id
+                writeMeta(readMeta().filter { it.id !in deletedIds })
             } else {
                 failed += item
             }
@@ -412,8 +429,11 @@ object TrashRepository {
                 doneBytes, totalBytes
             )
         }
-        if (deletedIds.isNotEmpty()) {
-            writeMeta(readMeta().filter { it.id !in deletedIds })
+        } catch (_: kotlinx.coroutines.CancellationException) {
+        } finally {
+            if (deletedIds.isNotEmpty()) {
+                writeMeta(readMeta().filter { it.id !in deletedIds })
+            }
         }
         return done to failed
     }
@@ -430,12 +450,16 @@ object TrashRepository {
         var doneBytes = 0L
         var done = 0
         val failed = mutableListOf<TrashItem>()
-        items.forEachIndexed { index, item ->
+        val remaining = items.toMutableList()
+        try {
+        for ((index, item) in items.withIndex()) {
             onProgress(item.name, index, items.size, doneBytes, totalBytes)
             if (item.trashedFile.deleteRecursively() ||
                 !item.trashedFile.exists()
             ) {
                 done++
+                remaining.remove(item)
+                writeMeta(remaining)
             } else {
                 failed += item
             }
@@ -444,7 +468,9 @@ object TrashRepository {
                 item.name, index + 1, items.size, doneBytes, totalBytes
             )
         }
-        writeMeta(failed)
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            // Remaining (incl. current) stay listed in the bin.
+        } finally { writeMeta(remaining) }
         return done to failed
     }
 
