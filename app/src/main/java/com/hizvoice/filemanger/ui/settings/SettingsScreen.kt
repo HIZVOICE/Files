@@ -44,6 +44,8 @@ import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.data.ReleaseNotes
 import com.hizvoice.filemanger.data.UpdateChecker
 import java.io.File
+import com.hizvoice.filemanger.data.DualStart
+import com.hizvoice.filemanger.data.LeftTab
 import com.hizvoice.filemanger.data.MenuStyle
 import com.hizvoice.filemanger.data.ThemeMode
 import com.hizvoice.filemanger.root.RootShell
@@ -83,7 +85,8 @@ fun SettingsScreen(
     var rootMessage by remember { mutableStateOf<String?>(null) }
     // V1.4.3: pin Tools as a bottom tab (default off; FilesApp
     // re-syncs the bar/route when Settings closes).
-    var cmdTab by remember { mutableStateOf(Settings.cmdTabReplacesRecent(context)) }
+    var leftTab by remember { mutableStateOf(Settings.leftTab(context)) }
+    var dualStart by remember { mutableStateOf(Settings.dualStart(context)) }
     var adbPaired by remember { mutableStateOf(AdbManager.isPaired(context)) }
     var adbAuto by remember { mutableStateOf(Settings.adbAutoReconnect(context)) }
     var adbPairPort by remember { mutableStateOf("") }
@@ -430,32 +433,43 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
         Card(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-                    .clickable {
-                        cmdTab = !cmdTab
-                        Settings.setCmdTabReplacesRecent(context, cmdTab)
-                    }
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("CMD tab instead of Recent", style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        "Bottom bar shows CMD (terminal) where Recent was. Browse stays middle/default, Clean unchanged. Off: Recent tab (default).",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-                Switch(
-                    checked = cmdTab,
-                    onCheckedChange = {
-                        cmdTab = it
-                        Settings.setCmdTabReplacesRecent(context, it)
-                    }
-                )
+            Column(modifier = Modifier.padding(vertical = 8.dp)) {
+                Text("Left tab", style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                Text("Bottom bar left slot. Browse stays middle/default, Clean unchanged." +
+                    if (rootEnabled) " Root is on — CMD or Dual Pane suits root work." else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 16.dp))
+                ThemeModeRow("Recent", "Latest files (default, best non-root)",
+                    leftTab == LeftTab.RECENT) {
+                    leftTab = LeftTab.RECENT; Settings.setLeftTab(context, leftTab) }
+                ThemeModeRow("CMD", "Black-box terminal with bundled adb",
+                    leftTab == LeftTab.CMD) {
+                    leftTab = LeftTab.CMD; Settings.setLeftTab(context, leftTab) }
+                ThemeModeRow("Dual Pane", "MT-style left/right pages, copy/move between",
+                    leftTab == LeftTab.DUAL) {
+                    leftTab = LeftTab.DUAL; Settings.setLeftTab(context, leftTab) }
+                ThemeModeRow("Root", "Browse from / (needs root mode on; falls back to Recent when off)",
+                    leftTab == LeftTab.ROOT) {
+                    leftTab = LeftTab.ROOT; Settings.setLeftTab(context, leftTab) }
             }
         }
-
+        Spacer(modifier = Modifier.height(12.dp))
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(vertical = 8.dp)) {
+                Text("Dual Pane start", style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                ThemeModeRow("Internal storage", "Both panes start in Internal (default)",
+                    dualStart == DualStart.INTERNAL) {
+                    dualStart = DualStart.INTERNAL; Settings.setDualStart(context, dualStart) }
+                ThemeModeRow("Root + Internal", "Left pane / when root granted, right Internal",
+                    dualStart == DualStart.ROOT) {
+                    dualStart = DualStart.ROOT; Settings.setDualStart(context, dualStart) }
+                ThemeModeRow("Last folders", "Reopen each pane where you left it",
+                    dualStart == DualStart.LAST) {
+                    dualStart = DualStart.LAST; Settings.setDualStart(context, dualStart) }
+            }
+        }
 
         Spacer(modifier = Modifier.height(16.dp))
         Text("CMD / ADB", style = MaterialTheme.typography.titleMedium)
@@ -612,7 +626,7 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(8.dp))
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp)) {
-                Text("Files 1.5.26", style = MaterialTheme.typography.bodyLarge)
+                Text("Files 1.5.27", style = MaterialTheme.typography.bodyLarge)
                 Text(
                     "com.hizvoice.filemanger — open-source file manager by Hizvoice",
                     style = MaterialTheme.typography.bodySmall

@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -75,6 +76,7 @@ import com.hizvoice.filemanger.ui.clean.CleanScreen
 import com.hizvoice.filemanger.network.SavedConnection
 import com.hizvoice.filemanger.ui.network.NetworkScreen
 import com.hizvoice.filemanger.ui.network.RemoteBrowserScreen
+import com.hizvoice.filemanger.data.LeftTab
 import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.heavy.VaultMoveOutcome
 import com.hizvoice.filemanger.root.RootShell
@@ -95,6 +97,7 @@ private enum class Tab(val label: String, val icon: ImageVector) {
     // on Browse again.
     RECENT("Recent", Icons.Filled.Schedule),
     CMD("CMD", Icons.Filled.Terminal),
+    DUAL("Dual", Icons.Filled.SwapHoriz),
     BROWSE("Browse", Icons.Filled.Folder),
     CLEAN("Clean", Icons.Filled.CleaningServices),
     // V1.5.1: Root joins the bottom bar only while root mode is
@@ -129,6 +132,8 @@ fun FilesApp(
     // V1.5.12: media-notification tap nonce (see MainActivity).
     openPlayerRequest: Long? = null,
     onOpenPlayerConsumed: () -> Unit = {},
+    openDownloadsRequest: Long? = null,
+    onOpenDownloadsConsumed: () -> Unit = {},
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     dynamicColor: Boolean = true,
     onThemeModeChange: (ThemeMode) -> Unit = {},
@@ -341,10 +346,15 @@ fun FilesApp(
     var toolsTabPinned by remember {
         mutableStateOf(Settings.toolsTabPinned(context))
     }
-    var cmdTab by remember {
-        mutableStateOf(Settings.cmdTabReplacesRecent(context))
-    }
+    var leftTab by remember { mutableStateOf(Settings.leftTab(context)) }
     var showTools by remember { mutableStateOf(false) }
+    LaunchedEffect(openDownloadsRequest) {
+        if (openDownloadsRequest == null) return@LaunchedEffect
+        systemPage = null; showSettings = false; showTools = false; openConnection = null
+        showNetwork = true
+        onOpenDownloadsConsumed()
+    }
+
 
     // V1.5.1: root turned off (in Settings) while the Root tab
     // is selected -> fall back to Browse. rootEnabledPref is
@@ -358,10 +368,15 @@ fun FilesApp(
             barVisible = true
         }
     }
+    val resolvedLeft = if (leftTab == LeftTab.ROOT && !rootEnabledPref)
+        LeftTab.RECENT else leftTab
+    val leftTabEnum = when (resolvedLeft) {
+        LeftTab.RECENT -> Tab.RECENT; LeftTab.CMD -> Tab.CMD
+        LeftTab.DUAL -> Tab.DUAL; LeftTab.ROOT -> Tab.ROOT
+    }
     val effectiveTab = when {
         tab == Tab.ROOT && !rootEnabledPref -> Tab.BROWSE
-        tab == Tab.CMD && !cmdTab -> Tab.BROWSE
-        tab == Tab.RECENT && cmdTab -> Tab.BROWSE
+        tab in listOf(Tab.RECENT, Tab.CMD, Tab.DUAL) && tab != leftTabEnum -> Tab.BROWSE
         else -> tab
     }
 
@@ -511,7 +526,7 @@ fun FilesApp(
                     selected = effectiveTab,
                     toolsTabPinned = toolsTabPinned,
                     rootEnabled = rootEnabledPref,
-                    cmdTab = cmdTab,
+                    leftTab = leftTabEnum,
                     onSelect = { selected ->
                         if (selected == tab) {
                             // V1.5.0 re-tap: Browse/Root = Back up
@@ -523,6 +538,7 @@ fun FilesApp(
                                 Tab.ROOT -> rootRetapNonce++
                                 Tab.RECENT -> recentResetNonce++
                                 Tab.CMD -> Unit // keep session
+                                Tab.DUAL -> Unit
                                 Tab.CLEAN -> cleanResetNonce++
                                 Tab.TOOLS -> Unit
                             }
@@ -605,6 +621,10 @@ fun FilesApp(
                         android.os.Environment.getExternalStorageDirectory(),
                         "Download"
                     ),
+                    embedded = true,
+                    onBack = { tab = Tab.BROWSE; barVisible = true }
+                )
+                Tab.DUAL -> com.hizvoice.filemanger.ui.system.DualPaneScreen(
                     embedded = true,
                     onBack = { tab = Tab.BROWSE; barVisible = true }
                 )
@@ -736,7 +756,7 @@ fun FilesApp(
         if (showSettings) {
             BackHandler {
                 showSettings = false
-                applyToolsTabPinned(Settings.toolsTabPinned(context)); cmdTab = Settings.cmdTabReplacesRecent(context)
+                applyToolsTabPinned(Settings.toolsTabPinned(context)); leftTab = Settings.leftTab(context)
             }
             SettingsScreen(
                 themeMode = themeMode,
@@ -747,7 +767,7 @@ fun FilesApp(
                 onReduceEffectsChange = onReduceEffectsChange,
                 onBack = {
                     showSettings = false
-                    applyToolsTabPinned(Settings.toolsTabPinned(context)); cmdTab = Settings.cmdTabReplacesRecent(context)
+                    applyToolsTabPinned(Settings.toolsTabPinned(context)); leftTab = Settings.leftTab(context)
                 }
             )
         } else {
@@ -976,7 +996,7 @@ fun FilesApp(
         // the bottom bar / Tools route match the saved choice.
         BackHandler {
             showSettings = false
-            applyToolsTabPinned(Settings.toolsTabPinned(context)); cmdTab = Settings.cmdTabReplacesRecent(context)
+            applyToolsTabPinned(Settings.toolsTabPinned(context)); leftTab = Settings.leftTab(context)
         }
         SettingsScreen(
             themeMode = themeMode,
@@ -987,7 +1007,7 @@ fun FilesApp(
             onReduceEffectsChange = onReduceEffectsChange,
             onBack = {
                 showSettings = false
-                applyToolsTabPinned(Settings.toolsTabPinned(context)); cmdTab = Settings.cmdTabReplacesRecent(context)
+                applyToolsTabPinned(Settings.toolsTabPinned(context)); leftTab = Settings.leftTab(context)
             }
         )
     }
@@ -1125,7 +1145,7 @@ private fun SlimTabBar(
     selected: Tab,
     toolsTabPinned: Boolean,
     rootEnabled: Boolean,
-    cmdTab: Boolean = false,
+    leftTab: Tab = Tab.RECENT,
     onSelect: (Tab) -> Unit
 ) {
     val glass = LocalGlassStyle.current
@@ -1149,12 +1169,13 @@ private fun SlimTabBar(
         ) {
             // V1.4.3: Dev only joins the bar when pinned.
             // V1.5.1: Root only joins while root mode is on.
-            Tab.values()
-                .filter { it != Tab.TOOLS || toolsTabPinned }
-                .filter { it != Tab.ROOT || rootEnabled }
-                .filter { it != Tab.RECENT || !cmdTab }
-                .filter { it != Tab.CMD || cmdTab }
-                .forEach { tab ->
+            // V1.5.27: chosen left tab first, Browse middle,
+            // Clean, then Root (if on and not already left), Dev.
+            (listOf(leftTab, Tab.BROWSE, Tab.CLEAN) +
+                listOfNotNull(
+                    Tab.ROOT.takeIf { rootEnabled && leftTab != Tab.ROOT },
+                    Tab.TOOLS.takeIf { toolsTabPinned }
+                )).forEach { tab ->
                 val isSelected = tab == selected
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,

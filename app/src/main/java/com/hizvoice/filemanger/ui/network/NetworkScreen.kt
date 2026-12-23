@@ -64,7 +64,10 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.hizvoice.filemanger.data.FileRepository
 import com.hizvoice.filemanger.data.Permissions
+import com.hizvoice.filemanger.download.DownloadNaming
+import com.hizvoice.filemanger.download.ExtractResult
 import com.hizvoice.filemanger.download.FilesDownloads
+import com.hizvoice.filemanger.download.LinkExtractor
 import com.hizvoice.filemanger.network.ConnectionStore
 import com.hizvoice.filemanger.network.NetworkPaths
 import com.hizvoice.filemanger.network.RemoteProtocol
@@ -340,7 +343,11 @@ fun NetworkScreen(
     }
 
     // ---- downloads ----
-    var downloadUrl by remember { mutableStateOf("") }
+    var downloadUrl by remember { mutableStateOf(
+        context.getSharedPreferences("files_downloads", android.content.Context.MODE_PRIVATE)
+            .getString("pending_url", "") ?: "") }
+    var extracting by remember { mutableStateOf(false) }
+    var extractResult by remember { mutableStateOf<ExtractResult?>(null) }
     var downloadError by remember { mutableStateOf<String?>(null) }
     var downloads by remember { mutableStateOf(FilesDownloads.items()) }
 
@@ -369,6 +376,20 @@ fun NetworkScreen(
             return
         }
         downloadError = null
+        context.getSharedPreferences("files_downloads", android.content.Context.MODE_PRIVATE)
+            .edit().remove("pending_url").apply()
+        if (LinkExtractor.isPageLink(url)) {
+            extracting = true
+            scope.launch {
+                try {
+                    extractResult = withContext(Dispatchers.IO) { LinkExtractor.extract(url) }
+                } catch (e: Exception) {
+                    downloadError = e.message ?: "Could not extract that page link"
+                }
+                extracting = false
+            }
+            return
+        }
         withNotificationPermission {
             scope.launch {
                 withContext(Dispatchers.IO) { FilesDownloads.enqueue(context, url) }
@@ -830,7 +851,7 @@ fun NetworkScreen(
                         value = downloadUrl,
                         onChange = { downloadUrl = it },
                         label = "Download link",
-                        supporting = "Saved to the Download folder"
+                        supporting = "Direct file or YouTube/TikTok/Facebook/Instagram/X page link — saved to Download"
                     )
                     downloadError?.let {
                         Text(
@@ -840,7 +861,7 @@ fun NetworkScreen(
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PillButton(label = "Add", filled = true, onClick = { addDownload() })
+                        PillButton(label = if (extracting) "Extracting…" else "Add", filled = true, onClick = { if (!extracting) addDownload() })
                         if (downloads.any {
                                 it.state.name in listOf("DONE", "FAILED", "CANCELLED")
                             }
@@ -920,6 +941,18 @@ fun NetworkScreen(
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (stateName == "DONE") {
+                            PillButton(label = "Open", filled = true, onClick = {
+                                val f = File(item.destPath)
+                                val uri = androidx.core.content.FileProvider.getUriForFile(
+                                    context, context.packageName + ".fileprovider", f)
+                                val mime = android.webkit.MimeTypeMap.getSingleton()
+                                    .getMimeTypeFromExtension(f.extension.lowercase()) ?: "*/*"
+                                runCatching { context.startActivity(android.content.Intent(
+                                    android.content.Intent.ACTION_VIEW).setDataAndType(uri, mime)
+                                    .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
+                            })
+                        }
                         if (stateName == "RUNNING" || stateName == "QUEUED") {
                             PillButton(
                                 label = "Pause",
@@ -971,6 +1004,34 @@ fun NetworkScreen(
         }
 
         item { Spacer(modifier = Modifier.height(24.dp)) }
+    }
+
+    extractResult?.let { result ->
+        AlertDialog(
+            onDismissRequest = { extractResult = null },
+            title = { Text(result.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Choose quality — saved to Download", style = MaterialTheme.typography.bodySmall)
+                    result.options.forEach { opt ->
+                        PillButton(label = opt.label, filled = !opt.audioOnly,
+                            modifier = Modifier.fillMaxWidth(), onClick = {
+                                extractResult = null; downloadUrl = ""
+                                withNotificationPermission {
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            FilesDownloads.enqueue(context, opt.url,
+                                                DownloadNaming.fileName(result.title, opt.ext))
+                                        }
+                                        refreshDownloads()
+                                    }
+                                }
+                            })
+                    }
+                }
+            },
+            confirmButton = { PillButton(label = "Cancel", onClick = { extractResult = null }) }
+        )
     }
 
     // ---- dialogs ----

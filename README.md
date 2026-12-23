@@ -13,6 +13,13 @@ else's app. Copy *features / ideas* only, reimplement them your way.
 - **Min SDK:** 30 (Android 11+), **Target SDK:** 35, **Compile SDK:** 35
 - **UI style:** Material 3 Expressive (dynamic colour on Android 12+)
 
+## Updates (V1.5.27)
+
+- Downloader extracts page links (YouTube, TikTok, Facebook, Instagram, X) with quality/audio choice; share a link to Files.
+- Downloads always get the correct extension (MIME + magic bytes); finished downloads open in the player/viewer.
+- Dual Pane MT-style left/right pages (swipe/tap switch, copy/move between, root-aware start, remembered folders).
+- Settings → Tabs: left tab chooser Recent / CMD / Dual Pane / Root (Recent default; CMD-replace setting migrates).
+
 ## Updates (V1.5.26)
 
 - Whole-UI theme system: Files Classic, Liquid Glass Light/Dark (real frosted glass everywhere), AMOLED Black, HyperOS-clean, with preview cards and Reduce effects.

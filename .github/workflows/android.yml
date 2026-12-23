@@ -166,9 +166,11 @@ jobs:
           Files ${VERSION} — open-source Android file manager by Hizvoice.
 
           ## What's new in ${VERSION}
-          - New Appearance themes with preview cards: Files Classic (default), Liquid Glass Light, Liquid Glass Dark, AMOLED Black and HyperOS-clean.
-          - Liquid Glass is now whole-UI: frosted translucent bars, cards, sheets, dialogs, menus, player and Vault over an aurora backdrop, with specular edges and floating detached bars.
-          - Reduce effects toggle for smoother performance: glass stays, blur and press morph turn off.
+          - Downloader now extracts page links: paste or share a YouTube, TikTok, Facebook, Instagram or X link, choose quality or audio-only, saved to Download with the video title. Public posts only; login/private/DRM cannot be downloaded.
+          - Downloads always get the correct file extension (from content type and file magic), so videos open in the player instead of showing no viewer.
+          - Finished downloads have an Open button. Direct file links work as before, with pause/resume/cancel.
+          - Dual Pane MT-style left/right pages: swipe or tap to switch, copy/move between panes, root-aware start and remembered folders (Settings → Dual Pane start).
+          - Settings → Tabs left-tab chooser: Recent, CMD, Dual Pane or Root. Recent stays default; the old CMD-replace setting migrates automatically.
           ## Credits and licences
           - Video/audio playback uses LibVLC 3.6.5 by the VideoLAN team (videolan.org), licensed under the GNU Lesser General Public License v2.1 (LGPL-2.1). LibVLC source: code.videolan.org/videolan/vlc
           - Bundled adb (platform-tools 34, arm64) via termux-adb-fastboot, Apache License 2.0.

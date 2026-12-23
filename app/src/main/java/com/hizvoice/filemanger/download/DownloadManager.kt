@@ -130,11 +130,11 @@ object FilesDownloads {
      * URL still gets an item, already FAILED with the reason, so
      * the UI can show what happened.
      */
-    fun enqueue(context: Context, url: String): String {
+    fun enqueue(context: Context, url: String, suggestedName: String? = null): String {
         init(context)
         val id = UUID.randomUUID().toString()
         val stripped = stripUserInfo(url.trim())
-        val fileName = NetworkPaths.downloadFileName(stripped.url, null)
+        val fileName = suggestedName?.takeIf { it.isNotBlank() } ?: NetworkPaths.downloadFileName(stripped.url, null)
         val validationError = validateUrl(stripped.url)
         val record: Record
         synchronized(lock) {
@@ -656,6 +656,20 @@ object FilesDownloads {
             abort(record, generation, cancelled = record.cancelRequested)
             return
         }
+        // V1.5.27: magic-byte extension fix (TikTok CDN gave no ext).
+        run {
+            val head = ByteArray(16)
+            val n = try { FileInputStream(part).use { it.read(head) } } catch (_: Exception) { 0 }
+            val ext = if (n > 4) DownloadNaming.extFromMagic(head.copyOf(n)) else null
+            val fixed = DownloadNaming.ensureExtension(record.item.fileName, ext)
+            if (fixed != record.item.fileName) synchronized(lock) {
+                if (record.generation == generation) {
+                    val dir = File(record.item.destPath).parentFile ?: downloadsDirFallback()
+                    val d = uniqueDest(dir, fixed, excludeId = record.item.id)
+                    record.item = record.item.copy(fileName = d.name, destPath = d.path)
+                }
+            }
+        }
         val dest: File
         synchronized(lock) {
             if (record.generation != generation) return
@@ -841,8 +855,9 @@ object FilesDownloads {
             }
             else -> null
         }
-        val candidate = NetworkPaths.downloadFileName(
-            connection.url.toString(), effectiveHeader
+        val candidate = DownloadNaming.ensureExtension(
+            NetworkPaths.downloadFileName(connection.url.toString(), effectiveHeader),
+            DownloadNaming.extFromMime(connection.contentType)
         )
         if (candidate == record.item.fileName) return
         // A redirect to a bare directory yields "download.bin"; never

@@ -126,6 +126,13 @@ object ViewContexts {
  * hidden files/folders are shown, so choices survive tab switches
  * and app restarts.
  */
+enum class LeftTab { RECENT, CMD, DUAL, ROOT;
+    companion object { fun fromStored(v:String?) = entries.firstOrNull{it.name==v} }
+}
+enum class DualStart { INTERNAL, ROOT, LAST;
+    companion object { fun fromStored(v:String?) = entries.firstOrNull{it.name==v} ?: INTERNAL }
+}
+
 object Settings {
 
     private const val PREFS = "files_prefs"
@@ -152,6 +159,10 @@ object Settings {
     private const val KEY_MENU_STYLE = "menu_style"
     private const val KEY_AUTO_PIP = "auto_pip"
     private const val KEY_V1520_MIGRATED = "v1520_migrated"
+    private const val KEY_LEFT_TAB = "left_tab"
+    private const val KEY_DUAL_START = "dual_start"
+    private const val KEY_DUAL_DIR_A = "dual_dir_a"
+    private const val KEY_DUAL_DIR_B = "dual_dir_b"
 
     /** V1.5.17 option-menu style; PILL unless RADIAL was chosen. */
     fun menuStyle(context: Context): MenuStyle =
@@ -428,14 +439,38 @@ object Settings {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getBoolean(KEY_PIN_TOOLS_TAB, false)
 
-    /** V1.5.22: replace Recent tab with CMD terminal. Default false = Recent. */
+    /** V1.5.22 legacy; migrated into leftTab. */
     fun cmdTabReplacesRecent(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean(KEY_CMD_TAB, false)
+        leftTab(context) == LeftTab.CMD
 
     fun setCmdTabReplacesRecent(context: Context, enabled: Boolean) {
+        setLeftTab(context, if (enabled) LeftTab.CMD else LeftTab.RECENT)
+    }
+
+    /** V1.5.27 left bottom tab. Default Recent; migrates CMD-replace. */
+    fun leftTab(context: Context): LeftTab {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        LeftTab.fromStored(prefs.getString(KEY_LEFT_TAB, null))?.let { return it }
+        return if (prefs.getBoolean(KEY_CMD_TAB, false)) LeftTab.CMD else LeftTab.RECENT
+    }
+    fun setLeftTab(context: Context, tab: LeftTab) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_LEFT_TAB, tab.name)
+            .putBoolean(KEY_CMD_TAB, tab == LeftTab.CMD).apply()
+    }
+    fun dualStart(context: Context): DualStart =
+        DualStart.fromStored(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_DUAL_START, null))
+    fun setDualStart(context: Context, start: DualStart) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_DUAL_START, start.name).apply()
+    }
+    fun dualDir(context: Context, pane: Int): String? =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putBoolean(KEY_CMD_TAB, enabled).apply()
+            .getString(if (pane==0) KEY_DUAL_DIR_A else KEY_DUAL_DIR_B, null)
+    fun setDualDir(context: Context, pane: Int, path: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(if (pane==0) KEY_DUAL_DIR_A else KEY_DUAL_DIR_B, path).apply()
     }
 
     /** V1.5.23: adb auto-reconnect on CMD open. Default on. */

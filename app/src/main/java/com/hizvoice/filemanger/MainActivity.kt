@@ -30,6 +30,14 @@ class MainActivity : FragmentActivity() {
     // ACTION_OPEN_PLAYER). Nonce forces FilesApp to re-handle
     // repeat taps while the app is already open.
     private var openPlayerRequest by mutableStateOf<Long?>(null)
+    private var openDownloadsRequest by mutableStateOf<Long?>(null)
+    private fun handleShareIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND) return
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
+        val url = Regex("""https?://[^\\s]+""").find(text)?.value ?: return
+        getSharedPreferences("files_downloads", MODE_PRIVATE).edit().putString("pending_url", url).apply()
+        openDownloadsRequest = System.nanoTime()
+    }
 
     private fun handleOpenPlayerIntent(intent: Intent?) {
         if (intent?.action == PlaybackService.ACTION_OPEN_PLAYER ||
@@ -44,7 +52,7 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleOpenPlayerIntent(intent)
+        handleOpenPlayerIntent(intent); handleShareIntent(intent)
         HomeShortcuts.pathFromIntent(intent)?.let { path ->
             openPathRequest = path to System.nanoTime()
         }
@@ -57,7 +65,7 @@ class MainActivity : FragmentActivity() {
         CrashLogger.install(this)
         Settings.migrateV1520(this)
         super.onCreate(savedInstanceState)
-        handleOpenPlayerIntent(intent)
+        handleOpenPlayerIntent(intent); handleShareIntent(intent)
         HomeShortcuts.pathFromIntent(intent)?.let { path ->
             openPathRequest = path to System.nanoTime()
         }
@@ -87,6 +95,8 @@ class MainActivity : FragmentActivity() {
                     onOpenPathConsumed = { openPathRequest = null },
                     openPlayerRequest = openPlayerRequest,
                     onOpenPlayerConsumed = { openPlayerRequest = null },
+                    openDownloadsRequest = openDownloadsRequest,
+                    onOpenDownloadsConsumed = { openDownloadsRequest = null },
                     themeMode = themeMode,
                     dynamicColor = dynamicColor,
                     onThemeModeChange = { mode ->
