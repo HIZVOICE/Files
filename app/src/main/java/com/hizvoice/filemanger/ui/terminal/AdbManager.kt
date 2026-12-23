@@ -114,7 +114,8 @@ object AdbManager {
             if (done) return; done = true
             android.os.Handler(android.os.Looper.getMainLooper()).post { onResult(msg) }
         }
-        val listener = object : NsdManager.DiscoveryListener {
+        lateinit var listener: NsdManager.DiscoveryListener
+        listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(t: String) {}
             override fun onDiscoveryStopped(t: String) {}
             override fun onStartDiscoveryFailed(t: String, e: Int) =
@@ -132,7 +133,7 @@ object AdbManager {
                                 val host = s.host?.hostAddress
                                 if (host != null) out += "\n" + connect(app, "$host:$port")
                             }
-                            try { nsd.stopServiceDiscovery(this@listener) } catch (_: Exception) {}
+                            try { nsd.stopServiceDiscovery(listener) } catch (_: Exception) {}
                             finish(
                                 if (isConnected(app)) "adb connected (127.0.0.1:$port)"
                                 else "adb connect: $out"

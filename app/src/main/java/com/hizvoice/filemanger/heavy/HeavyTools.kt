@@ -694,8 +694,8 @@ internal object VaultCrypto {
         val salt = ByteArray(16).also { random.nextBytes(it) }
         private val baseNonce = ByteArray(12).also { random.nextBytes(it) }
         private val header = ByteArray(HEADER_V2)
-        val derivedKey = key(password, salt)
-        private val key get() = derivedKey
+        val derivedKey: SecretKeySpec = key(password, salt)
+        private val key: SecretKeySpec get() = derivedKey
         private val buffer = ByteArray(CHUNK_SIZE)
         private var filled = 0
         private var index = 0L

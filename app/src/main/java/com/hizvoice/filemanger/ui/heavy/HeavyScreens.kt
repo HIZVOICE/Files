@@ -1305,12 +1305,11 @@ private val VAULT_TEXT_EXTENSIONS = setOf(
     "srt", "vtt", "properties", "env"
 )
 
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
 private object VaultInFlight {
     val paths = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun VaultScreen(
     onBack: () -> Unit,
