@@ -37,6 +37,10 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import com.hizvoice.filemanger.ui.components.PillButton
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -74,8 +78,6 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -206,28 +208,6 @@ private fun buildMediaItem(
         .build()
 }
 
-/** One ⋮-menu toggle row: label + On/Off (check when on). */
-@Composable
-private fun ToggleMenuItem(
-    label: String,
-    checked: Boolean,
-    enabled: Boolean = true,
-    onToggle: () -> Unit
-) {
-    DropdownMenuItem(
-        text = { Text(label) },
-        enabled = enabled,
-        trailingIcon = {
-            if (checked) {
-                Icon(Icons.Filled.Check, contentDescription = "On")
-            } else {
-                Text("Off", style = MaterialTheme.typography.labelMedium)
-            }
-        },
-        onClick = onToggle
-    )
-}
-
 /**
  * Media player on Media3 with a real queue and background playback.
  *
@@ -276,7 +256,7 @@ private fun ToggleMenuItem(
  * FilesApp's overlay), advances to the next track, and Undo
  * restores it in place.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun PlayerScreen(
     queue: List<File>,
@@ -1704,85 +1684,152 @@ fun PlayerScreen(
                                     tint = Color.White
                                 )
                             }
-                            DropdownMenu(
-                                expanded = menuExpanded,
-                                onDismissRequest = { menuExpanded = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Picture-in-picture") },
-                                    enabled = isVideo && !vaultMode,
-                                    onClick = {
-                                        menuExpanded = false
-                                        try {
-                                            activity?.enterPictureInPictureMode(
-                                                PictureInPictureParams.Builder()
-                                                    .setAspectRatio(Rational(16, 9))
-                                                    .build()
-                                            )
-                                        } catch (_: Exception) {
-                                            // PiP unsupported (the activity
-                                            // must declare
-                                            // supportsPictureInPicture in
-                                            // the manifest); stay in the
-                                            // full-screen player.
-                                        }
-                                    }
+                        }
+                    }
+                    // Delete (V1.5.11): bottom-center of the
+                    // icon row, well below pause — no confirm,
+                    // straight to Recycle Bin, Restore/Undo
+                    // small icon on the left. Hidden in the
+                    // Vault (temp file is not the vault item).
+                    if (!vaultMode) {
+                        IconButton(
+                            onClick = { deleteCurrent() },
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .size(48.dp)
+                                .shadow(4.dp, CircleShape)
+                                .clip(CircleShape)
+                                .background(
+                                    MaterialTheme.colorScheme
+                                        .errorContainer
                                 )
-                                ToggleMenuItem("Fullscreen", fullscreen, enabled = isVideo) {
-                                    fullscreen = !fullscreen
-                                    menuExpanded = false
-                                }
-                                HorizontalDivider()
-                                if (!vaultMode) ToggleMenuItem("Background play", backgroundPlay) {
-                                    backgroundPlay = !backgroundPlay
-                                    Settings.setBackgroundPlay(context, backgroundPlay)
-                                }
-                                if (!vaultMode) ToggleMenuItem(
-                                    "Auto floating video", autoPip,
-                                    enabled = isVideo
-                                ) {
-                                    autoPip = !autoPip
-                                    Settings.setAutoPip(context, autoPip)
-                                }
-                                ToggleMenuItem("Continue play", continuePlay) {
-                                    continuePlay = !continuePlay
-                                    Settings.setContinuePlay(context, continuePlay)
-                                }
-                                if (!vaultMode) ToggleMenuItem(
-                                    "Resume position", resumePosition
-                                ) {
-                                    resumePosition = !resumePosition
-                                    Settings.setResumePosition(context, resumePosition)
-                                }
-                                HorizontalDivider()
-                                // V1.5.20 LibVLC wired features.
-                                listOf(
-                                    "Speed", "Audio track", "Subtitles",
-                                    "Equalizer", "Aspect ratio",
-                                    "Audio / subtitle delay", "Sleep timer"
-                                ).forEach { label ->
-                                    DropdownMenuItem(
-                                        text = { Text(label) },
-                                        onClick = {
-                                            menuExpanded = false
-                                            vlcTick++
-                                            vlcSheet = label
-                                        }
-                                    )
-                                }
-                                DropdownMenuItem(
-                                    text = { Text("Load subtitle file") },
-                                    enabled = isVideo,
-                                    onClick = {
-                                        menuExpanded = false
-                                        subtitleLauncher.launch(arrayOf("*/*"))
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Snapshot") },
-                                    enabled = isVideo,
-                                    onClick = {
-                                        menuExpanded = false
+                        ) {
+                            Icon(
+                                Icons.Filled.Delete,
+                                contentDescription = "Delete",
+                                tint = MaterialTheme.colorScheme
+                                    .onErrorContainer
+                            )
+                        }
+                    }
+                    }
+                }
+            }
+        }
+    }
+
+
+    // ---- V1.5.30 player options: grouped word-pill sheet ----
+    // Was a plain beige DropdownMenu long list (Hizvoice
+    // screenshot). Same 15 items, none lost, grouped:
+    // Playback / Video / Tracks / Tools. Toggles show On/Off
+    // and keep the sheet open; actions close it. Bookmark,
+    // Vault and Delete stay on the icon row below the
+    // transport (Delete deliberately not in this sheet).
+    if (menuExpanded) {
+        ModalBottomSheet(
+            onDismissRequest = { menuExpanded = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(
+                topStart = 28.dp, topEnd = 28.dp
+            ),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 640.dp)
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 20.dp)
+            ) {
+                Text(
+                    "Player options",
+                    style = MaterialTheme.typography.titleLarge
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+
+                @Composable
+                fun GroupTitle(title: String) {
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+                @Composable
+                fun TogglePill(label: String, checked: Boolean, enabled: Boolean = true, onToggle: () -> Unit) {
+                    PillButton(
+                        label = if (checked) "$label \u2713" else "$label Off",
+                        filled = checked,
+                        enabled = enabled,
+                        onClick = onToggle
+                    )
+                }
+                @Composable
+                fun SheetPill(label: String, enabled: Boolean = true, onClick: () -> Unit) {
+                    PillButton(label = label, enabled = enabled, onClick = onClick)
+                }
+
+                GroupTitle("Playback")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SheetPill("Speed") {
+                        menuExpanded = false; vlcTick++; vlcSheet = "Speed"
+                    }
+                    SheetPill("Sleep timer") {
+                        menuExpanded = false; vlcTick++; vlcSheet = "Sleep timer"
+                    }
+                    TogglePill("Continue play", continuePlay) {
+                        continuePlay = !continuePlay
+                        Settings.setContinuePlay(context, continuePlay)
+                    }
+                    if (!vaultMode) TogglePill("Resume position", resumePosition) {
+                        resumePosition = !resumePosition
+                        Settings.setResumePosition(context, resumePosition)
+                    }
+                    if (!vaultMode) TogglePill("Background play", backgroundPlay) {
+                        backgroundPlay = !backgroundPlay
+                        Settings.setBackgroundPlay(context, backgroundPlay)
+                    }
+                }
+                Spacer(modifier = Modifier.height(20.dp))
+
+                GroupTitle("Video")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SheetPill("Aspect ratio") {
+                        menuExpanded = false; vlcTick++; vlcSheet = "Aspect ratio"
+                    }
+                    TogglePill("Fullscreen", fullscreen, enabled = isVideo) {
+                        fullscreen = !fullscreen
+                        menuExpanded = false
+                    }
+                    SheetPill("Picture-in-picture", enabled = isVideo && !vaultMode) {
+                        menuExpanded = false
+                        try {
+                            activity?.enterPictureInPictureMode(
+                                PictureInPictureParams.Builder()
+                                    .setAspectRatio(Rational(16, 9))
+                                    .build()
+                            )
+                        } catch (_: Exception) {
+                            // PiP unsupported; stay full-screen.
+                        }
+                    }
+                    if (!vaultMode) TogglePill("Auto floating video", autoPip, enabled = isVideo) {
+                        autoPip = !autoPip
+                        Settings.setAutoPip(context, autoPip)
+                    }
+                    SheetPill("Snapshot", enabled = isVideo) {
+                        menuExpanded = false
                                         val view = surfaceViewRef
                                         if (view == null || view.width == 0) {
                                             onToast("Snapshot not ready")
@@ -1825,50 +1872,55 @@ fun PlayerScreen(
                                                 Handler(Looper.getMainLooper())
                                             )
                                         }
-                                    }
-                                )
-                            }
-                        }
                     }
-                    // Delete (V1.5.11): bottom-center of the
-                    // icon row, well below pause — no confirm,
-                    // straight to Recycle Bin, Restore/Undo
-                    // small icon on the left. Hidden in the
-                    // Vault (temp file is not the vault item).
-                    if (!vaultMode) {
-                        IconButton(
-                            onClick = { deleteCurrent() },
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .size(48.dp)
-                                .shadow(4.dp, CircleShape)
-                                .clip(CircleShape)
-                                .background(
-                                    MaterialTheme.colorScheme
-                                        .errorContainer
-                                )
-                        ) {
-                            Icon(
-                                Icons.Filled.Delete,
-                                contentDescription = "Delete",
-                                tint = MaterialTheme.colorScheme
-                                    .onErrorContainer
-                            )
-                        }
+                }
+                Spacer(modifier = Modifier.height(20.dp))
+
+                GroupTitle("Tracks")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SheetPill("Audio track") {
+                        menuExpanded = false; vlcTick++; vlcSheet = "Audio track"
                     }
+                    SheetPill("Subtitles") {
+                        menuExpanded = false; vlcTick++; vlcSheet = "Subtitles"
+                    }
+                    SheetPill("Load subtitle file", enabled = isVideo) {
+                        menuExpanded = false
+                        subtitleLauncher.launch(arrayOf("*/*"))
+                    }
+                    SheetPill("Audio / subtitle delay") {
+                        menuExpanded = false; vlcTick++; vlcSheet = "Audio / subtitle delay"
+                    }
+                }
+                Spacer(modifier = Modifier.height(20.dp))
+
+                GroupTitle("Tools")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SheetPill("Equalizer") {
+                        menuExpanded = false; vlcTick++; vlcSheet = "Equalizer"
                     }
                 }
             }
         }
     }
 
-
     // ---- V1.5.20 LibVLC wired-feature sheet ----
     vlcSheet?.let { sheetName ->
         val vlc = PlaybackService.vlc()
         ModalBottomSheet(
             onDismissRequest = { vlcSheet = null },
-            sheetState = rememberModalBottomSheetState()
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(
+                topStart = 28.dp, topEnd = 28.dp
+            ),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface
         ) {
             Column(
                 modifier = Modifier
@@ -2083,7 +2135,12 @@ fun PlayerScreen(
     if (showQueue) {
         ModalBottomSheet(
             onDismissRequest = { showQueue = false },
-            sheetState = rememberModalBottomSheetState()
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(
+                topStart = 28.dp, topEnd = 28.dp
+            ),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface
         ) {
             Text(
                 "Up next",

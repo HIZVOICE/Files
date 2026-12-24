@@ -61,4 +61,18 @@ class V1530Test {
         assertNull(AdbPairNotification.parseInput(null))
         assertNull(AdbPairNotification.parseInput("99999 123456"))
     }
+
+    @Test fun playerMenuGroupedPillSheet() {
+        if (!base.isDirectory) return
+        val src = File(base, "ui/player/PlayerScreen.kt").readText()
+        assertFalse(src.contains("DropdownMenu("))
+        for (item in listOf(
+            "Picture-in-picture", "Fullscreen", "Background play",
+            "Auto floating video", "Continue play", "Resume position",
+            "Speed", "Audio track", "Subtitles", "Equalizer",
+            "Aspect ratio", "Audio / subtitle delay", "Sleep timer",
+            "Load subtitle file", "Snapshot",
+            "Playback", "Video", "Tracks", "Tools"
+        )) assertTrue("player menu lost $item", src.contains(item))
+    }
 }

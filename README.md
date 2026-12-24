@@ -18,6 +18,7 @@ else's app. Copy *features / ideas* only, reimplement them your way.
 - One name everywhere: Terminal (bottom tab, Dev tile, Terminal here, Settings Terminal / ADB). No CMD label left.
 - Every plain Android dialog is now a Files word-pill sheet from the bottom, themed Classic / Liquid Glass.
 - Terminal adb pairing from the notification shade (Shevery-style): tap Pair from notification in Settings, open the pairing dialog, type the 6-digit code in the Files notification; pairing port found by mDNS, in-app fields stay as fallback.
+- Player ⋮ menu is a grouped word-pill sheet (Playback / Video / Tracks / Tools), same items, no plain beige list; audio and video.
 - Extractor choices say exactly what they are: No watermark, Normal (with watermark where that is the stream), Normal quality, Audio only.
 
 ## Updates (V1.5.29)
