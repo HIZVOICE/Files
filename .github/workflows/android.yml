@@ -179,11 +179,9 @@ jobs:
           Files ${VERSION} — open-source Android file manager by Hizvoice.
 
           ## What's new in ${VERSION}
-          - Player: Snapshot icon bigger; Playlist top-right icon hidden (middle swipe opens the list).
-          - Equalizer presets are pills on the Files dark player background.
-          - Predictive back gesture everywhere: screen follows the edge swipe, cancel settles back; player gestures unchanged.
-          - Dual pane: bigger proper icons/thumbnails, tap opens/plays like Browse, long-press/menu opens the full Browse menu.
-          - Themes: Default, Dark and AMOLED true black; saved Dual Pane theme choice migrates to Dark.
+          - Vault fast: session key cache (wiped on lock), encrypted index so the list opens instantly, encrypt once with 1 MiB chunks and no full decrypt-verify pass; old vault items still open.
+          - Download has its own tab (links, extractor, torrents); Network keeps servers, WiFi share and FTP only — duplicates removed.
+          - DEX viewer streams/memory-maps any size: no 48 MiB cap, large classes.dex in APKs opens.
           ## Credits and licences
           - Video/audio playback uses LibVLC 3.6.5 by the VideoLAN team (videolan.org), licensed under the GNU Lesser General Public License v2.1 (LGPL-2.1). LibVLC source: code.videolan.org/videolan/vlc
           - Bundled adb (platform-tools 34, arm64) via termux-adb-fastboot, Apache License 2.0.
