@@ -31,11 +31,12 @@ class V1533Test {
     }
 
     @Test fun sleepAndStopSliders() {
+        // V1.5.34: Sleep removed, Stop slider visible in sheet.
         if (!base.isDirectory) return
         val s = read("ui/player/PlayerScreen.kt")
         val vlc = read("media/VlcPlayer.kt")
-        assertTrue(s.contains("\"Stop after\" ->"))
-        assertTrue(s.contains("setSleepTimer(m)"))
+        assertFalse(s.contains("\"Stop after\" ->"))
+        assertFalse(s.contains("setSleepTimer"))
         assertTrue(s.contains("setStopAfterTimer(m)"))
         assertTrue(s.contains("Stop at end of this track"))
         assertTrue(vlc.contains("fun setStopAfterTimer"))

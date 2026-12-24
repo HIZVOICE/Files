@@ -179,9 +179,12 @@ jobs:
           Files ${VERSION} — open-source Android file manager by Hizvoice.
 
           ## What's new in ${VERSION}
-          - Status bar readable in the player and photo viewer: black bar area, white icons (was white-on-white).
-          - Aspect ratio slider names every stop (Best fit, Fit, Fill, 16:9, 4:3, 16:10, Original); Speed slider snaps to named defaults 0.25x-4x.
-          - Sleep timer and Stop after each get a time slider (Off to 120 minutes): Sleep pauses, Stop after fully stops; stop-at-end-of-track kept.
+          - Player: duplicate Info icon removed; Fullscreen and Snapshot on the player beside Shuffle/Repeat.
+          - Up next tracks are pills on the dark sheet (no white board).
+          - Gestures: left swipe brightness, right swipe volume, middle swipe up opens the list.
+          - Sleep timer removed; Stop timer slider visible in the sheet like Aspect/Speed.
+          - Options grid even both sides; SD card now opens as a folder.
+          - Settings makeover: clean grouped rows, icon chips, short subtitles, choice pills.
           ## Credits and licences
           - Video/audio playback uses LibVLC 3.6.5 by the VideoLAN team (videolan.org), licensed under the GNU Lesser General Public License v2.1 (LGPL-2.1). LibVLC source: code.videolan.org/videolan/vlc
           - Bundled adb (platform-tools 34, arm64) via termux-adb-fastboot, Apache License 2.0.

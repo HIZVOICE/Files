@@ -69,11 +69,11 @@ class V1530Test {
         for (item in listOf(
             // V1.5.31 Mi sheet supersedes grouped sheet labels.
             "Floating", "Fullscreen", "Background",
-            "Auto floating video", "Stop after", "Resume position",
+            "Auto floating video", "Stop timer", "Resume position",
             "Speed", "Audio track", "Subtitles", "Equalizer",
-            "Aspect ratio", "Audio / subtitle delay", "Sleep timer",
+            "Aspect ratio", "Audio / subtitle delay",
             "Load subtitle file", "Snapshot",
-            "Playlist", "Share", "Cast", "Info"
+            "Playlist", "Share", "Cast"
         )) assertTrue("player menu lost $item", src.contains(item))
     }
 }

@@ -15,23 +15,21 @@ class V1532Test {
         val s = player()
         assertTrue(s.contains("setVideoScaleMode(mode)"))
         assertTrue(s.contains("setSpeed(speedLevel)"))
-        assertFalse(s.contains("setStreamVolume"))
-        assertFalse(s.contains("screenBrightness = v"))
-        assertFalse(s.contains("\"Volume\""))
-        assertFalse(s.contains("\"Brightness\""))
+        assertTrue(s.contains("PlayerGestures.Zone.VOLUME"))
+        assertTrue(s.contains("PlayerGestures.Zone.BRIGHTNESS"))
     }
 
     @Test fun topRightIconsNoMenuDuplicates() {
         if (!base.isDirectory) return
         val s = player()
-        for (label in listOf("Info", "Share", "Playlist", "Cast"))
+        for (label in listOf("Share", "Playlist", "Cast"))
             assertTrue(s.contains("contentDescription = \"$label\""))
         assertFalse(s.contains("Text(\"Playback mode\""))
         assertFalse(s.contains("SheetPill("))
         assertFalse(s.contains("TogglePill("))
         assertTrue(s.contains("GridItem(Icons.Filled.GraphicEq, \"Equalizer\")"))
-        assertTrue(s.contains("\"Sleep timer\","))
-        assertTrue(s.contains("\"Stop after\""))
+        assertFalse(s.contains("GridItem(\n                        Icons.Filled.Timer, \"Sleep timer\""))
+        assertTrue(s.contains("\"Stop timer: Off\""))
         assertTrue(s.contains("if (!vaultMode) IconButton"))
     }
 

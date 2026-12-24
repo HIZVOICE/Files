@@ -64,8 +64,6 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
     private var rateValue = 1f
     private var equalizer: MediaPlayer.Equalizer? = null
     private var equalizerPreset = -1
-    private var sleepRunnable: Runnable? = null
-    private var sleepEndsAtMs = 0L
     private var stopRunnable: Runnable? = null
     private var stopEndsAtMs = 0L
     private val shufflePlayed = mutableSetOf<Int>()
@@ -267,28 +265,8 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
     fun setSubtitleDelayMs(ms: Long) { if (released) return;
         try { vlc.setSpuDelay(ms * 1000L) } catch (_: Exception) { }
     }
-    fun setSleepTimer(minutes: Int) {
-        sleepRunnable?.let { handler.removeCallbacks(it) }
-        sleepRunnable = null; sleepEndsAtMs = 0L
-        if (minutes <= 0) return
-        val runnable = Runnable {
-            playWhenReadyState = false
-            try { vlc.pause() } catch (_: Exception) { }
-            sleepEndsAtMs = 0L
-            invalidateState()
-            callback?.onPlayingChanged(false)
-        }
-        sleepRunnable = runnable
-        sleepEndsAtMs = System.currentTimeMillis() + minutes * 60_000L
-        handler.postDelayed(runnable, minutes * 60_000L)
-    }
-    fun sleepRemainingMinutes(): Int =
-        if (sleepEndsAtMs == 0L) 0
-        else ((sleepEndsAtMs - System.currentTimeMillis() + 59_999L) / 60_000L)
-            .toInt().coerceAtLeast(0)
-
-    /** V1.5.33 Stop after: full stop after [minutes]
-     *  (Sleep timer only pauses). 0 = off. */
+    /** Stop timer: full stop after [minutes]. 0 = off.
+     *  (Sleep timer removed V1.5.34 — same job.) */
     fun setStopAfterTimer(minutes: Int) {
         stopRunnable?.let { handler.removeCallbacks(it) }
         stopRunnable = null; stopEndsAtMs = 0L
@@ -553,7 +531,6 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
             if (t > 0) cachedPositionMs = t
         } catch (_: Exception) { }
         released = true
-        sleepRunnable?.let { handler.removeCallbacks(it) }
         stopRunnable?.let { handler.removeCallbacks(it) }
         try {
             if (vlc.vlcVout.areViewsAttached()) vlc.vlcVout.detachViews()

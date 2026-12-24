@@ -189,6 +189,25 @@ object FileRepository {
             val label = volume.getDescription(context)?.takeIf { it.isNotBlank() } ?: "External storage"
             volumes += storageInfo(label, dir, isRemovable = true)
         }
+        // V1.5.34 fallback: some ROMs report a removable
+        // volume with a null/unreadable directory, so the
+        // card showed but could not open. Scan /storage for
+        // real mounted volumes (not emulated/self) and add
+        // any the StorageManager list missed.
+        try {
+            File("/storage").listFiles()?.forEach { dir ->
+                if (!dir.isDirectory) return@forEach
+                if (dir.name == "emulated" || dir.name == "self") {
+                    return@forEach
+                }
+                if (volumes.any {
+                        it.root.absolutePath == dir.absolutePath
+                    }
+                ) return@forEach
+                val info = storageInfo("SD card", dir, isRemovable = true)
+                if (info.totalBytes > 0) volumes += info
+            }
+        } catch (_: Exception) { }
         return volumes
     }
 

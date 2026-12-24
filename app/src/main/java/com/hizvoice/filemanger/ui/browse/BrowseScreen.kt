@@ -491,9 +491,14 @@ fun BrowseScreen(
     var hasAccess by remember { mutableStateOf(Permissions.hasAllFilesAccess()) }
     // Root tab has no home: categories/storage cards never show
     // there, even if the user navigates to internal storage.
+    // V1.5.34 SD fix: home is INTERNAL root only. Before,
+    // any storage root counted as home, so tapping the SD
+    // card set currentDir to the SD root and redrew home —
+    // the card showed but never opened. SD root now opens
+    // as a normal folder (path header + Up arrow).
     val atHome = !startAtRoot && query.isBlank() &&
         categoryFilter == null &&
-        roots.any { it.absolutePath == currentDir.absolutePath }
+        currentDir.absolutePath == internalRoot.absolutePath
 
     // One key captures every input the entries load depends on, so
     // the cache lookup, the load effect and the "loaded" flag can
@@ -694,6 +699,11 @@ fun BrowseScreen(
         currentDir = when {
             parent == null ->
                 if (startAtRoot) File("/") else internalRoot
+            // Up from an SD root goes home, not /storage.
+            roots.any {
+                it.absolutePath == currentDir.absolutePath &&
+                    it.absolutePath != internalRoot.absolutePath
+            } && !rootEnabled -> internalRoot
             // Root browsing walks up through /sys, /data, … to "/".
             rootEnabled -> parent
             roots.none { currentDir.absolutePath.startsWith(it.absolutePath) } ->

@@ -13,6 +13,15 @@ else's app. Copy *features / ideas* only, reimplement them your way.
 - **Min SDK:** 30 (Android 11+), **Target SDK:** 35, **Compile SDK:** 35
 - **UI style:** Material 3 Expressive (dynamic colour on Android 12+)
 
+## Updates (V1.5.34)
+- Player: duplicate Info top icon removed; Fullscreen (before Shuffle) and Snapshot (after Repeat) now on the player, out of the sheet.
+- Up next list is pills on the dark sheet, each track its own pill (no white board).
+- Gestures: left side swipe = brightness, right side = volume, middle swipe up = Up next list.
+- Sleep timer removed (same job as Stop); Stop timer slider visible in the sheet like Aspect/Speed, no tap to reveal; stop-at-end-of-track pill kept.
+- Options grid even: fixed 4 columns, same space both sides.
+- SD card opens: home is internal only, SD root opens as a folder (+ /storage fallback for ROMs reporting no volume path).
+- Settings makeover: clean grouped rows, icon chips, short subtitles, choice pills with check.
+
 ## Updates (V1.5.33)
 - Status bar readable in the player/photo viewer: black bar area with white icons (was white-on-white over the light theme).
 - Aspect ratio slider names every stop (Best fit / Fit / Fill / 16:9 / 4:3 / 16:10 / Original), selected highlighted; Speed slider snaps to named defaults 0.25x-4x (0.5x, 1x, 1.5x...).

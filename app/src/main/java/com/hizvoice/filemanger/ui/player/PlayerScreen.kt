@@ -11,6 +11,7 @@ import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.media.AudioManager
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.util.Rational
@@ -57,6 +58,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bookmark
@@ -65,13 +67,14 @@ import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Brightness6
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
@@ -496,6 +499,27 @@ fun PlayerScreen(
         mutableStateOf<Pair<Int, Int>?>(null)
     }
     var seekFeedbackTick by remember { mutableIntStateOf(0) }
+    // V1.5.34 side gestures: brightness (left) / volume
+    // (right) feedback pill; middle swipe opens the list.
+    var gestureFeedback by remember { mutableStateOf<String?>(null) }
+    var gestureFeedbackTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(gestureFeedbackTick) {
+        if (gestureFeedback != null) {
+            delay(900)
+            gestureFeedback = null
+        }
+    }
+    // Restore system brightness when leaving the player.
+    DisposableEffect(Unit) {
+        onDispose {
+            activity?.window?.let { window ->
+                val attrs = window.attributes
+                attrs.screenBrightness =
+                    WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                window.attributes = attrs
+            }
+        }
+    }
     var lastSeekTapMs by remember { mutableLongStateOf(0L) }
     LaunchedEffect(seekFeedbackTick) {
         if (seekFeedback != null) {
@@ -1140,6 +1164,43 @@ fun PlayerScreen(
         }
     }
 
+    // V1.5.34 Snapshot on the player (beside repeat), moved
+    // out of the options sheet (Hizvoice).
+    fun snapshotCurrent() {
+        val view = surfaceViewRef
+        if (view == null || view.width == 0) {
+            onToast("Snapshot not ready")
+            return
+        }
+        val bmp = Bitmap.createBitmap(
+            view.width, view.height, Bitmap.Config.ARGB_8888
+        )
+        PixelCopy.request(view, bmp, { result ->
+            if (result == PixelCopy.SUCCESS) {
+                scope.launch {
+                    val saved = withContext(Dispatchers.IO) {
+                        try {
+                            val dir = File(
+                                Environment.getExternalStoragePublicDirectory(
+                                    Environment.DIRECTORY_PICTURES
+                                ), "Files"
+                            ).apply { mkdirs() }
+                            val out = File(dir,
+                                "snapshot-" + System.currentTimeMillis() + ".png")
+                            FileOutputStream(out).use {
+                                bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
+                            }
+                            out.absolutePath
+                        } catch (_: Exception) { null }
+                    }
+                    onToast(if (saved != null)
+                        "Snapshot saved: $saved"
+                        else "Snapshot save failed")
+                }
+            } else onToast("Snapshot failed")
+        }, Handler(Looper.getMainLooper()))
+    }
+
     // V1.5.5 double-tap seek: one 10s step per double-tap,
     // overlay total accumulates on repeat taps same side.
     fun doubleTapSeek(direction: Int) {
@@ -1290,18 +1351,87 @@ fun PlayerScreen(
                     )
                 }
                 .pointerInput(Unit) {
+                    // V1.5.34 zones (Hizvoice): left third
+                    // vertical drag = brightness, right third
+                    // = volume, middle swipe up = Up next list.
                     var totalDx = 0f
                     var totalDy = 0f
+                    var zone = PlayerGestures.Zone.LIST
+                    var startLevel = 0f
                     detectVerticalDragGestures(
-                        onDragStart = { totalDx = 0f; totalDy = 0f },
+                        onDragStart = { offset ->
+                            totalDx = 0f; totalDy = 0f
+                            zone = PlayerGestures.zone(
+                                offset.x, size.width.toFloat()
+                            )
+                            startLevel = when (zone) {
+                                PlayerGestures.Zone.BRIGHTNESS -> {
+                                    val current = activity?.window
+                                        ?.attributes?.screenBrightness
+                                        ?: -1f
+                                    if (current in 0f..1f) current else 0.5f
+                                }
+                                PlayerGestures.Zone.VOLUME -> {
+                                    val audio = context.getSystemService(
+                                        Context.AUDIO_SERVICE
+                                    ) as? AudioManager
+                                    val max = audio?.getStreamMaxVolume(
+                                        AudioManager.STREAM_MUSIC
+                                    ) ?: 1
+                                    val vol = audio?.getStreamVolume(
+                                        AudioManager.STREAM_MUSIC
+                                    ) ?: 0
+                                    if (max > 0) vol.toFloat() / max else 0f
+                                }
+                                PlayerGestures.Zone.LIST -> 0f
+                            }
+                        },
                         onVerticalDrag = { change, dragAmount ->
                             change.consume()
                             totalDy += dragAmount
                             totalDx += change.position.x -
                                 change.previousPosition.x
+                            val level = PlayerGestures.levelAfterDrag(
+                                startLevel, totalDy,
+                                size.height.toFloat()
+                            )
+                            when (zone) {
+                                PlayerGestures.Zone.BRIGHTNESS -> {
+                                    activity?.window?.let { window ->
+                                        val attrs = window.attributes
+                                        attrs.screenBrightness =
+                                            level.coerceIn(0.01f, 1f)
+                                        window.attributes = attrs
+                                    }
+                                    gestureFeedback =
+                                        "Brightness ${(level * 100).toInt()}%"
+                                    gestureFeedbackTick++
+                                }
+                                PlayerGestures.Zone.VOLUME -> {
+                                    val audio = context.getSystemService(
+                                        Context.AUDIO_SERVICE
+                                    ) as? AudioManager
+                                    if (audio != null) {
+                                        val max = audio.getStreamMaxVolume(
+                                            AudioManager.STREAM_MUSIC
+                                        )
+                                        audio.setStreamVolume(
+                                            AudioManager.STREAM_MUSIC,
+                                            kotlin.math.round(level * max)
+                                                .toInt().coerceIn(0, max),
+                                            0
+                                        )
+                                    }
+                                    gestureFeedback =
+                                        "Volume ${(level * 100).toInt()}%"
+                                    gestureFeedbackTick++
+                                }
+                                PlayerGestures.Zone.LIST -> Unit
+                            }
                         },
                         onDragEnd = {
-                            if (PlayerGestures.swipeAction(
+                            if (zone == PlayerGestures.Zone.LIST &&
+                                PlayerGestures.swipeAction(
                                     totalDx, totalDy, 120f
                                 ) == PlayerGestures.Swipe.UP_NEXT
                             ) {
@@ -1367,6 +1497,40 @@ fun PlayerScreen(
             }
         }
 
+        // V1.5.34 brightness/volume feedback pill (top centre,
+        // never blocks touches).
+        gestureFeedback?.let { label ->
+            Box(
+                modifier = Modifier.fillMaxSize()
+                    .statusBarsPadding()
+                    .padding(top = 56.dp),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.Black.copy(alpha = 0.65f))
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                ) {
+                    Icon(
+                        if (label.startsWith("Brightness"))
+                            Icons.Filled.Brightness6
+                        else Icons.Filled.VolumeUp,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White
+                    )
+                }
+            }
+        }
+
         // ---- Controls overlay (the only transport) ----
         AnimatedVisibility(
             visible = controlsVisible,
@@ -1375,8 +1539,9 @@ fun PlayerScreen(
             modifier = Modifier.fillMaxSize()
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Top row (V1.5.32): back left; Info, Share,
-                // Playlist and Cast icons top-right (Hizvoice).
+                // Top row (V1.5.34): back left; Share,
+                // Playlist and Cast icons top-right (Info removed:
+                // it only repeated the title/track line below).
                 // Inset below the status bar, audio + video.
                 // Vault never shares/casts.
                 Row(
@@ -1395,15 +1560,6 @@ fun PlayerScreen(
                         Icon(Icons.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
                     }
                     Spacer(modifier = Modifier.weight(1f))
-                    IconButton(onClick = {
-                        onToast(
-                            "${currentFile.name} \u2022 " +
-                            "${currentFile.length() / 1024} KB \u2022 " +
-                            "Track ${currentIndex + 1} of ${effectiveQueue.size}"
-                        )
-                    }) {
-                        Icon(Icons.Filled.Info, contentDescription = "Info", tint = Color.White)
-                    }
                     if (!vaultMode) IconButton(onClick = {
                         try {
                             val uri = androidx.core.content.FileProvider
@@ -1581,6 +1737,23 @@ fun PlayerScreen(
                             .padding(horizontal = 8.dp, vertical = 2.dp)
                     ) {
                         Spacer(modifier = Modifier.weight(1f))
+                        // V1.5.34 Fullscreen on the player,
+                        // before Shuffle (Hizvoice); out of sheet.
+                        IconButton(
+                            onClick = { fullscreen = !fullscreen },
+                            enabled = isVideo
+                        ) {
+                            Icon(
+                                Icons.Filled.Fullscreen,
+                                contentDescription = "Fullscreen",
+                                tint = if (!isVideo)
+                                    Color.White.copy(alpha = 0.25f)
+                                else if (fullscreen)
+                                    MaterialTheme.colorScheme.primary
+                                else Color.White.copy(alpha = 0.75f),
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
                         IconButton(onClick = {
                             shuffle = !shuffle
                             player.shuffleModeEnabled = shuffle
@@ -1663,6 +1836,21 @@ fun PlayerScreen(
                                 } else {
                                     MaterialTheme.colorScheme.primary
                                 },
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                        // V1.5.34 Snapshot on the player, after
+                        // Repeat (Hizvoice); out of the sheet.
+                        IconButton(
+                            onClick = { snapshotCurrent() },
+                            enabled = isVideo
+                        ) {
+                            Icon(
+                                Icons.Filled.CameraAlt,
+                                contentDescription = "Snapshot",
+                                tint = if (isVideo)
+                                    Color.White.copy(alpha = 0.75f)
+                                else Color.White.copy(alpha = 0.25f),
                                 modifier = Modifier.size(26.dp)
                             )
                         }
@@ -1831,7 +2019,7 @@ fun PlayerScreen(
                     .heightIn(max = 680.dp)
                     .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
-                    .padding(horizontal = 20.dp)
+                    .padding(horizontal = 16.dp)
                     .padding(bottom = 20.dp)
             ) {
                 @Composable
@@ -1843,7 +2031,7 @@ fun PlayerScreen(
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
-                            .width(76.dp)
+                            .fillMaxWidth()
                             .clickable(enabled = enabled) { onClick() }
                             .padding(vertical = 6.dp)
                     ) {
@@ -1880,16 +2068,24 @@ fun PlayerScreen(
                     }
                 }
                 // Circle icons, name below (Hizvoice).
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
+                // V1.5.34 even grid: fixed 4 columns, every
+                // cell the same width, same space both sides
+                // (was FlowRow left-packed, big empty right).
+                // Fullscreen/Snapshot moved to the player,
+                // Sleep timer removed, Stop timer is a
+                // visible slider below (no tap to reveal).
+                val gridItems = mutableListOf<@Composable () -> Unit>()
+                gridItems += {
                     GridItem(Icons.Filled.Subtitles, "Subtitles") {
                         menuExpanded = false; vlcTick++; vlcSheet = "Subtitles"
                     }
+                }
+                gridItems += {
                     GridItem(Icons.Filled.Audiotrack, "Audio track") {
                         menuExpanded = false; vlcTick++; vlcSheet = "Audio track"
                     }
+                }
+                gridItems += {
                     GridItem(
                         Icons.Filled.Headphones, "Background playback",
                         enabled = !vaultMode, active = backgroundPlay
@@ -1897,6 +2093,8 @@ fun PlayerScreen(
                         backgroundPlay = !backgroundPlay
                         Settings.setBackgroundPlay(context, backgroundPlay)
                     }
+                }
+                gridItems += {
                     GridItem(
                         Icons.Filled.PictureInPictureAlt, "Floating",
                         enabled = isVideo && !vaultMode
@@ -1909,13 +2107,9 @@ fun PlayerScreen(
                             )
                         } catch (_: Exception) { }
                     }
+                }
+                if (!vaultMode) gridItems += {
                     GridItem(
-                        Icons.Filled.Fullscreen, "Fullscreen",
-                        enabled = isVideo, active = fullscreen
-                    ) {
-                        fullscreen = !fullscreen; menuExpanded = false
-                    }
-                    if (!vaultMode) GridItem(
                         Icons.Filled.PictureInPictureAlt,
                         "Auto floating video",
                         enabled = isVideo, active = autoPip
@@ -1923,6 +2117,8 @@ fun PlayerScreen(
                         autoPip = !autoPip
                         Settings.setAutoPip(context, autoPip)
                     }
+                }
+                gridItems += {
                     GridItem(
                         Icons.Filled.Subtitles, "Load subtitle file",
                         enabled = isVideo
@@ -1930,74 +2126,38 @@ fun PlayerScreen(
                         menuExpanded = false
                         subtitleLauncher.launch(arrayOf("*/*"))
                     }
+                }
+                gridItems += {
                     GridItem(Icons.Filled.Tune, "Audio / subtitle delay") {
                         menuExpanded = false; vlcTick++
                         vlcSheet = "Audio / subtitle delay"
                     }
+                }
+                gridItems += {
                     GridItem(Icons.Filled.GraphicEq, "Equalizer") {
                         menuExpanded = false; vlcTick++
                         vlcSheet = "Equalizer"
                     }
+                }
+                if (!vaultMode) gridItems += {
                     GridItem(
-                        Icons.Filled.Timer, "Sleep timer",
-                        active = (PlaybackService.vlc()
-                            ?.sleepRemainingMinutes() ?: 0) > 0
-                    ) {
-                        menuExpanded = false; vlcTick++
-                        vlcSheet = "Sleep timer"
-                    }
-                    GridItem(
-                        Icons.Filled.SkipNext, "Stop after",
-                        active = !continuePlay ||
-                            (PlaybackService.vlc()
-                                ?.stopAfterRemainingMinutes() ?: 0) > 0
-                    ) {
-                        menuExpanded = false; vlcTick++
-                        vlcSheet = "Stop after"
-                    }
-                    if (!vaultMode) GridItem(
                         Icons.Filled.History, "Resume position",
                         active = resumePosition
                     ) {
                         resumePosition = !resumePosition
                         Settings.setResumePosition(context, resumePosition)
                     }
-                    GridItem(
-                        Icons.Filled.CameraAlt, "Snapshot",
-                        enabled = isVideo
+                }
+                gridItems.chunked(4).forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        menuExpanded = false
-                        val view = surfaceViewRef
-                        if (view == null || view.width == 0) {
-                            onToast("Snapshot not ready")
-                        } else {
-                            val bmp = Bitmap.createBitmap(
-                                view.width, view.height, Bitmap.Config.ARGB_8888
-                            )
-                            PixelCopy.request(view, bmp, { result ->
-                                if (result == PixelCopy.SUCCESS) {
-                                    scope.launch {
-                                        val saved = withContext(Dispatchers.IO) {
-                                            try {
-                                                val dir = File(
-                                                    Environment.getExternalStoragePublicDirectory(
-                                                        Environment.DIRECTORY_PICTURES
-                                                    ), "Files"
-                                                ).apply { mkdirs() }
-                                                val out = File(dir,
-                                                    "snapshot-" + System.currentTimeMillis() + ".png")
-                                                FileOutputStream(out).use {
-                                                    bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
-                                                }
-                                                out.absolutePath
-                                            } catch (_: Exception) { null }
-                                        }
-                                        onToast(if (saved != null)
-                                            "Snapshot saved: $saved"
-                                            else "Snapshot save failed")
-                                    }
-                                } else onToast("Snapshot failed")
-                            }, Handler(Looper.getMainLooper()))
+                        rowItems.forEach { item ->
+                            Box(modifier = Modifier.weight(1f)) { item() }
+                        }
+                        repeat(4 - rowItems.size) {
+                            Spacer(modifier = Modifier.weight(1f))
                         }
                     }
                 }
@@ -2128,6 +2288,106 @@ fun PlayerScreen(
                                 .padding(vertical = 2.dp)
                         )
                     }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                // V1.5.34 Stop timer slider visible here like
+                // Aspect/Speed (Hizvoice) — no tap to reveal.
+                // Sleep timer removed (same job). Full stop
+                // after the chosen minutes; end-of-track stop
+                // is the pill under it.
+                var stopMinutes by remember {
+                    mutableFloatStateOf(
+                        (PlaybackService.vlc()
+                            ?.stopAfterRemainingMinutes() ?: 0).toFloat()
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Filled.Timer,
+                        contentDescription = "Stop timer",
+                        tint = Color.White.copy(alpha = 0.75f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        if (stopMinutes <= 0f) "Stop timer: Off"
+                        else "Stop timer: ${stopMinutes.toInt()} min",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White.copy(alpha = 0.75f)
+                    )
+                }
+                Slider(
+                    value = stopMinutes,
+                    onValueChange = { v ->
+                        stopMinutes =
+                            (kotlin.math.round(v / 5f) * 5)
+                                .toFloat().coerceIn(0f, 120f)
+                    },
+                    onValueChangeFinished = {
+                        val m = stopMinutes.toInt()
+                        PlaybackService.vlc()?.setStopAfterTimer(m)
+                        onToast(
+                            if (m == 0) "Stop timer off"
+                            else "Stop timer: $m min"
+                        )
+                    },
+                    valueRange = 0f..120f,
+                    steps = 23,
+                    colors = SliderDefaults.colors(
+                        thumbColor = Color.White,
+                        activeTrackColor = Color(0xFF2E8CFF),
+                        inactiveTrackColor = Color.White.copy(alpha = 0.25f)
+                    )
+                )
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    listOf(0, 30, 60, 90, 120).forEach { m ->
+                        val selected = stopMinutes.toInt() == m
+                        Text(
+                            if (m == 0) "Off" else "${m}m",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (selected) Color(0xFF2E8CFF)
+                                else Color.White.copy(alpha = 0.55f),
+                            fontWeight = if (selected)
+                                androidx.compose.ui.text.font.FontWeight.Bold
+                                else null,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            modifier = Modifier.weight(1f)
+                                .clickable {
+                                    stopMinutes = m.toFloat()
+                                    PlaybackService.vlc()
+                                        ?.setStopAfterTimer(m)
+                                }
+                                .padding(vertical = 2.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            if (!continuePlay)
+                                MaterialTheme.colorScheme.primary
+                            else Color.White.copy(alpha = 0.12f)
+                        )
+                        .clickable {
+                            continuePlay = !continuePlay
+                            Settings.setContinuePlay(context, continuePlay)
+                        }
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        "Stop at end of this track",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (!continuePlay) Icon(
+                        Icons.Filled.Check,
+                        contentDescription = "Selected",
+                        tint = Color.White
+                    )
                 }
             }
         }
@@ -2407,174 +2667,75 @@ fun PlayerScreen(
                             }) { Text("+50 ms") }
                         }
                     }
-                    "Sleep timer" -> {
-                        // V1.5.33 slider to select the time
-                        // (Hizvoice), 0 = Off, 5-min steps.
-                        var sleepMinutes by remember {
-                            mutableFloatStateOf(
-                                vlc.sleepRemainingMinutes().toFloat()
-                            )
-                        }
-                        Text(
-                            if (sleepMinutes <= 0f) "Sleep timer: Off"
-                            else "Pause after ${sleepMinutes.toInt()} minutes"
-                        )
-                        Slider(
-                            value = sleepMinutes,
-                            onValueChange = { v ->
-                                sleepMinutes =
-                                    (kotlin.math.round(v / 5f) * 5)
-                                        .toFloat().coerceIn(0f, 120f)
-                            },
-                            onValueChangeFinished = {
-                                val m = sleepMinutes.toInt()
-                                vlc.setSleepTimer(m); vlcTick++
-                                onToast(
-                                    if (m == 0) "Sleep timer off"
-                                    else "Sleep timer: $m min"
-                                )
-                            },
-                            valueRange = 0f..120f,
-                            steps = 23
-                        )
-                        Row(modifier = Modifier.fillMaxWidth()) {
-                            listOf(0, 30, 60, 90, 120).forEach { m ->
-                                Text(
-                                    if (m == 0) "Off" else "${m}m",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                                    modifier = Modifier.weight(1f)
-                                        .clickable {
-                                            sleepMinutes = m.toFloat()
-                                            vlc.setSleepTimer(m); vlcTick++
-                                        }
-                                        .padding(vertical = 2.dp)
-                                )
-                            }
-                        }
-                    }
-                    "Stop after" -> {
-                        // V1.5.33 slider to select the time:
-                        // full stop after X minutes (Sleep
-                        // timer only pauses). End-of-track
-                        // stop kept below as its own toggle.
-                        var stopMinutes by remember {
-                            mutableFloatStateOf(
-                                vlc.stopAfterRemainingMinutes().toFloat()
-                            )
-                        }
-                        Text(
-                            if (stopMinutes <= 0f) "Stop after: Off"
-                            else "Stop after ${stopMinutes.toInt()} minutes"
-                        )
-                        Slider(
-                            value = stopMinutes,
-                            onValueChange = { v ->
-                                stopMinutes =
-                                    (kotlin.math.round(v / 5f) * 5)
-                                        .toFloat().coerceIn(0f, 120f)
-                            },
-                            onValueChangeFinished = {
-                                val m = stopMinutes.toInt()
-                                vlc.setStopAfterTimer(m); vlcTick++
-                                onToast(
-                                    if (m == 0) "Stop after off"
-                                    else "Stop after $m min"
-                                )
-                            },
-                            valueRange = 0f..120f,
-                            steps = 23
-                        )
-                        Row(modifier = Modifier.fillMaxWidth()) {
-                            listOf(0, 30, 60, 90, 120).forEach { m ->
-                                Text(
-                                    if (m == 0) "Off" else "${m}m",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                                    modifier = Modifier.weight(1f)
-                                        .clickable {
-                                            stopMinutes = m.toFloat()
-                                            vlc.setStopAfterTimer(m); vlcTick++
-                                        }
-                                        .padding(vertical = 2.dp)
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth()
-                                .clickable {
-                                    continuePlay = !continuePlay
-                                    Settings.setContinuePlay(
-                                        context, continuePlay
-                                    )
-                                    vlcTick++
-                                }
-                                .padding(vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                "Stop at end of this track",
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (!continuePlay) Icon(
-                                Icons.Filled.Check,
-                                contentDescription = "Selected"
-                            )
-                        }
-                    }
                 }
                 Spacer(modifier = Modifier.height(24.dp))
             }
         }
     }
 
-    // ---- Up next bottom sheet (swipe up / queue button) ----
+    // ---- Up next bottom sheet (swipe up / middle swipe /
+    // queue button). V1.5.34: each track its own pill on
+    // the dark sheet — no white board rows (Hizvoice).
     if (showQueue) {
         ModalBottomSheet(
             onDismissRequest = { showQueue = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            shape = androidx.compose.foundation.shape.RoundedCornerShape(
-                topStart = 28.dp, topEnd = 28.dp
-            ),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            contentColor = MaterialTheme.colorScheme.onSurface
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            containerColor = Color(0xFF1C1C1E),
+            contentColor = Color.White
         ) {
             Text(
                 "Up next",
                 style = MaterialTheme.typography.titleMedium,
+                color = Color.White,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
             )
             if (upNextIndices.isEmpty()) {
                 Text(
                     "Nothing after this track.",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = Color.White.copy(alpha = 0.65f),
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
                 )
             } else {
-                LazyColumn(modifier = Modifier.heightIn(max = 480.dp)) {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 480.dp)
+                        .padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     items(upNextIndices) { index ->
                         val file = effectiveQueue[index]
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color.White.copy(alpha = 0.10f))
                                 .clickable {
                                     jumpTo(index)
                                     showQueue = false
                                 }
-                                .padding(horizontal = 20.dp, vertical = 12.dp)
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
                         ) {
-                            Text(
-                                "${index + 1}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(end = 12.dp)
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        MaterialTheme.colorScheme.primary
+                                    )
+                            ) {
+                                Text(
+                                    "${index + 1}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
                             Text(
                                 file.name,
                                 style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
@@ -2583,17 +2744,14 @@ fun PlayerScreen(
                                 ?.takeIf { it > 0 }
                                 ?.let { formatTime(it) }
                             if (durationText != null) {
+                                Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     durationText,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = Color.White.copy(alpha = 0.65f)
                                 )
                             }
                         }
-                        HorizontalDivider(
-                            modifier = Modifier.padding(start = 20.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant
-                        )
                     }
                 }
             }

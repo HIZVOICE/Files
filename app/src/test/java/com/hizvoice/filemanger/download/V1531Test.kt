@@ -24,10 +24,10 @@ class V1531Test {
         val s = player()
         for (label in listOf(
             "\"Playlist\"", "\"Share\"", "\"Subtitles\"",
-            "\"Audio track\"", "\"Cast\"", "\"Info\"",
+            "\"Audio track\"", "\"Cast\"",
             "\"Aspect ratio: \"", "Speed:",
             "\"Speed\"", "\"Equalizer\"",
-            "\"Sleep timer\"", "\"Snapshot\""
+            "\"Stop timer\"", "\"Snapshot\""
         )) assertTrue("missing $label", s.contains(label))
     }
 
@@ -56,7 +56,7 @@ class V1531Test {
         assertFalse(ui.contains("RadioButton"))
         assertFalse(ui.contains("ThemePreviewCard"))
         assertTrue(ui.contains("PillButton("))
-        assertTrue(ui.contains("RoundedCornerShape(20.dp)"))
+        assertTrue(ui.contains("RoundedCornerShape(18.dp)"))
     }
 
     @Test fun compressEveryEntry7zzOptions() {

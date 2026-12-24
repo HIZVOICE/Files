@@ -18,6 +18,25 @@ object PlayerGestures {
 
     enum class Swipe { NEXT, PREVIOUS, UP_NEXT, NONE }
 
+    /** V1.5.34 vertical-drag zones (Hizvoice): left side =
+     *  brightness, right side = volume, middle = swipe up
+     *  opens the Up next list. */
+    enum class Zone { BRIGHTNESS, LIST, VOLUME }
+
+    fun zone(xPx: Float, widthPx: Float): Zone = when {
+        widthPx <= 0f -> Zone.LIST
+        xPx < widthPx / 3f -> Zone.BRIGHTNESS
+        xPx > widthPx * 2f / 3f -> Zone.VOLUME
+        else -> Zone.LIST
+    }
+
+    /** Level 0..1 after a vertical drag: swipe up raises,
+     *  a full-height drag spans the whole range. */
+    fun levelAfterDrag(start: Float, totalDyPx: Float, heightPx: Float): Float {
+        if (heightPx <= 0f) return start.coerceIn(0f, 1f)
+        return (start - totalDyPx / heightPx).coerceIn(0f, 1f)
+    }
+
     /**
      * Seek target for a double-tap: [direction] -1 = back,
      * +1 = forward, always one [DOUBLE_TAP_SEEK_SECONDS] step

@@ -19,8 +19,22 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Tab
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
@@ -32,10 +46,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.hizvoice.filemanger.data.Permissions
@@ -208,17 +225,28 @@ fun SettingsScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = 16.dp, vertical = 8.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) {
                 Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
             }
-            Text("Settings", style = MaterialTheme.typography.headlineSmall)
+            Column {
+                Text(
+                    "Settings",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    "Appearance, files, tabs and updates",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(10.dp))
-        Text("Appearance", style = MaterialTheme.typography.titleMedium)
+        SettingsSectionHeader("Appearance", Icons.Filled.Palette)
         Spacer(modifier = Modifier.height(8.dp))
 
         // V1.5.31: only Default + Dual Pane, pill choices.
@@ -238,7 +266,14 @@ fun SettingsScreen(
         }
         Spacer(modifier = Modifier.height(8.dp))
 
-        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            ),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -246,11 +281,13 @@ fun SettingsScreen(
                     .clickable { onDynamicColorChange(!dynamicColor) }
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
+                SettingsIconChip(Icons.Filled.Palette)
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Dynamic colour", style = MaterialTheme.typography.bodyLarge)
                     Text(
-                        "Use wallpaper colours (Material You, Android 12+)",
-                        style = MaterialTheme.typography.bodySmall
+                        "Wallpaper colours (Android 12+)",
+                        style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 Switch(
@@ -261,10 +298,17 @@ fun SettingsScreen(
         }
 
         Spacer(modifier = Modifier.height(10.dp))
-        Text("Files", style = MaterialTheme.typography.titleMedium)
+        SettingsSectionHeader("Files", Icons.Filled.Folder)
         Spacer(modifier = Modifier.height(8.dp))
 
-        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            ),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -275,11 +319,13 @@ fun SettingsScreen(
                     }
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
+                SettingsIconChip(Icons.Filled.Visibility)
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Show hidden files", style = MaterialTheme.typography.bodyLarge)
                     Text(
-                        "Show dot files and hidden folders in Browse, Recent, Search and Categories",
-                        style = MaterialTheme.typography.bodySmall
+                        "Dot files and hidden folders everywhere",
+                        style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 Switch(
@@ -297,7 +343,14 @@ fun SettingsScreen(
         // V1.5.15: category tiles rearrange by long-press drag
         // on Browse home; this resets that saved order.
         var categoryOrderMessage by remember { mutableStateOf<String?>(null) }
-        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            ),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -308,18 +361,19 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodyLarge
                 )
                 Text(
-                    "Long-press a category tile on Browse and drag " +
-                        "to rearrange. The order is saved.",
-                    style = MaterialTheme.typography.bodySmall
+                    "Long-press a tile on Browse and drag to rearrange.",
+                    style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(8.dp))
-                OutlinedButton(onClick = {
-                    Settings.resetCategoryOrder(context)
-                    categoryOrderMessage =
-                        "Category order reset to default."
-                }) {
-                    Text("Reset category order")
-                }
+                PillButton(
+                    label = "Reset category order",
+                    onClick = {
+                        Settings.resetCategoryOrder(context)
+                        categoryOrderMessage =
+                            "Category order reset to default."
+                    }
+                )
                 categoryOrderMessage?.let { message ->
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(message, style = MaterialTheme.typography.bodySmall)
@@ -334,7 +388,14 @@ fun SettingsScreen(
         // actions around the file thumbnail. Applies everywhere
         // the menu opens (Browse, categories, search, Recent,
         // Bookmarks) from the next menu opened.
-        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            ),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        ) {
             Column(modifier = Modifier.padding(vertical = 8.dp)) {
                 Text(
                     "Menu style",
@@ -343,7 +404,7 @@ fun SettingsScreen(
                 )
                 ThemeModeRow(
                     label = "Pill",
-                    supporting = "Floating bar above the tab bar (default)",
+                    supporting = "Floating bar (default)",
                     selected = menuStyle == MenuStyle.PILL,
                     onClick = {
                         menuStyle = MenuStyle.PILL
@@ -352,7 +413,7 @@ fun SettingsScreen(
                 )
                 ThemeModeRow(
                     label = "Radial",
-                    supporting = "Circular menu around the file thumbnail; Delete separate at the bottom",
+                    supporting = "Ring around the file; Delete separate",
                     selected = menuStyle == MenuStyle.RADIAL,
                     onClick = {
                         menuStyle = MenuStyle.RADIAL
@@ -363,10 +424,17 @@ fun SettingsScreen(
         }
 
         Spacer(modifier = Modifier.height(10.dp))
-        Text("Tabs", style = MaterialTheme.typography.titleMedium)
+        SettingsSectionHeader("Tabs", Icons.Filled.Tab)
         Spacer(modifier = Modifier.height(8.dp))
 
-        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            ),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -377,11 +445,13 @@ fun SettingsScreen(
                     }
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
+                SettingsIconChip(Icons.Filled.PushPin)
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Pin Dev tab", style = MaterialTheme.typography.bodyLarge)
                     Text(
-                        "Show Dev in the bottom bar. Off: Dev opens from the Browse ⋮ menu.",
-                        style = MaterialTheme.typography.bodySmall
+                        "Dev in the bottom bar (off: Browse ⋮ menu)",
+                        style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 Switch(
@@ -395,72 +465,85 @@ fun SettingsScreen(
         }
 
         Spacer(modifier = Modifier.height(8.dp))
-        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            ),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        ) {
             Column(modifier = Modifier.padding(vertical = 8.dp)) {
                 Text("Left tab", style = MaterialTheme.typography.bodyLarge,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp))
-                Text("Bottom bar left slot. Browse stays middle/default, Clean unchanged." +
-                    if (rootEnabled) " Root is on — Terminal or Dual Pane suits root work." else "",
+                Text("Left slot of the bottom bar",
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(horizontal = 12.dp))
-                ThemeModeRow("Recent", "Latest files (default, best non-root)",
+                ThemeModeRow("Recent", "Latest files (default)",
                     leftTab == LeftTab.RECENT) {
                     leftTab = LeftTab.RECENT; Settings.setLeftTab(context, leftTab) }
-                ThemeModeRow("Terminal", "Black-box terminal with bundled adb",
+                ThemeModeRow("Terminal", "Terminal with bundled adb",
                     leftTab == LeftTab.CMD) {
                     leftTab = LeftTab.CMD; Settings.setLeftTab(context, leftTab) }
-                ThemeModeRow("Dual Pane", "MT-style left/right pages, copy/move between",
+                ThemeModeRow("Dual Pane", "Two pages, copy/move between",
                     leftTab == LeftTab.DUAL) {
                     leftTab = LeftTab.DUAL; Settings.setLeftTab(context, leftTab) }
-                ThemeModeRow("Root", "Browse from / (needs root mode on; falls back to Recent when off)",
+                ThemeModeRow("Root", "Browse from / (needs root on)",
                     leftTab == LeftTab.ROOT) {
                     leftTab = LeftTab.ROOT; Settings.setLeftTab(context, leftTab) }
             }
         }
         Spacer(modifier = Modifier.height(8.dp))
-        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            ),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        ) {
             Column(modifier = Modifier.padding(vertical = 8.dp)) {
                 Text("Dual Pane start", style = MaterialTheme.typography.bodyLarge,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp))
-                ThemeModeRow("Internal storage", "Both panes start in Internal (default)",
+                ThemeModeRow("Internal storage", "Both panes Internal (default)",
                     dualStart == DualStart.INTERNAL) {
                     dualStart = DualStart.INTERNAL; Settings.setDualStart(context, dualStart) }
-                ThemeModeRow("Root + Internal", "Left pane / when root granted, right Internal",
+                ThemeModeRow("Root + Internal", "Left /, right Internal",
                     dualStart == DualStart.ROOT) {
                     dualStart = DualStart.ROOT; Settings.setDualStart(context, dualStart) }
-                ThemeModeRow("Last folders", "Reopen each pane where you left it",
+                ThemeModeRow("Last folders", "Where you left each pane",
                     dualStart == DualStart.LAST) {
                     dualStart = DualStart.LAST; Settings.setDualStart(context, dualStart) }
             }
         }
 
         Spacer(modifier = Modifier.height(10.dp))
-        Text("Terminal / ADB", style = MaterialTheme.typography.titleMedium)
+        SettingsSectionHeader("Terminal / ADB", Icons.Filled.Terminal)
         Spacer(modifier = Modifier.height(8.dp))
-        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            ),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        ) {
             Column(modifier = Modifier.padding(12.dp)) {
                 Text(
                     if (adbPaired) "adb: paired (remembered)" else "adb: not paired",
                     style = MaterialTheme.typography.bodyLarge
                 )
                 Text(
-                    "adb is bundled hidden in Terminal — type adb commands there. " +
-                        "Pairing is only for non-root use; with root you can ignore this. " +
-                        "Pair once: Developer options → Wireless debugging → " +
-                        "Pair device with pairing code. Enter ONLY the pairing port " +
-                        "shown in that pairing dialog (not the connect port on the " +
-                        "main Wireless debugging screen) and the 6-digit code. " +
-                        "After reboot, turn Wireless debugging ON and Files " +
-                        "reconnects itself — no code again.",
-                    style = MaterialTheme.typography.bodySmall
+                    "Hidden in Terminal — type adb there. " +
+                        "Non-root only; root users ignore this.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    "Easiest: tap Pair from notification, open the pairing " +
-                        "dialog, pull down the shade and type the 6-digit " +
-                        "code in the Files notification — no app switching. " +
-                        "The fields below are the fallback.",
-                    style = MaterialTheme.typography.bodySmall
+                    "Pair once in Wireless debugging. Use the " +
+                        "pairing port + 6-digit code from that dialog.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 PillButton(
@@ -558,11 +641,13 @@ fun SettingsScreen(
                         }
                         .padding(vertical = 8.dp)
                 ) {
+                    SettingsIconChip(Icons.Filled.Sync)
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Auto-reconnect", style = MaterialTheme.typography.bodyLarge)
                         Text(
-                            "When Terminal opens, reconnect remembered adb automatically.",
-                            style = MaterialTheme.typography.bodySmall
+                            "Reconnect remembered adb in Terminal",
+                            style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Switch(
@@ -580,10 +665,17 @@ fun SettingsScreen(
         }
 
         Spacer(modifier = Modifier.height(10.dp))
-        Text("Root", style = MaterialTheme.typography.titleMedium)
+        SettingsSectionHeader("Root", Icons.Filled.Lock)
         Spacer(modifier = Modifier.height(8.dp))
 
-        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            ),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        ) {
             Column(modifier = Modifier.padding(vertical = 4.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -592,12 +684,13 @@ fun SettingsScreen(
                         .clickable { setRoot(!rootEnabled) }
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
+                    SettingsIconChip(Icons.Filled.Lock)
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Root access", style = MaterialTheme.typography.bodyLarge)
                         Text(
-                            "Browse protected paths (/, /sys/fs/pstore, /data/adb) with su. " +
-                                "Off by default; enabling adds a Root tab to the bottom bar. Root can read and delete system files — use for pstore copies and debugging.",
-                            style = MaterialTheme.typography.bodySmall
+                            "Protected paths with su. Can delete system files — careful.",
+                            style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Switch(
@@ -618,21 +711,26 @@ fun SettingsScreen(
         }
 
         Spacer(modifier = Modifier.height(10.dp))
-        Text("Recycle Bin", style = MaterialTheme.typography.titleMedium)
+        SettingsSectionHeader("Recycle Bin", Icons.Filled.Delete)
         Spacer(modifier = Modifier.height(8.dp))
-        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            ),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        ) {
             Column(modifier = Modifier.padding(vertical = 8.dp)) {
                 Text("Keep deleted items for", style = MaterialTheme.typography.bodyLarge,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp))
-                Text("Countdowns recompute at once. Auto-delete applies " +
-                    "from the next app start — restore anything older " +
-                    "than the new choice that you want to keep.",
+                Text("Auto-delete from next app start.",
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(horizontal = 12.dp))
                 listOf(7, 15, 30).forEach { days ->
                     ThemeModeRow(
                         "$days days",
-                        if (days == 15) "Default" else "Deleted items auto-delete after $days days",
+                        if (days == 15) "Default" else "Auto-delete after $days days",
                         trashRetention == days
                     ) {
                         trashRetention = days
@@ -643,14 +741,22 @@ fun SettingsScreen(
         }
 
         Spacer(modifier = Modifier.height(10.dp))
-        Text("About", style = MaterialTheme.typography.titleMedium)
+        SettingsSectionHeader("About", Icons.Filled.Info)
         Spacer(modifier = Modifier.height(8.dp))
-        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            ),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        ) {
             Column(modifier = Modifier.padding(12.dp)) {
-                Text("Files 1.5.33", style = MaterialTheme.typography.bodyLarge)
+                Text("Files 1.5.34", style = MaterialTheme.typography.bodyLarge)
                 Text(
                     "com.hizvoice.filemanger — open-source file manager by Hizvoice",
-                    style = MaterialTheme.typography.bodySmall
+                    style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
@@ -659,7 +765,8 @@ fun SettingsScreen(
                         "licensed under the GNU Lesser General " +
                         "Public License v2.1 (LGPL-2.1). " +
                         "LibVLC source: code.videolan.org/videolan/vlc",
-                    style = MaterialTheme.typography.bodySmall
+                    style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
@@ -669,7 +776,8 @@ fun SettingsScreen(
                         "the unRAR restriction for RAR code. " +
                         "Bundled adb (platform-tools, Apache-2.0) " +
                         "and libtorrent (BSD) also included.",
-                    style = MaterialTheme.typography.bodySmall
+                    style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(
@@ -681,11 +789,11 @@ fun SettingsScreen(
                         }
                         .padding(vertical = 8.dp)
                 ) {
+                    SettingsIconChip(Icons.Filled.Refresh)
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Check for updates automatically",
                             style = MaterialTheme.typography.bodyLarge)
-                        Text("On app start, at most every 12 hours, " +
-                            "from GitHub Releases. Off = manual only.",
+                        Text("On start, every 12 hours max",
                             style = MaterialTheme.typography.bodySmall)
                     }
                     Switch(
@@ -696,12 +804,12 @@ fun SettingsScreen(
                         }
                     )
                 }
-                OutlinedButton(
-                    onClick = { checkForUpdates() },
-                    enabled = !updateChecking && !updateDownloading
-                ) {
-                    Text(if (updateChecking) "Checking…" else "Check now")
-                }
+                PillButton(
+                    label = if (updateChecking) "Checking…" else "Check now",
+                    filled = true,
+                    enabled = !updateChecking && !updateDownloading,
+                    onClick = { checkForUpdates() }
+                )
                 updateMessage?.let { message ->
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(message, style = MaterialTheme.typography.bodySmall)
@@ -769,7 +877,8 @@ fun SettingsScreen(
                         )
                         Text(
                             "${(progress * 100).toInt()}%",
-                            style = MaterialTheme.typography.bodySmall
+                            style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -780,8 +889,47 @@ fun SettingsScreen(
     }
 }
 
-/** V1.5.31 choice row: word pill (filled = selected) +
- *  compact supporting text. No radio buttons/cards. */
+/** V1.5.34 Settings makeover (Hizvoice: ours looked bad
+ *  beside clean reference rows): section header with icon
+ *  chip, grouped low-surface cards, short subtitles, and
+ *  choice rows as full-width pills with a check. Every
+ *  setting and handler is the same as before. */
+@Composable
+private fun SettingsSectionHeader(title: String, icon: ImageVector) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+    ) {
+        SettingsIconChip(icon)
+        Text(
+            title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+@Composable
+private fun SettingsIconChip(icon: ImageVector) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .padding(end = 10.dp)
+            .size(36.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primaryContainer)
+    ) {
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier.size(19.dp)
+        )
+    }
+}
+
+/** Choice row: one clean pill, label + short supporting
+ *  text, check on the selected one. Tap anywhere. */
 @Composable
 private fun ThemeModeRow(
     label: String,
@@ -791,21 +939,36 @@ private fun ThemeModeRow(
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 3.dp)
+            .padding(horizontal = 10.dp, vertical = 3.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(
+                if (selected) MaterialTheme.colorScheme.primaryContainer
+                else MaterialTheme.colorScheme.surfaceContainerHigh
+            )
+            .clickable { onClick() }
+            .padding(horizontal = 16.dp, vertical = 9.dp)
     ) {
-        PillButton(
-            label = if (selected) "$label \u2713" else label,
-            filled = selected,
-            onClick = onClick
-        )
-        Text(
-            supporting,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                label,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = if (selected) FontWeight.Bold else null,
+                color = if (selected)
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                else MaterialTheme.colorScheme.onSurface
+            )
+            if (supporting.isNotBlank()) Text(
+                supporting,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (selected) Icon(
+            Icons.Filled.Check,
+            contentDescription = "Selected",
+            tint = MaterialTheme.colorScheme.primary
         )
     }
 }

@@ -17,8 +17,8 @@ android {
         ndk {
             abiFilters += "arm64-v8a"
         }
-        versionCode = 58
-        versionName = "1.5.33"
+        versionCode = 59
+        versionName = "1.5.34"
     }
 
     // V1.3.0 fixed signing key (Hizvoice: uninstall before every
