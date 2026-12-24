@@ -16,6 +16,7 @@ else's app. Copy *features / ideas* only, reimplement them your way.
 ## Updates (V1.5.31)
 - Player makeover: transport raised in a transparent glass dock with a clear gap above Delete (no accidental deletes aiming for pause).
 - Player options is a clean dark bottom sheet: icon grid Playlist / Share / Subtitles / Audio track / Cast / Info / Background playback / Floating, Volume + Brightness sliders, Playback mode segmented (Repeat all / Repeat one / Shuffle / Stop after), remaining options as word pills below.
+- Compress audit: Recent/Bookmarks Compress was dead, now wired; 7zz level/dict/split/update/header/solid/SFX/test/benchmark + read formats exposed in dialog.
 - Settings UI: pill choices like Clean/Dev, compact rows, no radio cards.
 - Themes: Liquid Glass/AMOLED/Light/Dark removed; only Default + Dual Pane UI theme, saved old choice migrates to Default.
 - Themed icon fixed: proper folder-stack monochrome silhouette in safe zone (was solid brown blob).

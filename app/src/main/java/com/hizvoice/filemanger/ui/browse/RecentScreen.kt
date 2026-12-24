@@ -107,6 +107,7 @@ import com.hizvoice.filemanger.tasks.TaskProgressDialog
 import com.hizvoice.filemanger.tasks.TaskStatus
 import com.hizvoice.filemanger.tasks.rememberNotificationGate
 import com.hizvoice.filemanger.ui.share.copyPathToClipboard
+import com.hizvoice.filemanger.ui.tools.CreateArchiveDialog
 import com.hizvoice.filemanger.ui.share.shareFilesDirect
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -196,6 +197,7 @@ fun RecentScreen(
     var infoMessage by remember { mutableStateOf<String?>(null) }
     var showNewFolder by remember { mutableStateOf(false) }
     var extractTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var compressSources by remember { mutableStateOf<List<File>?>(null) }
     var compareFirst by remember { mutableStateOf<File?>(null) }
 
     // State, not a plain val, so granting All Files Access in
@@ -491,6 +493,7 @@ fun RecentScreen(
         onDelete = { deleteTargets = listOf(entry.file) },
         onProperties = { propertiesTarget = entry },
         onExtract = { extractTarget = entry },
+        onCompress = { compressSources = listOf(entry.file) },
         onEdit = { handlers.onText(entry.file) },
         onHex = { handlers.onHex(entry.file) },
         onCompare = { compareFirst = entry.file },
@@ -987,6 +990,17 @@ fun RecentScreen(
                 showMessage("Folder \"$name\" created in Internal storage")
             },
             onError = { showMessage(it) }
+        )
+    }
+
+    compressSources?.let { sources ->
+        CreateArchiveDialog(
+            sources = sources,
+            destDir = sources.firstOrNull()?.parentFile ?: internalRoot,
+            onDismiss = { compressSources = null },
+            onDone = { message ->
+                compressSources = null; refresh(); showMessage(message)
+            }
         )
     }
 

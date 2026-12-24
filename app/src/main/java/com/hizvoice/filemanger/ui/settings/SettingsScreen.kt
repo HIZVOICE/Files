@@ -223,12 +223,18 @@ fun SettingsScreen(
 
         // V1.5.31: only Default + Dual Pane, pill choices.
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PillButton(label = if (themeMode == ThemeMode.SYSTEM) "Default \u2713" else "Default",
-                filled = themeMode == ThemeMode.SYSTEM,
-                modifier = Modifier.weight(1f)) { onThemeModeChange(ThemeMode.SYSTEM) }
-            PillButton(label = if (themeMode == ThemeMode.DUAL_PANE) "Dual Pane \u2713" else "Dual Pane",
-                filled = themeMode == ThemeMode.DUAL_PANE,
-                modifier = Modifier.weight(1f)) { onThemeModeChange(ThemeMode.DUAL_PANE) }
+            PillButton(
+                label = if (themeMode == ThemeMode.SYSTEM) "Default \u2713" else "Default",
+                onClick = { onThemeModeChange(ThemeMode.SYSTEM) },
+                modifier = Modifier.weight(1f),
+                filled = themeMode == ThemeMode.SYSTEM
+            )
+            PillButton(
+                label = if (themeMode == ThemeMode.DUAL_PANE) "Dual Pane \u2713" else "Dual Pane",
+                onClick = { onThemeModeChange(ThemeMode.DUAL_PANE) },
+                modifier = Modifier.weight(1f),
+                filled = themeMode == ThemeMode.DUAL_PANE
+            )
         }
         Spacer(modifier = Modifier.height(8.dp))
 

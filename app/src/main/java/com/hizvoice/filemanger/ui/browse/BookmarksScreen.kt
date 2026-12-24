@@ -47,6 +47,7 @@ import com.hizvoice.filemanger.ui.components.ViewModeToggle
 import com.hizvoice.filemanger.ui.player.isMediaFile
 import com.hizvoice.filemanger.ui.share.copyPathToClipboard
 import com.hizvoice.filemanger.ui.share.shareFilesDirect
+import com.hizvoice.filemanger.ui.tools.CreateArchiveDialog
 import java.io.File
 
 /**
@@ -78,6 +79,7 @@ fun BookmarksScreen(
     var pillEntry by remember { mutableStateOf<FileEntry?>(null) }
     var sheetEntry by remember { mutableStateOf<FileEntry?>(null) }
     var missingPath by remember { mutableStateOf<String?>(null) }
+    var compressSources by remember { mutableStateOf<List<File>?>(null) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
 
     BackHandler { onBack() }
@@ -151,6 +153,7 @@ fun BookmarksScreen(
             // points at a missing path and can be removed here.
             onMoveToVault(listOf(entry.file))
         },
+        onCompress = { compressSources = listOf(entry.file) },
         onOpenLocation = { onOpenLocation(entry.file) }
     )
 
@@ -340,6 +343,17 @@ fun BookmarksScreen(
             text = { Text(message) },
             confirmButton = {
                 TextButton(onClick = { infoMessage = null }) { Text("OK") }
+            }
+        )
+    }
+
+    compressSources?.let { sources ->
+        CreateArchiveDialog(
+            sources = sources,
+            destDir = sources.firstOrNull()?.parentFile ?: currentDir,
+            onDismiss = { compressSources = null },
+            onDone = { message ->
+                compressSources = null; onMessage(message)
             }
         )
     }

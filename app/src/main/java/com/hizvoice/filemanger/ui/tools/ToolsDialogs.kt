@@ -319,6 +319,9 @@ fun CreateArchiveDialog(
     var szHeader by remember { mutableStateOf(false) }
     var szSolid by remember { mutableStateOf(true) }
     var szSfx by remember { mutableStateOf(false) }
+    var szTestAfter by remember { mutableStateOf(true) }
+    var benchMessage by remember { mutableStateOf<String?>(null) }
+    val compressScope = androidx.compose.runtime.rememberCoroutineScope()
 
     FilesAlertDialog(
         onDismissRequest = { if (!running) onDismiss() },
@@ -339,6 +342,7 @@ fun CreateArchiveDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(modifier = Modifier.height(12.dp))
+                Text("Create format", style = MaterialTheme.typography.bodySmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(
                         DevTools.CreateFormat.ZIP_DEFLATE to "ZIP",
@@ -353,6 +357,11 @@ fun CreateArchiveDialog(
                         )
                     }
                 }
+                Text(
+                    "Open/extract formats: ZIP, tar, tar.gz, tar.xz, tar.bz2, 7z, RAR, ISO, WIM, CAB, DMG (real 7zz engine).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 if (format == DevTools.CreateFormat.SEVEN_Z) {
                     Spacer(modifier = Modifier.height(12.dp))
                     OutlinedTextField(
@@ -366,17 +375,21 @@ fun CreateArchiveDialog(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(modifier = Modifier.height(8.dp))
-                    Text("Level / dictionary / split (MB)", style = MaterialTheme.typography.bodySmall)
+                    Text("7zz level", style = MaterialTheme.typography.bodySmall)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(0, 1, 5, 9).forEach { lv ->
                             PillButton(label = if (lv == szLevel) "✓ L$lv" else "L$lv",
                                 onClick = { szLevel = lv }, filled = lv == szLevel)
                         }
+                    }
+                    Text("Dictionary (MB)", style = MaterialTheme.typography.bodySmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(1, 8, 16, 32, 64).forEach { d ->
                             PillButton(label = if (d == szDict) "✓ ${d}MB" else "${d}MB",
                                 onClick = { szDict = d }, filled = d == szDict)
                         }
                     }
+                    Text("Split volumes", style = MaterialTheme.typography.bodySmall)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(0, 10, 100, 700).forEach { sp ->
                             PillButton(label = if (sp == szSplit) "✓ " + (if (sp == 0) "No split" else "Split ${sp}MB")
@@ -385,12 +398,31 @@ fun CreateArchiveDialog(
                         }
                         PillButton(label = if (szUpdate) "✓ Update existing" else "Update existing",
                             onClick = { szUpdate = !szUpdate }, filled = szUpdate)
-                        PillButton(label = if (szHeader) "✓ Encrypt filenames" else "Encrypt filenames",
-                            onClick = { szHeader = !szHeader }, filled = szHeader)
+                        PillButton(label = if (szHeader) "✓ Encrypt filenames (header)" else "Encrypt filenames (header)",
+                            onClick = { szHeader = !szHeader }, filled = szHeader,
+                            enabled = archivePassword.isNotEmpty())
                         PillButton(label = if (szSolid) "✓ Solid" else "Solid",
                             onClick = { szSolid = !szSolid }, filled = szSolid)
                         PillButton(label = if (szSfx) "✓ Self-extracting" else "Self-extracting",
                             onClick = { szSfx = !szSfx }, filled = szSfx)
+                    }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PillButton(label = if (szTestAfter) "✓ Test after create" else "Test after create",
+                            onClick = { szTestAfter = !szTestAfter }, filled = szTestAfter)
+                        PillButton(label = "7zz benchmark", onClick = {
+                            benchMessage = "Benchmarking…"
+                            compressScope.launch {
+                                benchMessage = withContext(Dispatchers.IO) {
+                                    try {
+                                        val r = DevTools.benchmark7z(szLevel.coerceAtLeast(1), szDict)
+                                        "LZMA2 L$szLevel/${szDict}MB: %.1f MB/s, ratio %.0f%%".format(r.mbPerSec, r.ratioPercent)
+                                    } catch (e: Exception) { "Benchmark failed: ${e.message}" }
+                                }
+                            }
+                        })
+                    }
+                    benchMessage?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall)
                     }
                     Text("Real 7-Zip engine: AES-256 contents, optional filename encryption (needs password), solid blocks, split, update, self-extracting.",
                         style = MaterialTheme.typography.bodySmall,
@@ -416,6 +448,7 @@ fun CreateArchiveDialog(
                     val pw = archivePassword
                         .takeIf { it.isNotEmpty() }?.toCharArray()
                     val srcs = sources
+                    val testAfter = szTestAfter
                     val szOpts = DevTools.SevenZOptions(szLevel, szDict, szSplit, szUpdate, szHeader, szSolid, szSfx)
                     withNotifications {
                         handledTaskId = null
@@ -437,6 +470,9 @@ fun CreateArchiveDialog(
                                 handle.noteCancelled()
                                 dest.delete()
                                 "Compress cancelled"
+                            } else if (fmt == DevTools.CreateFormat.SEVEN_Z && testAfter && result.parts == 1) {
+                                val t = DevTools.testArchive(dest, pw)
+                                "Created ${dest.name} — test OK: ${t.entries} files verified"
                             } else {
                                 if (result.parts > 1) "Created ${dest.name}.001… (${result.parts} parts)"
                                 else "Created ${dest.name} (${FileEntry.formatSize(dest.length())})"
