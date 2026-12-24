@@ -50,6 +50,15 @@ class V1531Test {
         assertTrue(ui.contains("\"Default\""))
     }
 
+    @Test fun settingsPillChoicesCompact() {
+        if (!base.isDirectory) return
+        val ui = File(base, "ui/settings/SettingsScreen.kt").readText()
+        assertFalse(ui.contains("RadioButton"))
+        assertFalse(ui.contains("ThemePreviewCard"))
+        assertTrue(ui.contains("PillButton("))
+        assertTrue(ui.contains("RoundedCornerShape(20.dp)"))
+    }
+
     @Test fun realDlnaCastNotFake() {
         if (!base.isDirectory) return
         val cast = File(base, "media/DlnaCast.kt").readText()

@@ -181,6 +181,7 @@ jobs:
           ## What's new in ${VERSION}
           - Player transport raised in a transparent glass dock, clear gap above the Delete button.
           - Player options: clean dark bottom sheet with icon grid (Playlist, Share, Subtitles, Audio track, Cast, Info, Background playback, Floating), Volume and Brightness sliders, Playback mode segmented control, remaining options as word pills.
+          - Settings UI: compact pill choices like Clean/Dev, no radio cards.
           - Themes simplified: only Default and Dual Pane UI theme; saved Liquid Glass/AMOLED/Light/Dark choices migrate to Default.
           - Themed launcher icon: proper folder-stack silhouette in the safe zone, no solid blob.
           - Dual pane polish: dark/glass theme panes, compact rows, no wasted top space.

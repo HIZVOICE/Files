@@ -27,7 +27,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -209,7 +208,7 @@ fun SettingsScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) {
@@ -218,30 +217,28 @@ fun SettingsScreen(
             Text("Settings", style = MaterialTheme.typography.headlineSmall)
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(10.dp))
         Text("Appearance", style = MaterialTheme.typography.titleMedium)
         Spacer(modifier = Modifier.height(8.dp))
 
-        // V1.5.31: only Default + Dual Pane UI themes.
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            ThemePreviewCard("Default", "Follows phone",
-                themeMode == ThemeMode.SYSTEM, Modifier.weight(1f),
-                listOf(Color(0xFFF6F5FA), Color(0xFFDCE2FF)), Color.White, Color(0xFF4C5ED9)
-            ) { onThemeModeChange(ThemeMode.SYSTEM) }
-            ThemePreviewCard("Dual Pane", "Dark compact UI",
-                themeMode == ThemeMode.DUAL_PANE, Modifier.weight(1f),
-                listOf(Color(0xFF101418), Color(0xFF1F2833)), Color(0xFF171D24), Color(0xFF4DA3FF)
-            ) { onThemeModeChange(ThemeMode.DUAL_PANE) }
+        // V1.5.31: only Default + Dual Pane, pill choices.
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PillButton(label = if (themeMode == ThemeMode.SYSTEM) "Default \u2713" else "Default",
+                filled = themeMode == ThemeMode.SYSTEM,
+                modifier = Modifier.weight(1f)) { onThemeModeChange(ThemeMode.SYSTEM) }
+            PillButton(label = if (themeMode == ThemeMode.DUAL_PANE) "Dual Pane \u2713" else "Dual Pane",
+                filled = themeMode == ThemeMode.DUAL_PANE,
+                modifier = Modifier.weight(1f)) { onThemeModeChange(ThemeMode.DUAL_PANE) }
         }
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
-        Card(modifier = Modifier.fillMaxWidth()) {
+        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { onDynamicColorChange(!dynamicColor) }
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Dynamic colour", style = MaterialTheme.typography.bodyLarge)
@@ -257,11 +254,11 @@ fun SettingsScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(10.dp))
         Text("Files", style = MaterialTheme.typography.titleMedium)
         Spacer(modifier = Modifier.height(8.dp))
 
-        Card(modifier = Modifier.fillMaxWidth()) {
+        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -270,7 +267,7 @@ fun SettingsScreen(
                         showHidden = !showHidden
                         Settings.setShowHidden(context, showHidden)
                     }
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Show hidden files", style = MaterialTheme.typography.bodyLarge)
@@ -289,16 +286,16 @@ fun SettingsScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
         // V1.5.15: category tiles rearrange by long-press drag
         // on Browse home; this resets that saved order.
         var categoryOrderMessage by remember { mutableStateOf<String?>(null) }
-        Card(modifier = Modifier.fillMaxWidth()) {
+        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
                 Text(
                     "Category order",
@@ -324,21 +321,19 @@ fun SettingsScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
         // V1.5.17: per-file/folder option menu style. Pill is
         // the floating bar above the tab bar; Radial rings the
         // actions around the file thumbnail. Applies everywhere
         // the menu opens (Browse, categories, search, Recent,
         // Bookmarks) from the next menu opened.
-        Card(modifier = Modifier.fillMaxWidth()) {
+        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
             Column(modifier = Modifier.padding(vertical = 8.dp)) {
                 Text(
                     "Menu style",
                     style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.padding(
-                        horizontal = 16.dp, vertical = 4.dp
-                    )
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
                 )
                 ThemeModeRow(
                     label = "Pill",
@@ -361,11 +356,11 @@ fun SettingsScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(10.dp))
         Text("Tabs", style = MaterialTheme.typography.titleMedium)
         Spacer(modifier = Modifier.height(8.dp))
 
-        Card(modifier = Modifier.fillMaxWidth()) {
+        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -374,7 +369,7 @@ fun SettingsScreen(
                         toolsTabPinned = !toolsTabPinned
                         Settings.setToolsTabPinned(context, toolsTabPinned)
                     }
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Pin Dev tab", style = MaterialTheme.typography.bodyLarge)
@@ -393,15 +388,15 @@ fun SettingsScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
-        Card(modifier = Modifier.fillMaxWidth()) {
+        Spacer(modifier = Modifier.height(8.dp))
+        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
             Column(modifier = Modifier.padding(vertical = 8.dp)) {
                 Text("Left tab", style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp))
                 Text("Bottom bar left slot. Browse stays middle/default, Clean unchanged." +
                     if (rootEnabled) " Root is on — Terminal or Dual Pane suits root work." else "",
                     style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(horizontal = 16.dp))
+                    modifier = Modifier.padding(horizontal = 12.dp))
                 ThemeModeRow("Recent", "Latest files (default, best non-root)",
                     leftTab == LeftTab.RECENT) {
                     leftTab = LeftTab.RECENT; Settings.setLeftTab(context, leftTab) }
@@ -416,11 +411,11 @@ fun SettingsScreen(
                     leftTab = LeftTab.ROOT; Settings.setLeftTab(context, leftTab) }
             }
         }
-        Spacer(modifier = Modifier.height(12.dp))
-        Card(modifier = Modifier.fillMaxWidth()) {
+        Spacer(modifier = Modifier.height(8.dp))
+        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
             Column(modifier = Modifier.padding(vertical = 8.dp)) {
                 Text("Dual Pane start", style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp))
                 ThemeModeRow("Internal storage", "Both panes start in Internal (default)",
                     dualStart == DualStart.INTERNAL) {
                     dualStart = DualStart.INTERNAL; Settings.setDualStart(context, dualStart) }
@@ -433,11 +428,11 @@ fun SettingsScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(10.dp))
         Text("Terminal / ADB", style = MaterialTheme.typography.titleMedium)
         Spacer(modifier = Modifier.height(8.dp))
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp)) {
+        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+            Column(modifier = Modifier.padding(12.dp)) {
                 Text(
                     if (adbPaired) "adb: paired (remembered)" else "adb: not paired",
                     style = MaterialTheme.typography.bodyLarge
@@ -578,18 +573,18 @@ fun SettingsScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(10.dp))
         Text("Root", style = MaterialTheme.typography.titleMedium)
         Spacer(modifier = Modifier.height(8.dp))
 
-        Card(modifier = Modifier.fillMaxWidth()) {
+        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
             Column(modifier = Modifier.padding(vertical = 4.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { setRoot(!rootEnabled) }
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Root access", style = MaterialTheme.typography.bodyLarge)
@@ -610,24 +605,24 @@ fun SettingsScreen(
                         message,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                     )
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(10.dp))
         Text("Recycle Bin", style = MaterialTheme.typography.titleMedium)
         Spacer(modifier = Modifier.height(8.dp))
-        Card(modifier = Modifier.fillMaxWidth()) {
+        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
             Column(modifier = Modifier.padding(vertical = 8.dp)) {
                 Text("Keep deleted items for", style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp))
                 Text("Countdowns recompute at once. Auto-delete applies " +
                     "from the next app start — restore anything older " +
                     "than the new choice that you want to keep.",
                     style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(horizontal = 16.dp))
+                    modifier = Modifier.padding(horizontal = 12.dp))
                 listOf(7, 15, 30).forEach { days ->
                     ThemeModeRow(
                         "$days days",
@@ -641,11 +636,11 @@ fun SettingsScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(10.dp))
         Text("About", style = MaterialTheme.typography.titleMedium)
         Spacer(modifier = Modifier.height(8.dp))
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp)) {
+        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+            Column(modifier = Modifier.padding(12.dp)) {
                 Text("Files 1.5.31", style = MaterialTheme.typography.bodyLarge)
                 Text(
                     "com.hizvoice.filemanger — open-source file manager by Hizvoice",
@@ -670,7 +665,7 @@ fun SettingsScreen(
                         "and libtorrent (BSD) also included.",
                     style = MaterialTheme.typography.bodySmall
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
@@ -741,7 +736,7 @@ fun SettingsScreen(
                             }
                         }
                     }
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
                     if (downloadedApk == null) {
                         Button(
                             onClick = { downloadUpdate() },
@@ -759,7 +754,7 @@ fun SettingsScreen(
                     }
                 }
                 if (updateDownloading) {
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
                     val progress = updateProgress
                     if (progress != null) {
                         LinearProgressIndicator(
@@ -779,6 +774,8 @@ fun SettingsScreen(
     }
 }
 
+/** V1.5.31 choice row: word pill (filled = selected) +
+ *  compact supporting text. No radio buttons/cards. */
 @Composable
 private fun ThemeModeRow(
     label: String,
@@ -788,50 +785,21 @@ private fun ThemeModeRow(
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onClick() }
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .padding(horizontal = 12.dp, vertical = 3.dp)
     ) {
-        RadioButton(selected = selected, onClick = onClick)
-        Column(modifier = Modifier.padding(start = 8.dp)) {
-            Text(label, style = MaterialTheme.typography.bodyLarge)
-            Text(supporting, style = MaterialTheme.typography.bodySmall)
-        }
-    }
-}
-
-@Composable
-private fun ThemePreviewCard(
-    label: String, supporting: String, selected: Boolean,
-    modifier: Modifier, backdrop: List<Color>, card: Color,
-    accent: Color, onClick: () -> Unit
-) {
-    val shape = RoundedCornerShape(22.dp)
-    Column(
-        modifier = modifier.clip(shape)
-            .background(Brush.linearGradient(backdrop))
-            .border(if (selected) 2.dp else 1.dp,
-                if (selected) accent else Color.White.copy(alpha = 0.45f), shape)
-            .clickable { onClick() }.padding(12.dp)
-    ) {
-        Box(Modifier.fillMaxWidth().height(34.dp).clip(RoundedCornerShape(14.dp))
-            .background(card)
-            .border(1.dp, Color.White.copy(alpha = 0.65f), RoundedCornerShape(14.dp))) {
-            Box(Modifier.padding(8.dp).size(width = 44.dp, height = 8.dp)
-                .clip(RoundedCornerShape(50)).background(accent))
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(label, style = MaterialTheme.typography.bodyMedium)
-                Text(supporting, style = MaterialTheme.typography.bodySmall)
-            }
-            if (selected) Text("✓", color = accent, style = MaterialTheme.typography.titleMedium)
-        }
-        Spacer(Modifier.height(8.dp))
-        Box(Modifier.fillMaxWidth().height(22.dp).clip(RoundedCornerShape(50))
-            .background(card)
-            .border(1.dp, Color.White.copy(alpha = 0.55f), RoundedCornerShape(50)))
+        PillButton(
+            label = if (selected) "$label \u2713" else label,
+            filled = selected,
+            onClick = onClick
+        )
+        Text(
+            supporting,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f)
+        )
     }
 }
