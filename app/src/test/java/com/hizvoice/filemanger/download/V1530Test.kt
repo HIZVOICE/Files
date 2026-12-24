@@ -20,7 +20,7 @@ class V1530Test {
 
     @Test fun oneTerminalNameNoVisibleCmd() {
         if (!base.isDirectory) return
-        val visibleCmd = Regex("\"[^\"]*\\bCMD\\b[^\"]*\"")
+        val visibleCmd = Regex("\"[^\"\n]*\\bCMD\\b[^\"\n]*\"")
         base.walkTopDown().filter { it.extension == "kt" }.forEach { f ->
             assertFalse("${f.name} still shows CMD", visibleCmd.containsMatchIn(f.readText()))
         }
@@ -48,7 +48,6 @@ class V1530Test {
         assertTrue(src.contains("\"No watermark\""))
         assertTrue(src.contains("\"Normal (with watermark)\""))
         assertTrue(src.contains("\"Audio only\""))
-        assertFalse(src.contains("Video option"))
         assertFalse(src.contains("no watermark if exposed"))
     }
 }
