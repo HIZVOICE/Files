@@ -70,7 +70,7 @@ private val cleanTools = listOf(
     CleanTool(CleanToolKind.SMART, "Smart Cleaner", "Duplicates, big & watched files", Icons.Filled.AutoAwesome),
     CleanTool(CleanToolKind.JUNK, "Junk files", "Cache & temporary files", Icons.Filled.CleaningServices),
     CleanTool(CleanToolKind.DUPLICATES, "Duplicates", "Same file, many places", Icons.Filled.ContentCopy),
-    CleanTool(CleanToolKind.TRASH, "Trash", "Deleted files, 30 days", Icons.Filled.RestoreFromTrash),
+    CleanTool(CleanToolKind.TRASH, "Trash", "Deleted files", Icons.Filled.RestoreFromTrash),
     CleanTool(CleanToolKind.GROUP, "Group files", "Tidy scattered files", Icons.Filled.Folder)
 )
 
@@ -214,8 +214,8 @@ fun CleanScreen(
                 rowTools.forEach { tool ->
                     CleanTile(
                         tool = tool,
-                        subtitle = if (tool.kind == CleanToolKind.TRASH && trashSize > 0) {
-                            "${FileEntry.formatSize(trashSize)} · 30 days"
+                        subtitle = if (tool.kind == CleanToolKind.TRASH) {
+                            "${FileEntry.formatSize(trashSize)} · ${Settings.trashRetentionDays(context)} days"
                         } else tool.subtitle,
                         modifier = Modifier.weight(1f)
                     ) {

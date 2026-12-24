@@ -163,6 +163,54 @@ object Settings {
     private const val KEY_DUAL_START = "dual_start"
     private const val KEY_DUAL_DIR_A = "dual_dir_a"
     private const val KEY_DUAL_DIR_B = "dual_dir_b"
+    private const val KEY_AUTO_UPDATE = "auto_update_check"
+    private const val KEY_LAST_UPDATE_CHECK = "last_update_check_ms"
+    private const val KEY_TRASH_RETENTION = "trash_retention_days"
+    private const val KEY_TRASH_MIGRATED = "v1529_trash_migrated"
+
+    /** V1.5.29 update settings: auto-check on app start
+     *  (throttled, GitHub Releases) + manual Check now. */
+    fun autoUpdateCheck(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_AUTO_UPDATE, true)
+    fun setAutoUpdateCheck(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_AUTO_UPDATE, enabled).apply()
+    }
+    fun lastUpdateCheckMs(context: Context): Long =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getLong(KEY_LAST_UPDATE_CHECK, 0L)
+    fun setLastUpdateCheckMs(context: Context, ms: Long) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putLong(KEY_LAST_UPDATE_CHECK, ms).apply()
+    }
+    /** Auto-check at most every 12h; manual check always runs. */
+    fun autoUpdateDue(context: Context, nowMs: Long): Boolean =
+        autoUpdateCheck(context) &&
+            nowMs - lastUpdateCheckMs(context) >= 12L * 60 * 60 * 1000
+
+    /** V1.5.29 Recycle Bin retention: 7/15/30, default 15
+     *  (was fixed 30; existing items are kept on migration,
+     *  countdown recomputes, purge applies from next start). */
+    fun trashRetentionDays(context: Context): Int =
+        TrashRetention.normalize(
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getInt(KEY_TRASH_RETENTION, TrashRetention.DEFAULT_DAYS)
+        )
+    fun setTrashRetentionDays(context: Context, days: Int) {
+        val normalized = TrashRetention.normalize(days)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putInt(KEY_TRASH_RETENTION, normalized).apply()
+        TrashRepository.configureRetention(normalized)
+    }
+    /** True once: first V1.5.29 start keeps existing trash
+     *  (no surprise purge under the new 15-day default). */
+    fun consumeTrashMigrationGrace(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_TRASH_MIGRATED, false)) return false
+        prefs.edit().putBoolean(KEY_TRASH_MIGRATED, true).apply()
+        return true
+    }
 
     /** V1.5.17 option-menu style; PILL unless RADIAL was chosen. */
     fun menuStyle(context: Context): MenuStyle =

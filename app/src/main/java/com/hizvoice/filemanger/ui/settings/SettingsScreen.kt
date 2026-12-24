@@ -103,10 +103,15 @@ fun SettingsScreen(
     var updateDownloading by remember { mutableStateOf(false) }
     var updateProgress by remember { mutableStateOf<Float?>(null) }
     var downloadedApk by remember { mutableStateOf<File?>(null) }
+    var autoUpdate by remember { mutableStateOf(Settings.autoUpdateCheck(context)) }
+    var trashRetention by remember {
+        mutableStateOf(Settings.trashRetentionDays(context))
+    }
 
     fun checkForUpdates() {
         if (updateChecking || updateDownloading) return
         updateChecking = true
+        Settings.setLastUpdateCheckMs(context, System.currentTimeMillis())
         updateMessage = "Checking GitHub Releases…"
         updateAvailable = null
         downloadedApk = null
@@ -618,11 +623,36 @@ fun SettingsScreen(
         }
 
         Spacer(modifier = Modifier.height(16.dp))
+        Text("Recycle Bin", style = MaterialTheme.typography.titleMedium)
+        Spacer(modifier = Modifier.height(8.dp))
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(vertical = 8.dp)) {
+                Text("Keep deleted items for", style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                Text("Countdowns recompute at once. Auto-delete applies " +
+                    "from the next app start — restore anything older " +
+                    "than the new choice that you want to keep.",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 16.dp))
+                listOf(7, 15, 30).forEach { days ->
+                    ThemeModeRow(
+                        "$days days",
+                        if (days == 15) "Default" else "Deleted items auto-delete after $days days",
+                        trashRetention == days
+                    ) {
+                        trashRetention = days
+                        Settings.setTrashRetentionDays(context, days)
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
         Text("About", style = MaterialTheme.typography.titleMedium)
         Spacer(modifier = Modifier.height(8.dp))
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp)) {
-                Text("Files 1.5.28", style = MaterialTheme.typography.bodyLarge)
+                Text("Files 1.5.29", style = MaterialTheme.typography.bodyLarge)
                 Text(
                     "com.hizvoice.filemanger — open-source file manager by Hizvoice",
                     style = MaterialTheme.typography.bodySmall
@@ -647,11 +677,35 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall
                 )
                 Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                        .clickable {
+                            autoUpdate = !autoUpdate
+                            Settings.setAutoUpdateCheck(context, autoUpdate)
+                        }
+                        .padding(vertical = 8.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Check for updates automatically",
+                            style = MaterialTheme.typography.bodyLarge)
+                        Text("On app start, at most every 12 hours, " +
+                            "from GitHub Releases. Off = manual only.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(
+                        checked = autoUpdate,
+                        onCheckedChange = {
+                            autoUpdate = it
+                            Settings.setAutoUpdateCheck(context, it)
+                        }
+                    )
+                }
                 OutlinedButton(
                     onClick = { checkForUpdates() },
                     enabled = !updateChecking && !updateDownloading
                 ) {
-                    Text(if (updateChecking) "Checking…" else "Check for updates")
+                    Text(if (updateChecking) "Checking…" else "Check now")
                 }
                 updateMessage?.let { message ->
                     Spacer(modifier = Modifier.height(8.dp))

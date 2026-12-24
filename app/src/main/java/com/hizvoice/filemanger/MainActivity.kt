@@ -34,7 +34,7 @@ class MainActivity : FragmentActivity() {
     private fun handleShareIntent(intent: Intent?) {
         if (intent?.action != Intent.ACTION_SEND) return
         val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
-        val url = Regex("""https?://[^\\s]+""").find(text)?.value ?: return
+        val url = com.hizvoice.filemanger.download.LinkExtractor.firstUrl(text) ?: return
         getSharedPreferences("files_downloads", MODE_PRIVATE).edit().putString("pending_url", url).apply()
         openDownloadsRequest = System.nanoTime()
     }

@@ -11,9 +11,9 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
 import com.hizvoice.filemanger.MainActivity
 import com.hizvoice.filemanger.data.FileRepository
+import com.hizvoice.filemanger.system.ForegroundAnchor
 import java.io.File
 
 /**
@@ -34,7 +34,21 @@ class HttpShareService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        // V1.5.29 FIRST, before any server work (Android 17
+        // ForegroundServiceDidNotStartInTime crash class).
+        ForegroundAnchor.startNow(
+            this, NOTIFICATION_ID, CHANNEL_ID, "Wi-Fi share",
+            "Files Wi-Fi share is running"
+        )
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        ForegroundAnchor.startNow(
+            this, NOTIFICATION_ID, CHANNEL_ID, "Wi-Fi share",
+            "Files Wi-Fi share is running"
+        )
         when (intent?.action) {
             ACTION_STOP -> {
                 HttpShareServer.stop()
@@ -43,9 +57,6 @@ class HttpShareService : Service() {
                 return START_NOT_STICKY
             }
             else -> {
-                // Foreground first (startForegroundService deadline),
-                // then bind the server and refresh the address.
-                startForegroundCompat(buildNotification(null))
                 val rootPath = intent?.getStringExtra(EXTRA_ROOT)
                 val root = if (rootPath.isNullOrBlank()) {
                     FileRepository.internalStorageRoot()
@@ -72,15 +83,10 @@ class HttpShareService : Service() {
         super.onDestroy()
     }
 
-    private fun startForegroundCompat(notification: Notification) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID, notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        HttpShareServer.stop()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private fun buildNotification(address: String?): Notification {
@@ -97,7 +103,7 @@ class HttpShareService : Service() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val stopIntent = PendingIntent.getService(
+        val stopIntent = PendingIntent.getForegroundService(
             this, 1,
             Intent(this, HttpShareService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -131,15 +137,16 @@ class HttpShareService : Service() {
          * gated by [pin] when non-blank. Read the live address back
          * from HttpShareServer.address() once running.
          */
-        fun start(context: Context, rootPath: String, pin: String?) {
+        fun start(context: Context, rootPath: String, pin: String?): Boolean {
             val intent = Intent(context, HttpShareService::class.java)
                 .putExtra(EXTRA_ROOT, rootPath)
             if (!pin.isNullOrBlank()) intent.putExtra(EXTRA_PIN, pin)
-            ContextCompat.startForegroundService(context, intent)
+            return ForegroundAnchor.startSafely(context, intent)
         }
 
         fun stop(context: Context) {
-            context.startService(
+            ForegroundAnchor.stopSafely(
+                context,
                 Intent(context, HttpShareService::class.java).setAction(ACTION_STOP)
             )
         }

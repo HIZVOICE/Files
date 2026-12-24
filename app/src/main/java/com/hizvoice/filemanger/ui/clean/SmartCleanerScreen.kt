@@ -79,7 +79,7 @@ import java.io.File
  * House rule: suggestions only — NOTHING is pre-checked and
  * nothing is deleted automatically. The user ticks items (or
  * Select all per category) and confirms; removal goes to the
- * Trash (30 days), never straight to permanent delete.
+ * Trash (retention in Settings), never straight to permanent delete.
  * keep=true items (e.g. the copy a duplicate set keeps) are
  * shown for context with a Keep badge and can never be
  * selected, including by drag-select.
@@ -433,7 +433,7 @@ fun SmartCleanerScreen(
                             Text(
                                 "Move ${checked.size} item(s) " +
                                     "(${FileEntry.formatSize(selectedSize)}) " +
-                                    "to the Trash? They stay there for 30 days " +
+                                    "to the Trash? They stay there for ${Settings.trashRetentionDays(context)} days " +
                                     "and can be restored."
                             )
                         },

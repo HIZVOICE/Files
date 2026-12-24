@@ -11,9 +11,9 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
 import com.hizvoice.filemanger.MainActivity
 import com.hizvoice.filemanger.network.NetworkPaths
+import com.hizvoice.filemanger.system.ForegroundAnchor
 
 /**
  * Download foreground service (V1.2.0).
@@ -44,6 +44,12 @@ class DownloadService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        // V1.5.29 FIRST: queue IO (init) used to run before
+        // startForeground — same Android 17 crash class.
+        ForegroundAnchor.startNow(
+            this, NOTIFICATION_ID, CHANNEL_ID, "Downloads", "Downloads"
+        )
+        foreground = true
         FilesDownloads.init(this)
         FilesDownloads.stateListener = listener
     }
@@ -52,7 +58,9 @@ class DownloadService : Service() {
         // Foreground first, whatever the action: ensureRunning uses
         // startForegroundService, which obliges a prompt
         // startForeground even if we then stop immediately.
-        startForegroundCompat(buildNotification())
+        ForegroundAnchor.startNow(
+            this, NOTIFICATION_ID, CHANNEL_ID, "Downloads", "Downloads"
+        )
         foreground = true
         when (intent?.action) {
             ACTION_PAUSE_ALL -> FilesDownloads.pauseAll()
@@ -91,15 +99,12 @@ class DownloadService : Service() {
         manager?.notify(NOTIFICATION_ID, buildNotification())
     }
 
-    private fun startForegroundCompat(notification: Notification) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID, notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // dataSync budget exhausted: pause honestly, stop cleanly.
+        FilesDownloads.pauseAll()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        foreground = false
+        stopSelf()
     }
 
     private fun buildNotification(): Notification {
@@ -148,12 +153,12 @@ class DownloadService : Service() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val pauseIntent = PendingIntent.getService(
+        val pauseIntent = PendingIntent.getForegroundService(
             this, 1,
             Intent(this, DownloadService::class.java).setAction(ACTION_PAUSE_ALL),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val cancelIntent = PendingIntent.getService(
+        val cancelIntent = PendingIntent.getForegroundService(
             this, 2,
             Intent(this, DownloadService::class.java).setAction(ACTION_CANCEL_ALL),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -187,13 +192,9 @@ class DownloadService : Service() {
          * Android refused the foreground-service start (e.g. called
          * from the background) — downloads still proceed in-process.
          */
-        fun ensureRunning(context: Context): Boolean = try {
-            ContextCompat.startForegroundService(
+        fun ensureRunning(context: Context): Boolean =
+            ForegroundAnchor.startSafely(
                 context, Intent(context, DownloadService::class.java)
             )
-            true
-        } catch (_: Exception) {
-            false
-        }
     }
 }

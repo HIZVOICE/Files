@@ -11,8 +11,8 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
 import com.hizvoice.filemanger.MainActivity
+import com.hizvoice.filemanger.system.ForegroundAnchor
 
 /**
  * Background-task foreground service (V1.2.0).
@@ -46,15 +46,26 @@ class TaskService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        // V1.5.29 FIRST, before anything: Android 17 killed the
+        // app (ForegroundServiceDidNotStartInTime) when this
+        // waited for onStartCommand behind a busy main thread.
+        ForegroundAnchor.startNow(
+            this, NOTIFICATION_ID,
+            TaskNotifications.PROGRESS_CHANNEL, "Background tasks", "Files"
+        )
+        foreground = true
         BackgroundTasks.stateListener = listener
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // Foreground first, whatever the action: ensureRunning and
         // the notification Cancel action both arrive via
-        // startForegroundService/PendingIntent.getService, which
+        // startForegroundService/PendingIntent.getForegroundService, which
         // obliges a prompt startForeground even if we then stop.
-        startForegroundCompat(buildNotification())
+        ForegroundAnchor.startNow(
+            this, NOTIFICATION_ID,
+            TaskNotifications.PROGRESS_CHANNEL, "Background tasks", "Files"
+        )
         foreground = true
         when (intent?.action) {
             ACTION_CANCEL -> {
@@ -97,15 +108,12 @@ class TaskService : Service() {
         manager?.notify(NOTIFICATION_ID, buildNotification())
     }
 
-    private fun startForegroundCompat(notification: Notification) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID, notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
+    /** Android 15+ dataSync time budget exhausted: stop cleanly
+     *  instead of being killed (tasks report via notifications). */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        foreground = false
+        stopSelf()
     }
 
     private fun buildNotification(): Notification {
@@ -184,13 +192,9 @@ class TaskService : Service() {
          * Android refused the foreground-service start (e.g. called
          * from the background) — the task still runs in-process.
          */
-        fun ensureRunning(context: Context): Boolean = try {
-            ContextCompat.startForegroundService(
+        fun ensureRunning(context: Context): Boolean =
+            ForegroundAnchor.startSafely(
                 context, Intent(context, TaskService::class.java)
             )
-            true
-        } catch (_: Exception) {
-            false
-        }
     }
 }

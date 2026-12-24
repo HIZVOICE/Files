@@ -5,7 +5,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /** One downloadable stream found on a page link. */
-data class ExtractOption(val label: String, val url: String, val ext: String, val audioOnly: Boolean = false)
+data class ExtractOption(val label: String, val url: String, val ext: String, val audioOnly: Boolean = false,
+    /** V1.5.29: headers captured with this stream (cookies/Referer/UA) — the download must send them or CDNs 403. */
+    val headers: DownloadHeaders = DownloadHeaders())
 data class ExtractResult(val title: String, val options: List<ExtractOption>)
 
 /**
@@ -30,6 +32,15 @@ object LinkExtractor {
         val fileExt = listOf(".mp4",".mkv",".webm",".mp3",".m4a",".apk",".zip",".pdf",".jpg",".png",".gif",".mov",".avi",".flac",".ogg",".wav",".7z",".rar",".tar",".gz",".iso",".img")
         return false && !fileExt.any { path.endsWith(it) }
     }
+    /** First http(s) URL inside shared/pasted text, trailing
+     *  sentence punctuation stripped (share sheets wrap links in
+     *  prose; a trailing ")" or "." made TikTok answer HTTP 400). */
+    fun firstUrl(text: String): String? {
+        val m = Regex("""https?://[^\s<>"]+""").find(text) ?: return null
+        var u = m.value
+        while (u.isNotEmpty() && u.last() in ".,;:!?'\")]}") u = u.dropLast(1)
+        return u.ifBlank { null }
+    }
     fun extract(url: String): ExtractResult {
         val host = URL(url).host.lowercase()
         return if (host.contains("youtube") || host.contains("youtu.be")) youtube(url) else generic(url)
@@ -45,6 +56,11 @@ object LinkExtractor {
             setRequestProperty("User-Agent", "com.google.android.youtube/19.09.37 (Linux; U; Android 11) gzip")
         }
         conn.outputStream.use { it.write(body.toString().toByteArray()) }
+        val ytHeaders = DownloadHeaders.of(
+            "User-Agent" to "com.google.android.youtube/19.09.37 (Linux; U; Android 11) gzip",
+            "Referer" to "https://www.youtube.com/watch?v=$id",
+            "Accept" to "*/*", "Accept-Language" to "en-US,en;q=0.9"
+        ).withSetCookies(conn.headerFields["Set-Cookie"] ?: emptyList())
         val json = JSONObject(conn.inputStream.bufferedReader().readText())
         val title = json.optJSONObject("videoDetails")?.optString("title")?.ifBlank { null } ?: "YouTube video"
         val sd = json.optJSONObject("streamingData") ?: throw IllegalStateException(
@@ -55,7 +71,7 @@ object LinkExtractor {
         if (muxed != null) for (i in 0 until muxed.length()) {
             val f = muxed.getJSONObject(i); val u = unescape(f.optString("url")); if (u.isBlank()) continue
             val mime = f.optString("mimeType"); val ext = DownloadNaming.extFromMime(mime) ?: "mp4"
-            opts += ExtractOption("Video ${f.optString("qualityLabel").ifBlank { f.optInt("height").toString() + "p" }}", u, ext)
+            opts += ExtractOption("Video ${f.optString("qualityLabel").ifBlank { f.optInt("height").toString() + "p" }}", u, ext, headers = ytHeaders)
         }
         val adaptive = sd.optJSONArray("adaptiveFormats")
         var bestAudio: ExtractOption? = null; var bestBitrate = -1
@@ -64,29 +80,108 @@ object LinkExtractor {
             val mime = f.optString("mimeType")
             if (mime.startsWith("audio") && f.optInt("bitrate") > bestBitrate) {
                 bestBitrate = f.optInt("bitrate")
-                bestAudio = ExtractOption("Audio only", u, DownloadNaming.extFromMime(mime) ?: "m4a", true)
+                bestAudio = ExtractOption("Audio only", u, DownloadNaming.extFromMime(mime) ?: "m4a", true, ytHeaders)
             }
         }
         bestAudio?.let { opts += it }
         if (opts.isEmpty()) throw IllegalStateException("No downloadable streams found (protected video?)")
         return ExtractResult(title, opts.distinctBy { it.label })
     }
+    /**
+     * V1.5.29 robust page fetch. Phone video: first TikTok link
+     * died "Page refused access (HTTP 400)", second extracted then
+     * the CDN 403'd the bare download. Fixes: several fetch
+     * variants (mobile UA, desktop UA, mobile UA + site Referer),
+     * cookies collected across every redirect hop (short links
+     * vm./vt.tiktok.com, fb.watch) and sent on the next hop, and
+     * the winning variant's UA + final-page Referer + cookie jar
+     * attached to every stream option for the download to carry.
+     * A variant that answers 400/403/429/5xx — or 200 with no
+     * streams — falls through to the next; the last honest error
+     * is reported, never a bare code with no context.
+     */
     private fun generic(url: String): ExtractResult {
-        var current = url; var html = ""
-        repeat(6) {
+        val host = runCatching { URL(url).host.lowercase() }.getOrDefault("")
+        val siteReferer = when {
+            host.contains("tiktok") -> "https://www.tiktok.com/"
+            host.contains("facebook") || host.contains("fb.watch") -> "https://www.facebook.com/"
+            host.contains("instagram") -> "https://www.instagram.com/"
+            host.contains("twitter") || host == "x.com" || host.endsWith(".x.com") -> "https://x.com/"
+            else -> null
+        }
+        val variants = listOf(
+            DownloadHeaders.of(
+                "User-Agent" to DownloadHeaders.MOBILE_UA,
+                "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language" to "en-US,en;q=0.9", "Referer" to siteReferer),
+            DownloadHeaders.of(
+                "User-Agent" to DownloadHeaders.DESKTOP_UA,
+                "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language" to "en-US,en;q=0.9", "Referer" to siteReferer),
+            DownloadHeaders.of(
+                "User-Agent" to DownloadHeaders.MOBILE_UA,
+                "Accept" to "*/*", "Accept-Language" to "en-US,en;q=0.9")
+        ).distinct()
+        var lastError: String? = null
+        for (variant in variants) {
+            try {
+                val page = fetchPage(url, variant)
+                val result = parsePage(page.html, page.headers)
+                if (result != null) return result
+                lastError = "No video found on that page — it may need login, be private, or use DRM streaming"
+            } catch (e: IllegalStateException) {
+                lastError = e.message
+            } catch (e: Exception) {
+                lastError = "Could not reach that page (${e.javaClass.simpleName}) — check your connection and try again"
+            }
+        }
+        throw IllegalStateException(lastError ?: "Could not extract that page link")
+    }
+
+    private class FetchedPage(val html: String, val headers: DownloadHeaders)
+
+    /** Follow redirects manually, carrying cookies hop to hop. */
+    private fun fetchPage(startUrl: String, variant: DownloadHeaders): FetchedPage {
+        var current = startUrl
+        var jar = variant
+        repeat(10) {
             val conn = (URL(current).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 15000; readTimeout = 20000; instanceFollowRedirects = false
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36")
-                setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+                jar.applyTo(this)
             }
             val code = conn.responseCode
-            if (code in 301..308) { val loc = conn.getHeaderField("Location"); conn.disconnect()
-                if (loc.isNullOrBlank()) throw IllegalStateException("Page redirect failed (HTTP $code)")
-                current = URL(URL(current), loc).toString(); return@repeat }
-            if (code != 200) throw IllegalStateException("Page refused access (HTTP $code) — login/private post?")
-            html = conn.inputStream.bufferedReader().use { it.readText().take(4_000_000) }
-            return@repeat
+            jar = jar.withSetCookies(conn.headerFields["Set-Cookie"] ?: emptyList())
+            if (code in 301..308) {
+                val loc = conn.getHeaderField("Location"); conn.disconnect()
+                if (loc.isNullOrBlank())
+                    throw IllegalStateException("Page redirect failed (HTTP $code) — try opening the link in a browser, then share it again")
+                current = URL(URL(current), loc).toString()
+                return@repeat
+            }
+            if (code != 200) {
+                conn.disconnect()
+                throw IllegalStateException(when (code) {
+                    400 -> "Page refused the request (HTTP 400) — the link may be shortened/expired; open it in TikTok/browser, copy the full link and paste again"
+                    401, 403 -> "Page refused access (HTTP $code) — login/private post, or the site is blocking this network"
+                    404, 410 -> "Page not found (HTTP $code) — the post may have been deleted"
+                    429 -> "Site is rate-limiting (HTTP 429) — wait a bit and try again"
+                    in 500..599 -> "Site error (HTTP $code) — try again later"
+                    else -> "Page refused access (HTTP $code) — login/private post?"
+                })
+            }
+            val html = conn.inputStream.bufferedReader().use { it.readText().take(4_000_000) }
+            conn.disconnect()
+            // Stream headers: same UA + cookies that fetched the
+            // page, Referer = final page URL, Accept for media.
+            val streamHeaders = jar
+                .with("Referer", current)
+                .with("Accept", "*/*")
+            return FetchedPage(html, streamHeaders)
         }
+        throw IllegalStateException("Too many redirects opening that page link")
+    }
+
+    private fun parsePage(html: String, headers: DownloadHeaders): ExtractResult? {
         val title = meta(html, "og:title") ?: meta(html, "twitter:title")
             ?: Regex("""<title[^>]*>(.*?)</title>""", RegexOption.DOT_MATCHES_ALL).find(html)?.groupValues?.get(1)?.trim()
             ?: "Download"
@@ -108,10 +203,9 @@ object LinkExtractor {
         }
         val opts = urls.map { it.trim() }.filter { it.startsWith("http") && !it.contains(".m3u8") }
             .distinct().take(6).mapIndexed { i, u ->
-                ExtractOption(if (i == 0) "Video (best / no watermark if exposed)" else "Video option ${i + 1}", u, "mp4")
+                ExtractOption(if (i == 0) "Video (best / no watermark if exposed)" else "Video option ${i + 1}", u, "mp4", headers = headers)
             }
-        if (opts.isEmpty()) throw IllegalStateException(
-            "No video found on that page — it may need login, be private, or use DRM streaming")
+        if (opts.isEmpty()) return null
         return ExtractResult(unescape(title), opts)
     }
     private fun meta(html: String, prop: String): String? {

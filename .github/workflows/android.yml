@@ -179,9 +179,11 @@ jobs:
           Files ${VERSION} — open-source Android file manager by Hizvoice.
 
           ## What's new in ${VERSION}
-          - Fix page-link download failing with no host / unable to resolve host "u002f": TikTok/Facebook/Instagram/X stream URLs embedded with \u002F escapes are now decoded correctly in all extractors.
-          - Real 7-Zip engine (7zz arm64, Igor Pavlov, LGPL-2.1+unRAR): filename/header encryption, solid blocks, ISO/WIM/CAB/DMG open/extract/test, self-extracting archives.
-          - Dual Pane MT-exact: both panes visible side-by-side in portrait, path header per pane, .. parent row, date/size rows, bottom Back / Forward / New / Swap / Up.
+          - Fix TikTok/page-link download refused by the CDN (HTTP 403) after choosing quality: the extractor now captures cookies, Referer and User-Agent from the page and redirects and carries them to the download, resume and retry.
+          - Fix page link refused with HTTP 400: several fetch variants (mobile/desktop, site Referer, short-link redirects with cookies), shared/pasted text cleaned to the real link, honest error if the site still refuses.
+          - Fix crash on Android 17 (ForegroundServiceDidNotStartInTime): background tasks/torrent, downloads, FTP and Wi-Fi share now start in the foreground immediately, before any work.
+          - Settings: automatic update check toggle (app start, GitHub Releases) plus Check now.
+          - Recycle Bin retention choice 7 / 15 / 30 days (default 15) in Settings; existing items kept, countdowns recompute.
           ## Credits and licences
           - Video/audio playback uses LibVLC 3.6.5 by the VideoLAN team (videolan.org), licensed under the GNU Lesser General Public License v2.1 (LGPL-2.1). LibVLC source: code.videolan.org/videolan/vlc
           - Bundled adb (platform-tools 34, arm64) via termux-adb-fastboot, Apache License 2.0.

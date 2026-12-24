@@ -82,7 +82,13 @@ object FilesDownloads {
         /** Stripped request URL (userinfo already removed). */
         val requestUrl: String,
         /** Basic-auth header value, memory only, never persisted. */
-        val authorization: String?
+        val authorization: String?,
+        /** V1.5.29 per-stream headers (extractor cookies/Referer/
+         *  UA). Persisted with the queue in app-private prefs so
+         *  resume/retry after a restart sends them too; cleared
+         *  when the item finishes or is cancelled. Never logged,
+         *  never shown in the UI. */
+        var headers: DownloadHeaders = DownloadHeaders()
     ) {
         @Volatile var pauseRequested = false
         @Volatile var cancelRequested = false
@@ -130,7 +136,8 @@ object FilesDownloads {
      * URL still gets an item, already FAILED with the reason, so
      * the UI can show what happened.
      */
-    fun enqueue(context: Context, url: String, suggestedName: String? = null): String {
+    fun enqueue(context: Context, url: String, suggestedName: String? = null,
+                headers: DownloadHeaders = DownloadHeaders()): String {
         init(context)
         val id = UUID.randomUUID().toString()
         val stripped = stripUserInfo(url.trim())
@@ -153,7 +160,13 @@ object FilesDownloads {
                     error = validationError
                 ),
                 requestUrl = stripped.url,
-                authorization = stripped.authorization
+                authorization = stripped.authorization,
+                // Bare direct links still go out browser-like
+                // (the old "Files (Android)" UA drew CDN 403s);
+                // extracted streams keep their captured headers.
+                headers = if (headers.isEmpty()) {
+                    DownloadHeaders.directDefaults(originReferer(stripped.url))
+                } else headers
             )
             records[id] = record
         }
@@ -225,6 +238,7 @@ object FilesDownloads {
                         doneBytes = 0L, error = null
                     )
                     future = record.future
+                    record.headers = DownloadHeaders()
                     partToDelete = partFile(record.item)
                 }
                 DownloadState.RUNNING -> {
@@ -316,10 +330,12 @@ object FilesDownloads {
 
     private fun persist() {
         val context = appContext ?: return
-        val snapshot = items()
+        val snapshot = synchronized(lock) {
+            records.values.map { it.item to it.headers }
+        }
         try {
             val array = JSONArray()
-            for (item in snapshot) {
+            for ((item, headers) in snapshot) {
                 array.put(
                     JSONObject()
                         .put("id", item.id)
@@ -331,6 +347,7 @@ object FilesDownloads {
                         .put("state", item.state.name)
                         .put("error", item.error ?: JSONObject.NULL)
                         .put("sha256", item.sha256 ?: JSONObject.NULL)
+                        .put("headers", JSONObject(headers.toMap()))
                 )
             }
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -389,7 +406,14 @@ object FilesDownloads {
                         sha256 = obj.optString("sha256").ifBlank { null }
                     ),
                     requestUrl = url,
-                    authorization = null // credentials never persisted
+                    authorization = null, // credentials never persisted
+                    headers = run {
+                        val h = obj.optJSONObject("headers")
+                        if (h == null) DownloadHeaders.directDefaults(originReferer(url))
+                        else DownloadHeaders.fromMap(
+                            h.keys().asSequence().associateWith { h.optString(it) }
+                        )
+                    }
                 )
             }
         } catch (_: Exception) {
@@ -455,6 +479,7 @@ object FilesDownloads {
 
     private fun doDownload(record: Record, generation: Int) {
         var retriedFreshAfter416 = false
+        var retriedRefused = false
         while (true) {
             val part = partFile(record.item)
             var existing = if (part.isFile) part.length() else 0L
@@ -490,7 +515,29 @@ object FilesDownloads {
             }
             if (code != 200 && code != 206) {
                 connection.disconnect()
-                fail(record, generation, httpError(code))
+                // V1.5.29: one variant retry on 400/403 — swap
+                // mobile<->desktop UA, ensure an origin Referer,
+                // keep cookies/Range exactly. Covers resume and
+                // retry too (same loop); a second refusal is
+                // reported honestly, never looped.
+                if ((code == 400 || code == 403) && !retriedRefused &&
+                    !record.cancelRequested && !record.pauseRequested
+                ) {
+                    retriedRefused = true
+                    val ua = record.headers.get("User-Agent")
+                    record.headers = record.headers
+                        .with("User-Agent",
+                            if (ua == DownloadHeaders.DESKTOP_UA)
+                                DownloadHeaders.MOBILE_UA
+                            else DownloadHeaders.DESKTOP_UA)
+                        .with("Referer",
+                            record.headers.get("Referer")
+                                ?: originReferer(record.requestUrl))
+                        .with("Accept", "*/*")
+                    changed()
+                    continue
+                }
+                fail(record, generation, httpError(code, record))
                 return
             }
 
@@ -604,7 +651,12 @@ object FilesDownloads {
             connection.useCaches = false
             connection.instanceFollowRedirects = false
             connection.requestMethod = "GET"
-            connection.setRequestProperty("User-Agent", "Files (Android)")
+            // V1.5.29: captured per-stream headers on EVERY hop
+            // (initial, redirect, resume Range, retry variant).
+            if (record.headers.isEmpty()) {
+                DownloadHeaders.directDefaults(originReferer(requestUrl))
+                    .applyTo(connection)
+            } else record.headers.applyTo(connection)
             // Identity encoding keeps Content-Length and Range honest.
             connection.setRequestProperty("Accept-Encoding", "identity")
             if (authorization != null) {
@@ -614,6 +666,12 @@ object FilesDownloads {
                 connection.setRequestProperty("Range", "bytes=$existing-")
             }
             val code = connection.responseCode
+            // Fresh cookies from any hop join the jar for the
+            // next hop and for later resume/retry.
+            val setCookies = connection.headerFields["Set-Cookie"]
+            if (!setCookies.isNullOrEmpty()) {
+                record.headers = record.headers.withSetCookies(setCookies)
+            }
             if (code == 301 || code == 302 || code == 303 ||
                 code == 307 || code == 308
             ) {
@@ -714,6 +772,7 @@ object FilesDownloads {
             abort(record, generation, cancelled = true)
             return
         }
+        record.headers = DownloadHeaders()
         val size = dest.length()
         // V1.5.27: MediaStore scan so downloads show in Recent/galleries.
         appContext?.let { ctx ->
@@ -749,6 +808,7 @@ object FilesDownloads {
 
     private fun abort(record: Record, generation: Int, cancelled: Boolean) {
         if (cancelled) {
+            record.headers = DownloadHeaders()
             try { partFile(record.item).delete() } catch (_: Exception) { }
             transition(record, generation) {
                 it.copy(
@@ -964,8 +1024,15 @@ object FilesDownloads {
         return match.groupValues[1].toLongOrNull()
     }
 
-    private fun httpError(code: Int): String = when (code) {
-        401, 403 -> "The server refused access (HTTP $code)"
+    private fun originReferer(url: String): String? = try {
+        val u = URL(url); "${u.protocol}://${u.host}/"
+    } catch (_: Exception) { null }
+
+    private fun httpError(code: Int, record: Record? = null): String = when (code) {
+        400 -> "Server refused the request (HTTP 400) — the link may have expired; paste/share the page link again for a fresh stream"
+        401, 403 -> if (record != null && !record.headers.isEmpty())
+            "CDN refused the download (HTTP $code) even with the page headers — the stream link may have expired; paste/share the page link again"
+            else "The server refused access (HTTP $code)"
         404, 410 -> "File not found on the server (HTTP $code)"
         416 -> "Server rejected the resume point (HTTP 416)"
         in 500..599 -> "Server error (HTTP $code) — try again later"

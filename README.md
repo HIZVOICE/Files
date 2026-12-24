@@ -13,6 +13,11 @@ else's app. Copy *features / ideas* only, reimplement them your way.
 - **Min SDK:** 30 (Android 11+), **Target SDK:** 35, **Compile SDK:** 35
 - **UI style:** Material 3 Expressive (dynamic colour on Android 12+)
 
+## Updates (V1.5.29)
+- TikTok/page downloads carry extractor cookies/Referer/User-Agent to the CDN (fixes HTTP 403 after quality choice); robust page fetch variants (fixes HTTP 400), honest errors, resume/retry keep headers.
+- Android 17 foreground-service crash fix: every background service (tasks/torrent, downloads, FTP, Wi-Fi share) foregrounds immediately in onCreate.
+- Settings: automatic update check toggle + Check now; Recycle Bin retention 7/15/30 days (default 15).
+
 ## Updates (V1.5.28)
 - Fix extractor \u002F URL decode (host "u002f" DNS fail).
 

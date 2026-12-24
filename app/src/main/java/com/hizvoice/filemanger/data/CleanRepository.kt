@@ -34,7 +34,7 @@ data class DuplicateGroup(
  * Safety rules: only user storage is scanned (internal + SD roots from
  * FileRepository.storageVolumes), the Trash is never a junk
  * source, nothing is deleted by the scan itself — the UI sends chosen
- * items to the Trash, so every clean is reversible for 30 days.
+ * items to the Trash, so every clean is reversible for the chosen retention (7/15/30 days).
  * Walks are capped so a huge library cannot hang the scan forever.
  */
 object CleanRepository {

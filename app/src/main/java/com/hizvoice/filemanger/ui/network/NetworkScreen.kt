@@ -367,7 +367,12 @@ fun NetworkScreen(
     }
 
     fun addDownload() {
-        val raw = downloadUrl.trim()
+        // V1.5.29: pasted share text ("Check this out https://…")
+        // yields its first clean URL; magnet/.torrent pass through.
+        val pasted = downloadUrl.trim()
+        val raw = if (TorrentEngine.isMagnet(pasted) ||
+            pasted.endsWith(".torrent", true)) pasted
+            else LinkExtractor.firstUrl(pasted) ?: pasted
         if (raw.isBlank()) {
             downloadError = "Paste a download link first."
             return
@@ -1041,7 +1046,8 @@ fun NetworkScreen(
                                     scope.launch {
                                         withContext(Dispatchers.IO) {
                                             FilesDownloads.enqueue(context, opt.url,
-                                                DownloadNaming.fileName(result.title, opt.ext))
+                                                DownloadNaming.fileName(result.title, opt.ext),
+                                                opt.headers)
                                         }
                                         refreshDownloads()
                                     }

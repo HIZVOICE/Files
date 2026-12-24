@@ -15,18 +15,18 @@ data class TrashItem(
 ) {
     val name: String get() = File(originalPath).name
     val daysLeft: Long
-        get() {
-            val ageMs = System.currentTimeMillis() - deletedAtMillis
-            val left = TrashRepository.RETENTION_DAYS - (ageMs / 86_400_000L)
-            return left.coerceAtLeast(0)
-        }
+        get() = TrashRetention.daysLeft(
+            deletedAtMillis, System.currentTimeMillis(),
+            TrashRepository.retentionDays
+        )
     val sizeText: String get() = FileEntry.formatSize(sizeBytes)
 }
 
 /**
  * Trash (V1.0): Delete moves items here instead of destroying
  * them. Items keep their original path + delete time in a small TSV
- * metadata file and auto-purge after 30 days.
+ * metadata file and auto-purge after the chosen retention
+ * (V1.5.29: 7/15/30 days in Settings, default 15).
  *
  * Storage: /storage/emulated/0/.FilesTrash (dot folder, so it stays
  * out of normal listings; FileRepository also excludes it from
@@ -37,7 +37,14 @@ data class TrashItem(
 object TrashRepository {
 
     const val TRASH_DIR_NAME = ".FilesTrash"
-    const val RETENTION_DAYS = 30L
+
+    /** Current retention; Settings configures it at app start
+     *  and on change, so countdowns everywhere recompute. */
+    @Volatile var retentionDays: Int = TrashRetention.DEFAULT_DAYS
+        private set
+    fun configureRetention(days: Int) {
+        retentionDays = TrashRetention.normalize(days)
+    }
     private const val META_FILE = "trash_meta.tsv"
 
     fun trashDir(): File = File(FileRepository.internalStorageRoot(), TRASH_DIR_NAME)
@@ -475,12 +482,26 @@ object TrashRepository {
     }
 
     /** Removes entries older than the retention window. Run on app start. */
-    fun purgeExpired(): Int {
-        val cutoff = System.currentTimeMillis() - RETENTION_DAYS * 86_400_000L
+    fun purgeExpired(nowMs: Long = System.currentTimeMillis()): Int {
+        val cutoff = nowMs - retentionDays * 86_400_000L
         val items = readMeta()
         val expired = items.filter { it.deletedAtMillis < cutoff }
         expired.forEach { it.trashedFile.deleteRecursively() }
         if (expired.isNotEmpty()) writeMeta(items.filter { it.deletedAtMillis >= cutoff })
         return expired.size
     }
+}
+
+/** V1.5.29 pure retention logic (unit-tested). */
+object TrashRetention {
+    val CHOICES = listOf(7, 15, 30)
+    const val DEFAULT_DAYS = 15
+    fun normalize(days: Int): Int =
+        if (days in CHOICES) days else DEFAULT_DAYS
+    fun daysLeft(deletedAtMs: Long, nowMs: Long, retentionDays: Int): Long {
+        val ageDays = (nowMs - deletedAtMs).coerceAtLeast(0L) / 86_400_000L
+        return (normalize(retentionDays) - ageDays).coerceAtLeast(0L)
+    }
+    fun isExpired(deletedAtMs: Long, nowMs: Long, retentionDays: Int): Boolean =
+        deletedAtMs < nowMs - normalize(retentionDays) * 86_400_000L
 }

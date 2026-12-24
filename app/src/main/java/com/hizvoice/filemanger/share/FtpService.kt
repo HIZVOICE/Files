@@ -11,9 +11,9 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
 import com.hizvoice.filemanger.MainActivity
 import com.hizvoice.filemanger.data.FileRepository
+import com.hizvoice.filemanger.system.ForegroundAnchor
 
 /**
  * FTP foreground service (V1.0).
@@ -28,7 +28,19 @@ class FtpService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        // V1.5.29 FIRST: the socket bind used to run before
+        // startForeground — same Android 17 crash class.
+        ForegroundAnchor.startNow(
+            this, NOTIFICATION_ID, CHANNEL_ID, "FTP share", "Files FTP is running"
+        )
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        ForegroundAnchor.startNow(
+            this, NOTIFICATION_ID, CHANNEL_ID, "FTP share", "Files FTP is running"
+        )
         when (intent?.action) {
             ACTION_STOP -> {
                 FtpServer.stop()
@@ -45,7 +57,8 @@ class FtpService : Service() {
                     ?: FileRepository.internalStorageRoot()
                 val ip = FtpServer.start(root)
                 val address = ip?.let { "ftp://$it:${FtpServer.PORT}" }
-                startForegroundCompat(buildNotification(address))
+                getSystemService(NotificationManager::class.java)
+                    ?.notify(NOTIFICATION_ID, buildNotification(address))
                 if (ip == null) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
@@ -55,15 +68,10 @@ class FtpService : Service() {
         }
     }
 
-    private fun startForegroundCompat(notification: Notification) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID, notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        FtpServer.stop()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private fun buildNotification(address: String?): Notification {
@@ -78,7 +86,7 @@ class FtpService : Service() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val stopIntent = PendingIntent.getService(
+        val stopIntent = PendingIntent.getForegroundService(
             this, 1,
             Intent(this, FtpService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -102,16 +110,16 @@ class FtpService : Service() {
 
         fun start(context: Context) = start(context, null)
 
-        fun start(context: Context, rootPath: String?) {
-            ContextCompat.startForegroundService(
+        fun start(context: Context, rootPath: String?): Boolean =
+            ForegroundAnchor.startSafely(
                 context,
                 Intent(context, FtpService::class.java)
                     .putExtra(EXTRA_ROOT, rootPath)
             )
-        }
 
         fun stop(context: Context) {
-            context.startService(
+            ForegroundAnchor.stopSafely(
+                context,
                 Intent(context, FtpService::class.java).setAction(ACTION_STOP)
             )
         }

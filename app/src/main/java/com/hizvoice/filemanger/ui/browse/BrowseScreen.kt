@@ -2144,8 +2144,8 @@ fun BrowseScreen(
                 Text(
                     buildString {
                         append(
-                            if (targets.size == 1) "\"${targets.first().name}\" will move to the Trash and stay there for 30 days."
-                            else "${targets.size} items will move to the Trash and stay there for 30 days."
+                            if (targets.size == 1) "\"${targets.first().name}\" will move to the Trash and stay there for ${Settings.trashRetentionDays(context)} days."
+                            else "${targets.size} items will move to the Trash and stay there for ${Settings.trashRetentionDays(context)} days."
                         )
                         if (rootTargets.isNotEmpty()) {
                             append(

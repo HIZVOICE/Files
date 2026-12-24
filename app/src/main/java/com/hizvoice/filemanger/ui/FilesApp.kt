@@ -78,6 +78,7 @@ import com.hizvoice.filemanger.ui.network.NetworkScreen
 import com.hizvoice.filemanger.ui.network.RemoteBrowserScreen
 import com.hizvoice.filemanger.data.LeftTab
 import com.hizvoice.filemanger.data.Settings
+import com.hizvoice.filemanger.data.UpdateChecker
 import com.hizvoice.filemanger.heavy.VaultMoveOutcome
 import com.hizvoice.filemanger.root.RootShell
 import com.hizvoice.filemanger.ui.editor.CodeEditorScreen
@@ -155,9 +156,14 @@ fun FilesApp(
         }
     }
 
-    // V1.0: purge Trash entries older than 30 days on app start.
+    // V1.5.29: Recycle Bin retention (7/15/30, default 15).
+    // First start after update keeps existing items (grace —
+    // countdown recomputes, nothing purged that launch); from
+    // the next start auto-purge respects the chosen days.
     LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) { TrashRepository.purgeExpired() }
+        TrashRepository.configureRetention(Settings.trashRetentionDays(context))
+        val grace = Settings.consumeTrashMigrationGrace(context)
+        if (!grace) withContext(Dispatchers.IO) { TrashRepository.purgeExpired() }
     }
 
     // V1.5.0: root mode ON = all partitions RW, no remount
@@ -282,6 +288,22 @@ fun FilesApp(
         appSnackbarHostState.currentSnackbarData?.dismiss()
         toastJob = appScope.launch {
             appSnackbarHostState.showSnackbar(message)
+        }
+    }
+    // V1.5.29 auto update check: once per start, throttled to
+    // 12h, only when the Settings toggle is on. Silent when up
+    // to date/offline; a toast points to Settings to update.
+    LaunchedEffect(Unit) {
+        if (!Settings.autoUpdateDue(context, System.currentTimeMillis())) {
+            return@LaunchedEffect
+        }
+        Settings.setLastUpdateCheckMs(context, System.currentTimeMillis())
+        val result = UpdateChecker.check(context)
+        if (result is UpdateChecker.Result.Available) {
+            showSingleToast(
+                "Files ${result.info.version} is available — " +
+                    "Settings → About → Check now to update"
+            )
         }
     }
     var openStructuredFile by remember { mutableStateOf<File?>(null) }

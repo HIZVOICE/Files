@@ -501,7 +501,7 @@ fun TrashScreen(
     ) {
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
             Text(
-                "Deleted items stay here for 30 days, then are removed for good.",
+                "Deleted items stay here for ${Settings.trashRetentionDays(context)} days (Settings → Recycle Bin), then are removed for good.",
                 style = MaterialTheme.typography.bodyMedium
             )
             Spacer(modifier = Modifier.height(8.dp))
@@ -934,7 +934,7 @@ fun JunkScreen(
             } else {
                 val selectedSize = items.filter { checked.contains(it.file) }.sumOf { it.sizeBytes }
                 Text(
-                    "Selected: ${FileEntry.formatSize(selectedSize)} · cleaned items go to the Trash (30 days).",
+                    "Selected: ${FileEntry.formatSize(selectedSize)} · cleaned items go to the Trash (${Settings.trashRetentionDays(context)} days).",
                     style = MaterialTheme.typography.bodyMedium
                 )
                 message?.let {
