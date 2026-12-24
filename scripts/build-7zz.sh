@@ -18,13 +18,13 @@ cd "$WORK/7zip"
 git rev-parse HEAD
 # Alone2: full 7zz (7z/zip/iso/wim/cab/dmg/rar/...), clang, no asm
 make -j"$(nproc)" -C CPP/7zip/Bundles/Alone2 -f ../../cmpl_clang.mak \
-  CROSS_COMPILE=aarch64-linux-android26- IS_ARM64=1 MY_ARCH=-march=armv8-a
+  CROSS_COMPILE=aarch64-linux-android26- IS_ARM64=1 MY_ARCH=-march=armv8-a LIB2=
 # SFXCon: console self-extract module for -sfx
 make -j"$(nproc)" -C CPP/7zip/Bundles/SFXCon -f makefile.gcc \
-  CROSS_COMPILE=aarch64-linux-android26- IS_ARM64=1 MY_ARCH=-march=armv8-a \
+  CROSS_COMPILE=aarch64-linux-android26- IS_ARM64=1 MY_ARCH=-march=armv8-a LIB2= \
   CC=aarch64-linux-android26-clang CXX=aarch64-linux-android26-clang++ || \
 make -j"$(nproc)" -C CPP/7zip/Bundles/SFXCon -f ../../cmpl_clang.mak \
-  CROSS_COMPILE=aarch64-linux-android26- IS_ARM64=1 MY_ARCH=-march=armv8-a
+  CROSS_COMPILE=aarch64-linux-android26- IS_ARM64=1 MY_ARCH=-march=armv8-a LIB2=
 DEST="$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
 mkdir -p "$DEST"
 find CPP/7zip/Bundles/Alone2 -name 7zz -type f
