@@ -91,6 +91,12 @@
             android:name=".ui.share.CopyPathReceiver"
             android:exported="false" />
 
+        <!-- V1.5.30 Shevery-style adb pairing: shade RemoteInput
+             code entry + cancel, own PendingIntents only. -->
+        <receiver
+            android:name=".ui.terminal.AdbPairReceiver"
+            android:exported="false" />
+
         <!-- Per-file Share: content:// URIs for ACTION_SEND (system sheet,
              incl. Quick Share when available). -->
         <provider

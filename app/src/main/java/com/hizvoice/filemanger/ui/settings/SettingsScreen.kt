@@ -50,6 +50,9 @@ import com.hizvoice.filemanger.data.MenuStyle
 import com.hizvoice.filemanger.data.ThemeMode
 import com.hizvoice.filemanger.root.RootShell
 import com.hizvoice.filemanger.ui.terminal.AdbManager
+import com.hizvoice.filemanger.ui.terminal.AdbPairNotification
+import com.hizvoice.filemanger.ui.components.PillButton
+import com.hizvoice.filemanger.tasks.rememberNotificationGate
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,6 +80,7 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val withNotificationPermission = rememberNotificationGate()
     var showHidden by remember { mutableStateOf(Settings.showHidden(context)) }
     // V1.0.3: root mode — enabling runs the su grant check first;
     // the toggle only sticks when root actually answers uid=0.
@@ -493,6 +497,36 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall
                 )
                 Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    "Easiest: tap Pair from notification, open the pairing " +
+                        "dialog, pull down the shade and type the 6-digit " +
+                        "code in the Files notification — no app switching. " +
+                        "The fields below are the fallback.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                PillButton(
+                    label = "Pair from notification",
+                    filled = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        withNotificationPermission {
+                            AdbPairNotification.show(context)
+                            adbMessage = "Notification shown — open Wireless " +
+                                "debugging pairing, pull down the shade, " +
+                                "type the code in the Files notification."
+                            // Find the pairing port in the background
+                            // so only the code is needed.
+                            AdbManager.discoverPairingPort(context) { port ->
+                                if (port != null) {
+                                    adbPairPort = port.toString()
+                                    AdbPairNotification.show(context)
+                                }
+                            }
+                        }
+                    }
+                )
+                Spacer(modifier = Modifier.height(8.dp))
                 OutlinedTextField(
                     adbPairPort, { adbPairPort = it.filter { c -> c.isDigit() } },
                     label = { Text("Pairing port only (e.g. 37123)") },
@@ -505,8 +539,10 @@ fun SettingsScreen(
                     singleLine = true, modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(modifier = Modifier.height(8.dp))
-                Row {
-                    Button(
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PillButton(
+                        label = "Pair",
+                        filled = true,
                         enabled = !adbBusy && adbPairPort.isNotBlank() &&
                             adbPairCode.length == 6,
                         onClick = {
@@ -527,9 +563,9 @@ fun SettingsScreen(
                                 adbBusy = false
                             }
                         }
-                    ) { Text("Pair") }
-                    Spacer(modifier = Modifier.padding(horizontal = 4.dp))
-                    OutlinedButton(
+                    )
+                    PillButton(
+                        label = "Connect now",
                         enabled = !adbBusy && adbPaired,
                         onClick = {
                             adbMessage = "Connecting…"
@@ -537,9 +573,10 @@ fun SettingsScreen(
                                 adbMessage = it
                             }
                         }
-                    ) { Text("Connect now") }
-                    Spacer(modifier = Modifier.padding(horizontal = 4.dp))
-                    OutlinedButton(
+                    )
+                    PillButton(
+                        label = "Forget",
+                        destructive = true,
                         enabled = !adbBusy && adbPaired,
                         onClick = {
                             adbBusy = true
@@ -552,7 +589,7 @@ fun SettingsScreen(
                                 adbBusy = false
                             }
                         }
-                    ) { Text("Forget") }
+                    )
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

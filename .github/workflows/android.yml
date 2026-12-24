@@ -182,6 +182,7 @@ jobs:
           - Fix status bar text/icons overlapping the app title (worst on the black Terminal and Dev screens): one root status-bar inset now lifts every screen - Browse, Recent, Clean, Terminal, Dev, player, Vault, Settings, dual pane and sheets.
           - One name everywhere: Terminal. The bottom tab, Dev tile, Terminal here and Settings Terminal / ADB all say Terminal - no CMD label left.
           - Every plain Android dialog is now a Files word-pill sheet rising from the bottom (thumb zone), themed to match Files Classic / Liquid Glass.
+          - Terminal adb pairing from the notification shade: tap Pair from notification in Settings Terminal / ADB, open the Wireless debugging pairing dialog, pull down the shade and type the 6-digit code in the Files notification - no app switching. Pairing port is found automatically; the in-app fields stay as fallback.
           - Extractor download choices say exactly what they are: No watermark, Normal (with watermark where that is the stream), Normal with quality, Audio only.
           ## Credits and licences
           - Video/audio playback uses LibVLC 3.6.5 by the VideoLAN team (videolan.org), licensed under the GNU Lesser General Public License v2.1 (LGPL-2.1). LibVLC source: code.videolan.org/videolan/vlc

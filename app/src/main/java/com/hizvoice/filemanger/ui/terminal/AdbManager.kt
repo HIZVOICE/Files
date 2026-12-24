@@ -94,6 +94,54 @@ object AdbManager {
             it.contains("\tdevice") || it.endsWith(" device")
         }
 
+    /** Last mDNS-discovered pairing port (shade code entry). */
+    fun pairingPort(context: Context): Int? =
+        prefs(context).getInt("pairing_port", 0).takeIf { it in 1..65535 }
+
+    fun setPairingPort(context: Context, port: Int) {
+        prefs(context).edit().putInt("pairing_port", port).apply()
+    }
+
+    /**
+     * V1.5.30: discover the pairing port via mDNS
+     * (_adb-tls-pairing._tcp, advertised only while the
+     * "Pair device with pairing code" dialog is open), so the
+     * shade notification only needs the 6-digit code. Callback
+     * on main with the port, or null on timeout/failure.
+     */
+    fun discoverPairingPort(context: Context, onResult: (Int?) -> Unit) {
+        val app = context.applicationContext
+        val nsd = app.getSystemService(NsdManager::class.java)
+        if (nsd == null) { onResult(null); return }
+        var done = false
+        lateinit var listener: NsdManager.DiscoveryListener
+        fun finish(port: Int?) {
+            if (done) return; done = true
+            try { nsd.stopServiceDiscovery(listener) } catch (_: Exception) {}
+            if (port != null) setPairingPort(app, port)
+            android.os.Handler(android.os.Looper.getMainLooper()).post { onResult(port) }
+        }
+        listener = object : NsdManager.DiscoveryListener {
+            override fun onDiscoveryStarted(t: String) {}
+            override fun onDiscoveryStopped(t: String) {}
+            override fun onStartDiscoveryFailed(t: String, e: Int) = finish(null)
+            override fun onStopDiscoveryFailed(t: String, e: Int) {}
+            override fun onServiceLost(s: NsdServiceInfo) {}
+            override fun onServiceFound(service: NsdServiceInfo) {
+                nsd.resolveService(service, object : NsdManager.ResolveListener {
+                    override fun onResolveFailed(s: NsdServiceInfo, e: Int) {}
+                    override fun onServiceResolved(s: NsdServiceInfo) = finish(s.port)
+                })
+            }
+        }
+        try {
+            nsd.discoverServices("_adb-tls-pairing._tcp", NsdManager.PROTOCOL_DNS_SD, listener)
+        } catch (_: Exception) { finish(null); return }
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+            { finish(null) }, 12000
+        )
+    }
+
     fun forget(context: Context) {
         run(context, "kill-server", timeoutSec = 5)
         File(homeDir(context), ".android").deleteRecursively()

@@ -3,6 +3,7 @@ package com.hizvoice.filemanger.download
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
+import com.hizvoice.filemanger.ui.terminal.AdbPairNotification
 
 /** V1.5.30 gates: status-bar inset at root, one Terminal name,
  *  no plain AlertDialog anywhere, explicit extractor labels. */
@@ -49,5 +50,15 @@ class V1530Test {
         assertTrue(src.contains("\"Normal (with watermark)\""))
         assertTrue(src.contains("\"Audio only\""))
         assertFalse(src.contains("no watermark if exposed"))
+    }
+
+    @Test fun shadePairingInputParsing() {
+        assertEquals(null to "123456", AdbPairNotification.parseInput("123456"))
+        assertEquals(37123 to "123456", AdbPairNotification.parseInput("37123 123456"))
+        assertEquals(37123 to "123456", AdbPairNotification.parseInput("port 37123 code 123456"))
+        assertNull(AdbPairNotification.parseInput("12345"))
+        assertNull(AdbPairNotification.parseInput(""))
+        assertNull(AdbPairNotification.parseInput(null))
+        assertNull(AdbPairNotification.parseInput("99999 123456"))
     }
 }
