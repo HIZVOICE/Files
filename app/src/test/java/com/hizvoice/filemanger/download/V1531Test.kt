@@ -1,0 +1,46 @@
+package com.hizvoice.filemanger.download
+
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.File
+
+/** V1.5.31 gates: raised transparent transport, Mi sheet
+ *  grid/sliders/segmented, real DLNA Cast, vault no cast. */
+class V1531Test {
+    private val base = File("src/main/java/com/hizvoice/filemanger")
+    private fun player() =
+        File(base, "ui/player/PlayerScreen.kt").readText()
+
+    @Test fun raisedTransparentTransportGapDelete() {
+        if (!base.isDirectory) return
+        val s = player()
+        assertTrue(s.contains("offset(y = (-14).dp)"))
+        assertTrue(s.contains("Color.White.copy(alpha = 0.14f)"))
+        assertTrue(s.contains("Spacer(modifier = Modifier.height(18.dp))"))
+    }
+
+    @Test fun miSheetGridSlidersSegmented() {
+        if (!base.isDirectory) return
+        val s = player()
+        for (label in listOf(
+            "\"Playlist\"", "\"Share\"", "\"Subtitles\"",
+            "\"Audio track\"", "\"Cast\"", "\"Info\"",
+            "\"Volume\"", "\"Brightness\"", "\"Playback mode\"",
+            "\"More options\"", "\"Speed\"", "\"Equalizer\"",
+            "\"Sleep timer\"", "\"Snapshot\""
+        )) assertTrue("missing $label", s.contains(label))
+    }
+
+    @Test fun realDlnaCastNotFake() {
+        if (!base.isDirectory) return
+        val cast = File(base, "media/DlnaCast.kt").readText()
+        assertTrue(cast.contains("M-SEARCH"))
+        assertTrue(cast.contains("SetAVTransportURI"))
+        assertTrue(cast.contains("Content-Range"))
+        val s = player()
+        assertTrue(s.contains("DlnaCast.discover"))
+        assertTrue(s.contains("DlnaCast.castTo"))
+        // Vault never casts or shares.
+        assertTrue(s.contains("enabled = !vaultMode"))
+    }
+}

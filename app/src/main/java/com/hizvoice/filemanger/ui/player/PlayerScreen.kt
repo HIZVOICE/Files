@@ -11,6 +11,7 @@ import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.media.AudioManager
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.util.Rational
@@ -46,6 +47,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -61,7 +63,14 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
@@ -106,6 +115,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -135,6 +145,7 @@ import com.hizvoice.filemanger.data.TrashRepository
 import com.hizvoice.filemanger.media.PlaybackPositions
 import com.hizvoice.filemanger.media.PlaybackService
 import com.hizvoice.filemanger.heavy.VaultMoveOutcome
+import com.hizvoice.filemanger.media.DlnaCast
 import com.hizvoice.filemanger.media.PlayerGestures
 import com.hizvoice.filemanger.media.QueueNavigation
 import com.hizvoice.filemanger.ui.theme.SystemBarOverride
@@ -391,6 +402,40 @@ fun PlayerScreen(
     var resumePosition by remember { mutableStateOf(Settings.resumePosition(context)) }
     var controlsVisible by remember { mutableStateOf(true) }
     var menuExpanded by remember { mutableStateOf(false) }
+    // V1.5.31 Cast (DLNA) + sheet sliders.
+    var castSheet by remember { mutableStateOf(false) }
+    var castDevices by remember { mutableStateOf<List<com.hizvoice.filemanger.media.CastDevice>>(emptyList()) }
+    var castSearching by remember { mutableStateOf(false) }
+    var castStatus by remember { mutableStateOf<String?>(null) }
+    val audioManager = remember {
+        context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    }
+    var volumeLevel by remember {
+        mutableFloatStateOf(
+            audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
+        )
+    }
+    val volumeMax = remember {
+        audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            .coerceAtLeast(1).toFloat()
+    }
+    var brightnessLevel by remember {
+        mutableFloatStateOf(
+            activity?.window?.attributes?.screenBrightness
+                ?.takeIf { it >= 0f } ?: 0.5f
+        )
+    }
+    // Restore system brightness when leaving player.
+    DisposableEffect(Unit) {
+        onDispose {
+            activity?.window?.let { w ->
+                val attrs = w.attributes
+                attrs.screenBrightness =
+                    WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                w.attributes = attrs
+            }
+        }
+    }
     // LibVLC wired-feature sheet: null = closed.
     var vlcSheet by remember { mutableStateOf<String?>(null) }
     var vlcTick by remember { mutableIntStateOf(0) }
@@ -1477,11 +1522,23 @@ fun PlayerScreen(
                         )
                     }
 
-                    // Transport (V1.5.11): shuffle / previous / play-pause /
-                    // next / repeat — one each side of the controls.
+                    // Transport (V1.5.31): raised transparent
+                    // glass dock, clear gap above Delete row so
+                    // pause/next never sit near Delete.
+                    Spacer(modifier = Modifier.height(10.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp)
+                            .offset(y = (-14).dp)
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(36.dp))
+                            .background(Color.White.copy(alpha = 0.14f))
+                            .border(
+                                1.dp, Color.White.copy(alpha = 0.28f),
+                                androidx.compose.foundation.shape.RoundedCornerShape(36.dp)
+                            )
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
                     ) {
                         Spacer(modifier = Modifier.weight(1f))
                         IconButton(onClick = {
@@ -1572,6 +1629,7 @@ fun PlayerScreen(
                         Spacer(modifier = Modifier.weight(1f))
                     }
 
+                    Spacer(modifier = Modifier.height(18.dp))
                     // Bottom row (V1.5.11): Vault bottom-left,
                     // Restore/Undo small icon left beside it,
                     // Delete bottom-CENTER in this row (moved
@@ -1719,13 +1777,11 @@ fun PlayerScreen(
     }
 
 
-    // ---- V1.5.30 player options: grouped word-pill sheet ----
-    // Was a plain beige DropdownMenu long list (Hizvoice
-    // screenshot). Same 15 items, none lost, grouped:
-    // Playback / Video / Tracks / Tools. Toggles show On/Off
-    // and keep the sheet open; actions close it. Bookmark,
-    // Vault and Delete stay on the icon row below the
-    // transport (Delete deliberately not in this sheet).
+    // ---- V1.5.31 player options: Mi-style clean sheet ----
+    // Reference layout (Hizvoice): dark bottom sheet, icon+
+    // word grid, Volume/Brightness sliders, Playback mode
+    // segmented. Our options only, own icons. Remaining
+    // options as word pills below. Cast = real DLNA.
     if (menuExpanded) {
         ModalBottomSheet(
             onDismissRequest = { menuExpanded = false },
@@ -1733,40 +1789,68 @@ fun PlayerScreen(
             shape = androidx.compose.foundation.shape.RoundedCornerShape(
                 topStart = 28.dp, topEnd = 28.dp
             ),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            contentColor = MaterialTheme.colorScheme.onSurface
+            containerColor = Color(0xFF1C1C1E),
+            contentColor = Color.White
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 640.dp)
+                    .heightIn(max = 680.dp)
                     .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 20.dp)
             ) {
-                Text(
-                    "Player options",
-                    style = MaterialTheme.typography.titleLarge
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-
                 @Composable
-                fun GroupTitle(title: String) {
-                    Text(
-                        title,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
+                fun GridItem(
+                    icon: ImageVector, label: String,
+                    enabled: Boolean = true, active: Boolean = false,
+                    onClick: () -> Unit
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .width(76.dp)
+                            .clickable(enabled = enabled) { onClick() }
+                            .padding(vertical = 6.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (active) MaterialTheme.colorScheme.primary
+                                    else Color.White.copy(
+                                        alpha = if (enabled) 0.12f else 0.05f
+                                    )
+                                )
+                        ) {
+                            Icon(
+                                icon, contentDescription = label,
+                                tint = Color.White.copy(
+                                    alpha = if (enabled) 1f else 0.35f
+                                ),
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White.copy(
+                                alpha = if (enabled) 1f else 0.35f
+                            ),
+                            maxLines = 2,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                    }
                 }
                 @Composable
                 fun TogglePill(label: String, checked: Boolean, enabled: Boolean = true, onToggle: () -> Unit) {
                     PillButton(
                         label = if (checked) "$label \u2713" else "$label Off",
-                        filled = checked,
-                        enabled = enabled,
-                        onClick = onToggle
+                        filled = checked, enabled = enabled, onClick = onToggle
                     )
                 }
                 @Composable
@@ -1774,7 +1858,195 @@ fun PlayerScreen(
                     PillButton(label = label, enabled = enabled, onClick = onClick)
                 }
 
-                GroupTitle("Playback")
+                // Icon grid row 1: Playlist Share Subtitles Audio
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    GridItem(Icons.Filled.QueueMusic, "Playlist") {
+                        menuExpanded = false; showQueue = true
+                    }
+                    GridItem(Icons.Filled.Share, "Share", enabled = !vaultMode) {
+                        menuExpanded = false
+                        try {
+                            val uri = androidx.core.content.FileProvider
+                                .getUriForFile(
+                                    context,
+                                    context.packageName + ".fileprovider",
+                                    currentFile
+                                )
+                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                type = if (isVideo) "video/*" else "audio/*"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(
+                                Intent.createChooser(intent, "Share")
+                            )
+                        } catch (_: Exception) {
+                            onToast("Share failed")
+                        }
+                    }
+                    GridItem(Icons.Filled.Subtitles, "Subtitles") {
+                        menuExpanded = false; vlcTick++; vlcSheet = "Subtitles"
+                    }
+                    GridItem(Icons.Filled.Audiotrack, "Audio track") {
+                        menuExpanded = false; vlcTick++; vlcSheet = "Audio track"
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                // Row 2: Cast Info Background PiP
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    GridItem(
+                        Icons.Filled.Cast, "Cast",
+                        enabled = !vaultMode,
+                        active = DlnaCast.active != null
+                    ) {
+                        menuExpanded = false; castSheet = true
+                        castSearching = true; castDevices = emptyList()
+                        castStatus = DlnaCast.active?.let {
+                            "Casting to ${it.name}"
+                        }
+                        scope.launch {
+                            val found = withContext(Dispatchers.IO) {
+                                DlnaCast.discover(context)
+                            }
+                            castDevices = found; castSearching = false
+                            if (found.isEmpty() && DlnaCast.active == null) {
+                                castStatus =
+                                    "No DLNA TV found on this Wi-Fi"
+                            }
+                        }
+                    }
+                    GridItem(Icons.Filled.Info, "Info") {
+                        menuExpanded = false
+                        onToast(
+                            "${currentFile.name} \u2022 " +
+                            "${currentFile.length() / 1024} KB \u2022 " +
+                            "Track ${currentIndex + 1} of ${effectiveQueue.size}"
+                        )
+                    }
+                    GridItem(
+                        Icons.Filled.Headphones, "Background\nplayback",
+                        enabled = !vaultMode, active = backgroundPlay
+                    ) {
+                        backgroundPlay = !backgroundPlay
+                        Settings.setBackgroundPlay(context, backgroundPlay)
+                    }
+                    GridItem(
+                        Icons.Filled.PictureInPictureAlt, "Floating",
+                        enabled = isVideo && !vaultMode
+                    ) {
+                        menuExpanded = false
+                        try {
+                            activity?.enterPictureInPictureMode(
+                                PictureInPictureParams.Builder()
+                                    .setAspectRatio(Rational(16, 9)).build()
+                            )
+                        } catch (_: Exception) { }
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+
+                Text("Volume", style = MaterialTheme.typography.labelLarge,
+                    color = Color.White.copy(alpha = 0.75f))
+                Slider(
+                    value = volumeLevel,
+                    onValueChange = { v ->
+                        volumeLevel = v
+                        audioManager.setStreamVolume(
+                            AudioManager.STREAM_MUSIC, v.toInt(), 0
+                        )
+                    },
+                    valueRange = 0f..volumeMax,
+                    colors = SliderDefaults.colors(
+                        thumbColor = Color.White,
+                        activeTrackColor = Color(0xFF2E8CFF),
+                        inactiveTrackColor = Color.White.copy(alpha = 0.25f)
+                    )
+                )
+                Text("Brightness", style = MaterialTheme.typography.labelLarge,
+                    color = Color.White.copy(alpha = 0.75f))
+                Slider(
+                    value = brightnessLevel,
+                    onValueChange = { v ->
+                        brightnessLevel = v
+                        activity?.window?.let { w ->
+                            val attrs = w.attributes
+                            attrs.screenBrightness = v.coerceIn(0.01f, 1f)
+                            w.attributes = attrs
+                        }
+                    },
+                    valueRange = 0.01f..1f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = Color.White,
+                        activeTrackColor = Color(0xFF2E8CFF),
+                        inactiveTrackColor = Color.White.copy(alpha = 0.25f)
+                    )
+                )
+
+                Text("Playback mode", style = MaterialTheme.typography.labelLarge,
+                    color = Color.White.copy(alpha = 0.75f))
+                Spacer(modifier = Modifier.height(8.dp))
+                // Segmented: Repeat all | Repeat one | Shuffle | Stop after
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                        .background(Color.White.copy(alpha = 0.12f))
+                        .padding(4.dp)
+                ) {
+                    @Composable
+                    fun Segment(
+                        icon: ImageVector, label: String,
+                        selected: Boolean, onClick: () -> Unit
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
+                                .background(
+                                    if (selected) Color(0xFF2E8CFF)
+                                    else Color.Transparent
+                                )
+                                .clickable { onClick() }
+                                .padding(vertical = 10.dp)
+                        ) {
+                            Icon(icon, contentDescription = label,
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp))
+                        }
+                    }
+                    Segment(Icons.Filled.Repeat, "Repeat all",
+                        repeatMode == Player.REPEAT_MODE_ALL && !shuffle) {
+                        shuffle = false; player.shuffleModeEnabled = false
+                        repeatMode = Player.REPEAT_MODE_ALL
+                        player.repeatMode = repeatMode
+                    }
+                    Segment(Icons.Filled.RepeatOne, "Repeat one",
+                        repeatMode == Player.REPEAT_MODE_ONE && !shuffle) {
+                        shuffle = false; player.shuffleModeEnabled = false
+                        repeatMode = Player.REPEAT_MODE_ONE
+                        player.repeatMode = repeatMode
+                    }
+                    Segment(Icons.Filled.Shuffle, "Shuffle", shuffle) {
+                        shuffle = true; player.shuffleModeEnabled = true
+                    }
+                    Segment(Icons.Filled.SkipNext, "Stop after",
+                        !continuePlay) {
+                        continuePlay = !continuePlay
+                        Settings.setContinuePlay(context, continuePlay)
+                    }
+                }
+                Spacer(modifier = Modifier.height(20.dp))
+
+                Text("More options", style = MaterialTheme.typography.titleSmall,
+                    color = Color.White.copy(alpha = 0.75f))
+                Spacer(modifier = Modifier.height(8.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1782,128 +2054,145 @@ fun PlayerScreen(
                     SheetPill("Speed") {
                         menuExpanded = false; vlcTick++; vlcSheet = "Speed"
                     }
-                    SheetPill("Sleep timer") {
-                        menuExpanded = false; vlcTick++; vlcSheet = "Sleep timer"
-                    }
-                    TogglePill("Continue play", continuePlay) {
-                        continuePlay = !continuePlay
-                        Settings.setContinuePlay(context, continuePlay)
-                    }
-                    if (!vaultMode) TogglePill("Resume position", resumePosition) {
-                        resumePosition = !resumePosition
-                        Settings.setResumePosition(context, resumePosition)
-                    }
-                    if (!vaultMode) TogglePill("Background play", backgroundPlay) {
-                        backgroundPlay = !backgroundPlay
-                        Settings.setBackgroundPlay(context, backgroundPlay)
-                    }
-                }
-                Spacer(modifier = Modifier.height(20.dp))
-
-                GroupTitle("Video")
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
                     SheetPill("Aspect ratio") {
                         menuExpanded = false; vlcTick++; vlcSheet = "Aspect ratio"
                     }
                     TogglePill("Fullscreen", fullscreen, enabled = isVideo) {
-                        fullscreen = !fullscreen
-                        menuExpanded = false
-                    }
-                    SheetPill("Picture-in-picture", enabled = isVideo && !vaultMode) {
-                        menuExpanded = false
-                        try {
-                            activity?.enterPictureInPictureMode(
-                                PictureInPictureParams.Builder()
-                                    .setAspectRatio(Rational(16, 9))
-                                    .build()
-                            )
-                        } catch (_: Exception) {
-                            // PiP unsupported; stay full-screen.
-                        }
+                        fullscreen = !fullscreen; menuExpanded = false
                     }
                     if (!vaultMode) TogglePill("Auto floating video", autoPip, enabled = isVideo) {
-                        autoPip = !autoPip
-                        Settings.setAutoPip(context, autoPip)
-                    }
-                    SheetPill("Snapshot", enabled = isVideo) {
-                        menuExpanded = false
-                                        val view = surfaceViewRef
-                                        if (view == null || view.width == 0) {
-                                            onToast("Snapshot not ready")
-                                        } else {
-                                            val bmp = Bitmap.createBitmap(
-                                                view.width, view.height,
-                                                Bitmap.Config.ARGB_8888
-                                            )
-                                            PixelCopy.request(
-                                                view, bmp,
-                                                { result ->
-                                                    if (result == PixelCopy.SUCCESS) {
-                                                        scope.launch {
-                                                            val saved = withContext(Dispatchers.IO) {
-                                                                try {
-                                                                    val dir = File(
-                                                                        Environment.getExternalStoragePublicDirectory(
-                                                                            Environment.DIRECTORY_PICTURES
-                                                                        ), "Files"
-                                                                    ).apply { mkdirs() }
-                                                                    val out = File(
-                                                                        dir,
-                                                                        "snapshot-" + System.currentTimeMillis() + ".png"
-                                                                    )
-                                                                    FileOutputStream(out).use {
-                                                                        bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
-                                                                    }
-                                                                    out.absolutePath
-                                                                } catch (_: Exception) { null }
-                                                            }
-                                                            onToast(
-                                                                if (saved != null) "Snapshot saved: $saved"
-                                                                else "Snapshot save failed"
-                                                            )
-                                                        }
-                                                    } else {
-                                                        onToast("Snapshot failed")
-                                                    }
-                                                },
-                                                Handler(Looper.getMainLooper())
-                                            )
-                                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(20.dp))
-
-                GroupTitle("Tracks")
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    SheetPill("Audio track") {
-                        menuExpanded = false; vlcTick++; vlcSheet = "Audio track"
-                    }
-                    SheetPill("Subtitles") {
-                        menuExpanded = false; vlcTick++; vlcSheet = "Subtitles"
+                        autoPip = !autoPip; Settings.setAutoPip(context, autoPip)
                     }
                     SheetPill("Load subtitle file", enabled = isVideo) {
                         menuExpanded = false
                         subtitleLauncher.launch(arrayOf("*/*"))
                     }
                     SheetPill("Audio / subtitle delay") {
-                        menuExpanded = false; vlcTick++; vlcSheet = "Audio / subtitle delay"
+                        menuExpanded = false; vlcTick++
+                        vlcSheet = "Audio / subtitle delay"
                     }
-                }
-                Spacer(modifier = Modifier.height(20.dp))
-
-                GroupTitle("Tools")
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
                     SheetPill("Equalizer") {
                         menuExpanded = false; vlcTick++; vlcSheet = "Equalizer"
+                    }
+                    SheetPill("Sleep timer") {
+                        menuExpanded = false; vlcTick++; vlcSheet = "Sleep timer"
+                    }
+                    if (!vaultMode) TogglePill("Resume position", resumePosition) {
+                        resumePosition = !resumePosition
+                        Settings.setResumePosition(context, resumePosition)
+                    }
+                    SheetPill("Snapshot", enabled = isVideo) {
+                        menuExpanded = false
+                        val view = surfaceViewRef
+                        if (view == null || view.width == 0) {
+                            onToast("Snapshot not ready")
+                        } else {
+                            val bmp = Bitmap.createBitmap(
+                                view.width, view.height, Bitmap.Config.ARGB_8888
+                            )
+                            PixelCopy.request(view, bmp, { result ->
+                                if (result == PixelCopy.SUCCESS) {
+                                    scope.launch {
+                                        val saved = withContext(Dispatchers.IO) {
+                                            try {
+                                                val dir = File(
+                                                    Environment.getExternalStoragePublicDirectory(
+                                                        Environment.DIRECTORY_PICTURES
+                                                    ), "Files"
+                                                ).apply { mkdirs() }
+                                                val out = File(dir,
+                                                    "snapshot-" + System.currentTimeMillis() + ".png")
+                                                FileOutputStream(out).use {
+                                                    bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
+                                                }
+                                                out.absolutePath
+                                            } catch (_: Exception) { null }
+                                        }
+                                        onToast(if (saved != null)
+                                            "Snapshot saved: $saved"
+                                            else "Snapshot save failed")
+                                    }
+                                } else onToast("Snapshot failed")
+                            }, Handler(Looper.getMainLooper()))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- V1.5.31 Cast sheet (DLNA TVs on same Wi-Fi) ----
+    if (castSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { castSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(
+                topStart = 28.dp, topEnd = 28.dp
+            ),
+            containerColor = Color(0xFF1C1C1E),
+            contentColor = Color.White
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp)
+            ) {
+                Text("Cast to TV", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    "DLNA smart TVs on this Wi-Fi. Chromecast not supported.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.65f)
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                if (castSearching) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp), color = Color.White
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text("Searching TVs\u2026")
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
+                castStatus?.let {
+                    Text(it, color = Color.White.copy(alpha = 0.85f))
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
+                castDevices.forEach { device ->
+                    PillButton(
+                        label = device.name,
+                        filled = DlnaCast.active?.controlUrl == device.controlUrl,
+                        onClick = {
+                            castStatus = "Connecting to ${device.name}\u2026"
+                            scope.launch {
+                                val ok = withContext(Dispatchers.IO) {
+                                    DlnaCast.castTo(device, currentFile)
+                                }
+                                castStatus = if (ok) {
+                                    player.pause()
+                                    "Casting ${currentFile.name} to ${device.name}"
+                                } else "Cast failed \u2014 TV refused or format unsupported"
+                            }
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+                if (DlnaCast.active != null) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        PillButton(label = "Pause TV", onClick = {
+                            scope.launch(Dispatchers.IO) { DlnaCast.pause() }
+                        })
+                        PillButton(label = "Play TV", onClick = {
+                            scope.launch(Dispatchers.IO) { DlnaCast.resume() }
+                        })
+                        PillButton(label = "Stop cast", filled = true, onClick = {
+                            scope.launch(Dispatchers.IO) { DlnaCast.stop() }
+                            castStatus = "Cast stopped"
+                        })
                     }
                 }
             }

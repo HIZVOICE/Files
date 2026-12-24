@@ -13,6 +13,11 @@ else's app. Copy *features / ideas* only, reimplement them your way.
 - **Min SDK:** 30 (Android 11+), **Target SDK:** 35, **Compile SDK:** 35
 - **UI style:** Material 3 Expressive (dynamic colour on Android 12+)
 
+## Updates (V1.5.31)
+- Player makeover: transport raised in a transparent glass dock with a clear gap above Delete (no accidental deletes aiming for pause).
+- Player options is a clean dark bottom sheet: icon grid Playlist / Share / Subtitles / Audio track / Cast / Info / Background playback / Floating, Volume + Brightness sliders, Playback mode segmented (Repeat all / Repeat one / Shuffle / Stop after), remaining options as word pills below.
+- Cast: real DLNA casting to smart TVs on the same Wi-Fi (discover, stream current file, Pause/Play/Stop TV). Chromecast not supported. Vault files never cast/share.
+
 ## Updates (V1.5.30)
 - Status bar no longer overlaps the app title on any screen (Terminal and Dev included): one root status-bar inset for the whole app.
 - One name everywhere: Terminal (bottom tab, Dev tile, Terminal here, Settings Terminal / ADB). No CMD label left.
