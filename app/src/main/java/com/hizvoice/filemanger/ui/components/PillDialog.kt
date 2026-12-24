@@ -39,7 +39,7 @@ import com.hizvoice.filemanger.ui.theme.glassEdge
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FilesFilesAlertDialog(
+fun FilesAlertDialog(
     onDismissRequest: () -> Unit,
     confirmButton: @Composable () -> Unit,
     modifier: Modifier = Modifier,
