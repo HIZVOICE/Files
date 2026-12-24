@@ -31,6 +31,14 @@ class V1531Test {
         )) assertTrue("missing $label", s.contains(label))
     }
 
+    @Test fun dualPanePolish() {
+        if (!base.isDirectory) return
+        val s = File(base, "ui/system/SystemScreens2.kt").readText()
+        assertTrue(s.contains("surfaceVariant.copy(alpha = 0.55f)"))
+        assertTrue(s.contains("vertical = 4.dp"))
+        assertTrue(s.contains("Color.Transparent"))
+    }
+
     @Test fun realDlnaCastNotFake() {
         if (!base.isDirectory) return
         val cast = File(base, "media/DlnaCast.kt").readText()

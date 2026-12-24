@@ -181,6 +181,7 @@ jobs:
           ## What's new in ${VERSION}
           - Player transport raised in a transparent glass dock, clear gap above the Delete button.
           - Player options: clean dark bottom sheet with icon grid (Playlist, Share, Subtitles, Audio track, Cast, Info, Background playback, Floating), Volume and Brightness sliders, Playback mode segmented control, remaining options as word pills.
+          - Dual pane polish: dark/glass theme panes, compact rows, no wasted top space.
           - Cast to DLNA smart TVs on the same Wi-Fi: discover TVs, stream the current file, Pause/Play/Stop on the TV. Chromecast is not supported. Vault files never cast or share.
           ## Credits and licences
           - Video/audio playback uses LibVLC 3.6.5 by the VideoLAN team (videolan.org), licensed under the GNU Lesser General Public License v2.1 (LGPL-2.1). LibVLC source: code.videolan.org/videolan/vlc

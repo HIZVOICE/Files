@@ -16,6 +16,7 @@ else's app. Copy *features / ideas* only, reimplement them your way.
 ## Updates (V1.5.31)
 - Player makeover: transport raised in a transparent glass dock with a clear gap above Delete (no accidental deletes aiming for pause).
 - Player options is a clean dark bottom sheet: icon grid Playlist / Share / Subtitles / Audio track / Cast / Info / Background playback / Floating, Volume + Brightness sliders, Playback mode segmented (Repeat all / Repeat one / Shuffle / Stop after), remaining options as word pills below.
+- Dual pane polish: theme dark/glass translucent panes, compact rows, no wasted top space.
 - Cast: real DLNA casting to smart TVs on the same Wi-Fi (discover, stream current file, Pause/Play/Stop TV). Chromecast not supported. Vault files never cast/share.
 
 ## Updates (V1.5.30)

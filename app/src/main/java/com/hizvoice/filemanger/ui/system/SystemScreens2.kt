@@ -198,23 +198,23 @@ fun DualPaneScreen(onBack: () -> Unit, embedded: Boolean = false) {
                 color = if (active) MaterialTheme.colorScheme.onPrimary
                     else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth()
-                    .background(if (active) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.surfaceVariant)
+                    .background(if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
                     .clickable { activePane = pane }
-                    .padding(horizontal = 6.dp, vertical = 5.dp)
+                    .padding(horizontal = 6.dp, vertical = 3.dp)
             )
-            if (loading) CircularProgressIndicator(Modifier.padding(16.dp))
+            if (loading) CircularProgressIndicator(Modifier.padding(8.dp))
             else LazyColumn(Modifier.fillMaxSize()) {
                 // MT ".." parent row first
                 if (dir.absolutePath != "/") item(key = ".." + pane) {
                     Column(Modifier.fillMaxWidth().clickable {
                         activePane = pane; dir.parentFile?.let { setDir(pane, it) }
-                    }.padding(horizontal = 8.dp, vertical = 7.dp)) {
-                        Text("📁 ..", style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                    }.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                        Text("📁 ..", style = MaterialTheme.typography.bodySmall, maxLines = 1)
                         Text("parent folder", style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    HorizontalDivider()
+                    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
                 }
                 if (entries.isEmpty()) item {
                     Text("Empty or no access", Modifier.padding(12.dp),
@@ -223,17 +223,17 @@ fun DualPaneScreen(onBack: () -> Unit, embedded: Boolean = false) {
                 items(entries, key = { it.file.absolutePath }) { entry ->
                     val isSel = selected?.absolutePath == entry.file.absolutePath
                     Column(Modifier.fillMaxWidth()
-                        .background(if (isSel) MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.surface)
+                        .background(if (isSel) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
+                            else androidx.compose.ui.graphics.Color.Transparent)
                         .combinedClickable(
                             onClick = {
                                 activePane = pane
                                 if (entry.isDirectory) setDir(pane, entry.file) else onSelect(entry.file)
                             },
                             onLongClick = { activePane = pane; onSelect(entry.file) }
-                        ).padding(horizontal = 8.dp, vertical = 6.dp)) {
+                        ).padding(horizontal = 8.dp, vertical = 4.dp)) {
                         Text((if (entry.isDirectory) "📁 " else "📄 ") + entry.name,
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodySmall,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
                             entry.dateText + "  •  " +
@@ -241,7 +241,7 @@ fun DualPaneScreen(onBack: () -> Unit, embedded: Boolean = false) {
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     }
-                    HorizontalDivider()
+                    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
                 }
             }
         }
@@ -249,9 +249,9 @@ fun DualPaneScreen(onBack: () -> Unit, embedded: Boolean = false) {
     val body: @Composable (androidx.compose.foundation.layout.PaddingValues) -> Unit = { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             message?.let { Text(it, style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) }
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)) }
             transferTask?.takeIf { it.isRunning && !transferHidden }?.let { current ->
-                Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+                Column(Modifier.padding(horizontal = 8.dp, vertical = 2.dp)) {
                     TaskProgressRow(state = current, onHide = { transferHidden = true },
                         onCancel = { BackgroundTasks.cancel(current.id) })
                 }
@@ -259,11 +259,11 @@ fun DualPaneScreen(onBack: () -> Unit, embedded: Boolean = false) {
             // MT: both panes always visible side-by-side, portrait too
             Row(Modifier.fillMaxWidth().weight(1f)) {
                 Pane(0, dirA, selectedA, { selectedA = it }, Modifier.weight(1f))
-                VerticalDivider()
+                VerticalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
                 Pane(1, dirB, selectedB, { selectedB = it }, Modifier.weight(1f))
             }
             // Transfer row (selected file -> other pane)
-            Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+            Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 PillButton(label = "Copy →", onClick = { transfer(selectedA, dirB, false) })
@@ -273,8 +273,8 @@ fun DualPaneScreen(onBack: () -> Unit, embedded: Boolean = false) {
             }
             // MT bottom bar: Back | Forward | New | Swap | Up (active pane)
             Row(Modifier.fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-                .padding(horizontal = 4.dp, vertical = 6.dp),
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                .padding(horizontal = 4.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { goBack(activePane) },
