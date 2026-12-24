@@ -175,6 +175,7 @@ jobs:
 
           ## What's new in ${VERSION}
           - Fix page-link download failing with no host / unable to resolve host "u002f": TikTok/Facebook/Instagram/X stream URLs embedded with \u002F escapes are now decoded correctly in all extractors.
+          - Dual Pane MT-exact: both panes visible side-by-side in portrait, path header per pane, .. parent row, date/size rows, bottom Back / Forward / New / Swap / Up.
           ## Credits and licences
           - Video/audio playback uses LibVLC 3.6.5 by the VideoLAN team (videolan.org), licensed under the GNU Lesser General Public License v2.1 (LGPL-2.1). LibVLC source: code.videolan.org/videolan/vlc
           - Bundled adb (platform-tools 34, arm64) via termux-adb-fastboot, Apache License 2.0.

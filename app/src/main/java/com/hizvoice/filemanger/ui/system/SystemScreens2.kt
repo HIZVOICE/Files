@@ -16,6 +16,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.background
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -69,8 +73,9 @@ import kotlinx.coroutines.withContext
 // ---- Dual pane --------------------------------------------------------
 
 /**
- * V1.5.27 MT-style dual pane: two pages (left/right), swipe or
- * tap A/B to switch on portrait, side-by-side wide. Default both
+ * V1.5.28 MT-exact dual pane: both panes side-by-side always
+ * (portrait too), path headers, .. parent, date/size rows,
+ * bottom Back/Forward/New/Swap/Up for the active pane. Default both
  * Internal; root granted + root mode + start=Root (or Last with a
  * saved root pane) opens pane A at / and B Internal. Start mode
  * and per-pane folders persist in Settings.
@@ -96,11 +101,37 @@ fun DualPaneScreen(onBack: () -> Unit, embedded: Boolean = false) {
     var selectedA by remember { mutableStateOf<File?>(null) }
     var selectedB by remember { mutableStateOf<File?>(null) }
     var activePane by remember { mutableIntStateOf(0) }
+    var backA by remember { mutableStateOf<List<File>>(emptyList()) }
+    var backB by remember { mutableStateOf<List<File>>(emptyList()) }
+    var fwdA by remember { mutableStateOf<List<File>>(emptyList()) }
+    var fwdB by remember { mutableStateOf<List<File>>(emptyList()) }
+    var showNewFolder by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var refreshKey by remember { mutableIntStateOf(0) }
-    fun setDir(pane: Int, dir: File) {
+    fun setDir(pane: Int, dir: File, record: Boolean = true) {
+        val cur = if (pane == 0) dirA else dirB
+        if (record && cur.absolutePath != dir.absolutePath) {
+            if (pane == 0) { backA = backA + cur; fwdA = emptyList() }
+            else { backB = backB + cur; fwdB = emptyList() }
+        }
         if (pane == 0) dirA = dir else dirB = dir
         Settings.setDualDir(context, pane, dir.absolutePath)
+    }
+    fun goBack(pane: Int) {
+        val stack = if (pane == 0) backA else backB
+        val prev = stack.lastOrNull() ?: return
+        val cur = if (pane == 0) dirA else dirB
+        if (pane == 0) { backA = stack.dropLast(1); fwdA = fwdA + cur }
+        else { backB = stack.dropLast(1); fwdB = fwdB + cur }
+        setDir(pane, prev, record = false)
+    }
+    fun goForward(pane: Int) {
+        val stack = if (pane == 0) fwdA else fwdB
+        val next = stack.lastOrNull() ?: return
+        val cur = if (pane == 0) dirA else dirB
+        if (pane == 0) { fwdA = stack.dropLast(1); backA = backA + cur }
+        else { fwdB = stack.dropLast(1); backB = backB + cur }
+        setDir(pane, next, record = false)
     }
     val withNotifications = rememberNotificationGate()
     var transferTaskId by remember { mutableStateOf(BackgroundTasks.findRunning("paste:")?.id) }
@@ -156,38 +187,60 @@ fun DualPaneScreen(onBack: () -> Unit, embedded: Boolean = false) {
             }
             loading = false
         }
-        Column(modifier.padding(8.dp)) {
-            Text(if (pane == 0) "◀ Left" else "Right ▶", style = MaterialTheme.typography.titleMedium)
-            Text(dir.absolutePath, style = MaterialTheme.typography.bodySmall, maxLines = 1)
-            Row {
-                TextButton(onClick = { dir.parentFile?.let { setDir(pane, it) } },
-                    enabled = dir.absolutePath != "/") { Text("Up") }
-                TextButton(onClick = { setDir(pane, internal) }) { Text("Internal") }
-                if (rootEnabled) TextButton(onClick = { setDir(pane, File("/")) }) { Text("Root /") }
-            }
+        val active = activePane == pane
+        Column(modifier.fillMaxSize()) {
+            // MT path header: full path, active pane highlighted
+            Text(
+                dir.absolutePath,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = if (active) MaterialTheme.colorScheme.onPrimary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth()
+                    .background(if (active) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.surfaceVariant)
+                    .clickable { activePane = pane }
+                    .padding(horizontal = 6.dp, vertical = 5.dp)
+            )
             if (loading) CircularProgressIndicator(Modifier.padding(16.dp))
-            else if (entries.isEmpty()) Text("Empty or no access", Modifier.padding(16.dp),
-                style = MaterialTheme.typography.bodySmall)
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxSize()) {
+            else LazyColumn(Modifier.fillMaxSize()) {
+                // MT ".." parent row first
+                if (dir.absolutePath != "/") item(key = ".." + pane) {
+                    Column(Modifier.fillMaxWidth().clickable {
+                        activePane = pane; dir.parentFile?.let { setDir(pane, it) }
+                    }.padding(horizontal = 8.dp, vertical = 7.dp)) {
+                        Text("📁 ..", style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                        Text("parent folder", style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    HorizontalDivider()
+                }
+                if (entries.isEmpty()) item {
+                    Text("Empty or no access", Modifier.padding(12.dp),
+                        style = MaterialTheme.typography.bodySmall)
+                }
                 items(entries, key = { it.file.absolutePath }) { entry ->
                     val isSel = selected?.absolutePath == entry.file.absolutePath
-                    Card(Modifier.fillMaxWidth().combinedClickable(
-                        onClick = {
-                            activePane = pane
-                            if (entry.isDirectory) setDir(pane, entry.file) else onSelect(entry.file)
-                        },
-                        onLongClick = { activePane = pane; onSelect(entry.file) }
-                    )) {
-                        Column(Modifier.padding(10.dp)) {
-                            Text((if (entry.isDirectory) "📁 " else "") + entry.name, maxLines = 1,
-                                style = if (isSel) MaterialTheme.typography.bodyLarge
-                                    else MaterialTheme.typography.bodyMedium)
-                            Text(if (entry.isDirectory) "folder" else entry.sizeText,
-                                style = MaterialTheme.typography.bodySmall)
-                            if (isSel) Text("Selected", style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary)
-                        }
+                    Column(Modifier.fillMaxWidth()
+                        .background(if (isSel) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surface)
+                        .combinedClickable(
+                            onClick = {
+                                activePane = pane
+                                if (entry.isDirectory) setDir(pane, entry.file) else onSelect(entry.file)
+                            },
+                            onLongClick = { activePane = pane; onSelect(entry.file) }
+                        ).padding(horizontal = 8.dp, vertical = 6.dp)) {
+                        Text((if (entry.isDirectory) "📁 " else "📄 ") + entry.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            entry.dateText + "  •  " +
+                                if (entry.isDirectory) "folder" else entry.sizeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     }
+                    HorizontalDivider()
                 }
             }
         }
@@ -195,14 +248,21 @@ fun DualPaneScreen(onBack: () -> Unit, embedded: Boolean = false) {
     val body: @Composable (androidx.compose.foundation.layout.PaddingValues) -> Unit = { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             message?.let { Text(it, style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) }
             transferTask?.takeIf { it.isRunning && !transferHidden }?.let { current ->
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
                     TaskProgressRow(state = current, onHide = { transferHidden = true },
                         onCancel = { BackgroundTasks.cancel(current.id) })
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+            // MT: both panes always visible side-by-side, portrait too
+            Row(Modifier.fillMaxWidth().weight(1f)) {
+                Pane(0, dirA, selectedA, { selectedA = it }, Modifier.weight(1f))
+                VerticalDivider()
+                Pane(1, dirB, selectedB, { selectedB = it }, Modifier.weight(1f))
+            }
+            // Transfer row (selected file -> other pane)
+            Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 PillButton(label = "Copy →", onClick = { transfer(selectedA, dirB, false) })
@@ -210,35 +270,59 @@ fun DualPaneScreen(onBack: () -> Unit, embedded: Boolean = false) {
                 PillButton(label = "← Copy", onClick = { transfer(selectedB, dirA, false) })
                 PillButton(label = "← Move", onClick = { transfer(selectedB, dirA, true) })
             }
-            BoxWithConstraints(Modifier.fillMaxSize().pointerInput(Unit) {
-                var total = 0f
-                detectHorizontalDragGestures(
-                    onDragStart = { total = 0f },
-                    onDragEnd = {
-                        if (total < -80f) activePane = 1
-                        else if (total > 80f) activePane = 0
-                    }
-                ) { _, drag -> total += drag }
-            }) {
-                if (maxWidth > 600.dp) {
-                    Row(Modifier.fillMaxSize()) {
-                        Pane(0, dirA, selectedA, { selectedA = it }, Modifier.weight(1f))
-                        Pane(1, dirB, selectedB, { selectedB = it }, Modifier.weight(1f))
-                    }
-                } else {
-                    Column(Modifier.fillMaxSize()) {
-                        Row(Modifier.padding(horizontal = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PillButton(label = "◀ Left", onClick = { activePane = 0 }, filled = activePane == 0)
-                            PillButton(label = "Right ▶", onClick = { activePane = 1 }, filled = activePane == 1)
-                            Text("swipe to switch", style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.padding(top = 10.dp))
-                        }
-                        if (activePane == 0) Pane(0, dirA, selectedA, { selectedA = it }, Modifier.fillMaxSize())
-                        else Pane(1, dirB, selectedB, { selectedB = it }, Modifier.fillMaxSize())
-                    }
-                }
+            // MT bottom bar: Back | Forward | New | Swap | Up (active pane)
+            Row(Modifier.fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .padding(horizontal = 4.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { goBack(activePane) },
+                    enabled = (if (activePane == 0) backA else backB).isNotEmpty()) { Text("◀ Back") }
+                TextButton(onClick = { goForward(activePane) },
+                    enabled = (if (activePane == 0) fwdA else fwdB).isNotEmpty()) { Text("Forward ▶") }
+                TextButton(onClick = { showNewFolder = true }) { Text("＋ New") }
+                TextButton(onClick = {
+                    val a = dirA; val b = dirB
+                    val sa = selectedA; val sb = selectedB
+                    val ba = backA; val bb = backB; val fa = fwdA; val fb = fwdB
+                    backA = bb; backB = ba; fwdA = fb; fwdB = fa
+                    selectedA = sb; selectedB = sa
+                    setDir(0, b, record = false); setDir(1, a, record = false)
+                }) { Text("⇄ Swap") }
+                TextButton(onClick = {
+                    val cur = if (activePane == 0) dirA else dirB
+                    cur.parentFile?.let { setDir(activePane, it) }
+                }, enabled = (if (activePane == 0) dirA else dirB).absolutePath != "/") { Text("↑ Up") }
             }
+        }
+        if (showNewFolder) {
+            var name by remember { mutableStateOf("") }
+            val target = if (activePane == 0) dirA else dirB
+            AlertDialog(
+                onDismissRequest = { showNewFolder = false },
+                title = { Text("New folder") },
+                text = {
+                    Column {
+                        Text(target.absolutePath, style = MaterialTheme.typography.bodySmall)
+                        OutlinedTextField(value = name, onValueChange = { name = it },
+                            label = { Text("Folder name") }, singleLine = true,
+                            modifier = Modifier.fillMaxWidth())
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val clean = name.trim().replace("/", "")
+                        showNewFolder = false
+                        if (clean.isBlank()) { message = "Folder name is empty." }
+                        else {
+                            val ok = runCatching { File(target, clean).mkdirs() }.getOrDefault(false)
+                            message = if (ok) "Created $clean" else "Could not create folder here (root/access?)"
+                            refreshKey++
+                        }
+                    }) { Text("Create") }
+                },
+                dismissButton = { TextButton(onClick = { showNewFolder = false }) { Text("Cancel") } }
+            )
         }
     }
     if (embedded) body(androidx.compose.foundation.layout.PaddingValues(0.dp))
