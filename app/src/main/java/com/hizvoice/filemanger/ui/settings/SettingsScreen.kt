@@ -636,6 +636,16 @@ fun SettingsScreen(
                         "LibVLC source: code.videolan.org/videolan/vlc",
                     style = MaterialTheme.typography.bodySmall
                 )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    "Archives use real 7-Zip (7zz) by Igor Pavlov " +
+                        "(7-zip.org), source github.com/ip7z/7zip, " +
+                        "licensed under GNU LGPL v2.1 or later with " +
+                        "the unRAR restriction for RAR code. " +
+                        "Bundled adb (platform-tools, Apache-2.0) " +
+                        "and libtorrent (BSD) also included.",
+                    style = MaterialTheme.typography.bodySmall
+                )
                 Spacer(modifier = Modifier.height(12.dp))
                 OutlinedButton(
                     onClick = { checkForUpdates() },

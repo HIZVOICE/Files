@@ -37,7 +37,7 @@ import com.hizvoice.filemanger.heavy.readBytesCapped
  * unix symlink) are blocked and counted, never written.
  * Collisions rename like the copy engine: "name (1).ext".
  */
-enum class ArchiveKind { ZIP, TAR, TAR_GZ, TAR_XZ, TAR_BZ2, SEVEN_Z, RAR }
+enum class ArchiveKind { ZIP, TAR, TAR_GZ, TAR_XZ, TAR_BZ2, SEVEN_Z, RAR, ISO, WIM, CAB, DMG }
 
 data class ArchiveEntryInfo(
     val path: String,
@@ -65,6 +65,10 @@ object ArchiveSupport {
             name.endsWith(".tar") -> ArchiveKind.TAR
             name.endsWith(".7z") || SEVEN_Z_PART.containsMatchIn(name) -> ArchiveKind.SEVEN_Z
             name.endsWith(".rar") -> ArchiveKind.RAR
+            name.endsWith(".iso") -> ArchiveKind.ISO
+            name.endsWith(".wim") || name.endsWith(".swm") || name.endsWith(".esd") -> ArchiveKind.WIM
+            name.endsWith(".cab") -> ArchiveKind.CAB
+            name.endsWith(".dmg") -> ArchiveKind.DMG
             else -> null
         }
     }
@@ -85,7 +89,7 @@ object ArchiveSupport {
             part != null -> name = name.dropLast(part.value.length)
             rarPart != null -> name = name.dropLast(rarPart.value.length)
             else -> for (ext in listOf(".tar.gz", ".tar.xz", ".tar.bz2", ".tgz",
-                ".txz", ".tbz2", ".zip", ".tar", ".7z", ".rar", ".apk")) {
+                ".txz", ".tbz2", ".zip", ".tar", ".7z", ".rar", ".apk", ".iso", ".wim", ".cab", ".dmg")) {
                 if (lower.endsWith(ext)) {
                     name = name.dropLast(ext.length)
                     break
@@ -190,6 +194,16 @@ object ArchiveSupport {
         password: CharArray?
     ): List<ArchiveEntryInfo> {
         val kind = kind ?: throw IllegalArgumentException("Not an archive: ${file.name}")
+        if (kind in setOf(ArchiveKind.ISO, ArchiveKind.WIM, ArchiveKind.CAB, ArchiveKind.DMG)) {
+            if (!SevenZipNative.available())
+                throw IllegalStateException("7zz engine not bundled for ${file.name}")
+            return SevenZipNative.list(file, password)
+        }
+        // Header-encrypted 7z: commons-compress cannot read the
+        // header; real 7zz can. Native first, commons fallback.
+        if (kind == ArchiveKind.SEVEN_Z && SevenZipNative.available()) {
+            runCatching { return SevenZipNative.list(file, password) }
+        }
         val result = mutableListOf<ArchiveEntryInfo>()
         when (kind) {
             ArchiveKind.ZIP -> ZipFile(file).use { zip ->
@@ -305,6 +319,11 @@ object ArchiveSupport {
         onProgress: (String, Long, Long) -> Unit
     ): ExtractResult {
         val kind = kind ?: throw IllegalArgumentException("Not an archive: ${file.name}")
+        if (kind in setOf(ArchiveKind.ISO, ArchiveKind.WIM, ArchiveKind.CAB, ArchiveKind.DMG)) {
+            if (!SevenZipNative.available())
+                throw IllegalStateException("7zz engine not bundled for ${file.name}")
+            return SevenZipNative.extract(file, destDir, password, selected, isCancelled, onProgress)
+        }
         destDir.mkdirs()
         val destCanonical = destDir.canonicalFile
         var extractedFiles = 0

@@ -16,6 +16,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.zip.Deflater
+import com.hizvoice.filemanger.archive.SevenZipNative
 
 /**
  * Developer tools engine (V1.0.8): checksums, archive creation,
@@ -76,7 +77,12 @@ object DevTools {
      *  Level/dictionary/split/update/test/benchmark are ours. */
     data class SevenZOptions(
         val level: Int = 5, val dictMb: Int = 16,
-        val splitMb: Int = 0, val update: Boolean = false
+        val splitMb: Int = 0, val update: Boolean = false,
+        // V1.5.28 real 7zz: header/filename encryption, solid
+        // blocks, self-extracting (.exe) — native engine only.
+        val headerEncrypt: Boolean = false,
+        val solid: Boolean = true,
+        val sfx: Boolean = false
     )
     data class TestResult(val entries: Int, val bytes: Long)
     data class BenchResult(val mbPerSec: Double, val ratioPercent: Double, val millis: Long)
@@ -85,6 +91,10 @@ object DevTools {
      *  library). 7z direct; other kinds via extract-to-temp. */
     fun testArchive(file: File, password: CharArray? = null,
                     isCancelled: () -> Boolean = { false }): TestResult {
+        if (SevenZipNative.available()) {
+            val (n, b) = SevenZipNative.test(file, password, isCancelled)
+            return TestResult(n, b)
+        }
         var entries = 0; var bytes = 0L
         SevenZFile(file, password).use { z ->
             while (true) {
@@ -207,6 +217,40 @@ object DevTools {
         var files = 0
         var done = 0L
         dest.parentFile?.mkdirs()
+        // V1.5.28: real 7zz engine for 7z (header encrypt, solid,
+        // SFX, split, update). Commons fallback if not bundled.
+        if (format == CreateFormat.SEVEN_Z && SevenZipNative.available()) {
+            val pw = password?.takeIf { it.isNotEmpty() }
+            if (!sevenZ.update && dest.exists()) dest.delete()
+            val args = mutableListOf("a", "-t7z", "-y",
+                "-mx=" + sevenZ.level.coerceIn(0, 9),
+                "-md=" + sevenZ.dictMb.coerceIn(1, 64) + "m",
+                if (sevenZ.solid) "-ms=on" else "-ms=off")
+            if (pw != null) {
+                args += "-p" + String(pw)
+                if (sevenZ.headerEncrypt) args += "-mhe=on"
+            }
+            if (sevenZ.splitMb > 0) args += "-v" + sevenZ.splitMb + "m"
+            if (sevenZ.sfx) SevenZipNative.sfxModule()?.let { args += "-sfx" + it.absolutePath }
+            args += dest.absolutePath
+            effectiveSources.forEach { args += it.absolutePath }
+            val r = SevenZipNative.run(args, isCancelled) { line ->
+                val pct = Regex("""(\d+)%""").find(line)?.groupValues?.get(1)?.toLongOrNull()
+                if (pct != null) onProgress(dest.name, pct, 100)
+            }
+            updateTemp?.deleteRecursively()
+            if (isCancelled()) return CreateResult(0, 0, true)
+            if (r.exitCode != 0) throw IllegalStateException(
+                "7zz create failed (${r.exitCode}): " +
+                    r.output.lineSequence().lastOrNull { it.isNotBlank() })
+            val partCount = if (sevenZ.splitMb > 0)
+                dest.parentFile?.listFiles()?.count {
+                    it.name.startsWith(dest.name + ".") } ?: 1 else 1
+            return CreateResult(
+                entries.count { !it.first.isDirectory },
+                if (dest.exists()) dest.length() else 0L, false,
+                maxOf(1, partCount))
+        }
         try {
             when (format) {
                 CreateFormat.SEVEN_Z -> {

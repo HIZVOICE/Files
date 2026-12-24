@@ -315,6 +315,9 @@ fun CreateArchiveDialog(
     var szDict by remember { mutableStateOf(16) }
     var szSplit by remember { mutableStateOf(0) }
     var szUpdate by remember { mutableStateOf(false) }
+    var szHeader by remember { mutableStateOf(false) }
+    var szSolid by remember { mutableStateOf(true) }
+    var szSfx by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = { if (!running) onDismiss() },
@@ -381,8 +384,14 @@ fun CreateArchiveDialog(
                         }
                         PillButton(label = if (szUpdate) "✓ Update existing" else "Update existing",
                             onClick = { szUpdate = !szUpdate }, filled = szUpdate)
+                        PillButton(label = if (szHeader) "✓ Encrypt filenames" else "Encrypt filenames",
+                            onClick = { szHeader = !szHeader }, filled = szHeader)
+                        PillButton(label = if (szSolid) "✓ Solid" else "Solid",
+                            onClick = { szSolid = !szSolid }, filled = szSolid)
+                        PillButton(label = if (szSfx) "✓ Self-extracting" else "Self-extracting",
+                            onClick = { szSfx = !szSfx }, filled = szSfx)
                     }
-                    Text("AES-256 encrypts contents; filenames stay visible and solid blocks are not supported by the library.",
+                    Text("Real 7-Zip engine: AES-256 contents, optional filename encryption (needs password), solid blocks, split, update, self-extracting.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -406,7 +415,7 @@ fun CreateArchiveDialog(
                     val pw = archivePassword
                         .takeIf { it.isNotEmpty() }?.toCharArray()
                     val srcs = sources
-                    val szOpts = DevTools.SevenZOptions(szLevel, szDict, szSplit, szUpdate)
+                    val szOpts = DevTools.SevenZOptions(szLevel, szDict, szSplit, szUpdate, szHeader, szSolid, szSfx)
                     withNotifications {
                         handledTaskId = null
                         taskId = BackgroundTasks.start(

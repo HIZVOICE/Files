@@ -63,6 +63,8 @@ class MainActivity : FragmentActivity() {
         // first composition leaves a log in Download. Install is
         // internally guarded and cannot break startup.
         CrashLogger.install(this)
+        com.hizvoice.filemanger.archive.SevenZipNative.nativeDir =
+            applicationInfo.nativeLibraryDir
         Settings.migrateV1520(this)
         super.onCreate(savedInstanceState)
         handleOpenPlayerIntent(intent); handleShareIntent(intent)

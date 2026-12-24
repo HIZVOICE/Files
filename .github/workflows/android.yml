@@ -38,6 +38,11 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
+      # V1.5.28 real 7-Zip: build 7zz + SFXCon arm64 from pinned
+      # official ip7z/7zip source into jniLibs (lib7zz.so).
+      - name: Build 7zz arm64 (real 7-Zip)
+        run: bash scripts/build-7zz.sh
+
       # V1.3.0 fixed signing key: decode the repo-secret keystore so
       # debug + release sign with the SAME key on every runner
       # (updates install over; no uninstall per build).
@@ -175,10 +180,12 @@ jobs:
 
           ## What's new in ${VERSION}
           - Fix page-link download failing with no host / unable to resolve host "u002f": TikTok/Facebook/Instagram/X stream URLs embedded with \u002F escapes are now decoded correctly in all extractors.
+          - Real 7-Zip engine (7zz arm64, Igor Pavlov, LGPL-2.1+unRAR): filename/header encryption, solid blocks, ISO/WIM/CAB/DMG open/extract/test, self-extracting archives.
           - Dual Pane MT-exact: both panes visible side-by-side in portrait, path header per pane, .. parent row, date/size rows, bottom Back / Forward / New / Swap / Up.
           ## Credits and licences
           - Video/audio playback uses LibVLC 3.6.5 by the VideoLAN team (videolan.org), licensed under the GNU Lesser General Public License v2.1 (LGPL-2.1). LibVLC source: code.videolan.org/videolan/vlc
           - Bundled adb (platform-tools 34, arm64) via termux-adb-fastboot, Apache License 2.0.
+          - 7-Zip 7zz by Igor Pavlov (7-zip.org), source github.com/ip7z/7zip (pinned tag in scripts/build-7zz.sh), GNU LGPL v2.1 or later with unRAR restriction.
           - Files itself is by Hizvoice.
 
           ## Install
