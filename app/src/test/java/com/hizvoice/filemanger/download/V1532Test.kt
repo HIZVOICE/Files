@@ -22,7 +22,7 @@ class V1532Test {
     @Test fun topRightIconsNoMenuDuplicates() {
         if (!base.isDirectory) return
         val s = player()
-        for (label in listOf("Share", "Playlist", "Cast"))
+        for (label in listOf("Share", "Cast")) // Playlist hidden V1.5.35
             assertTrue(s.contains("contentDescription = \"$label\""))
         assertFalse(s.contains("Text(\"Playback mode\""))
         assertFalse(s.contains("SheetPill("))

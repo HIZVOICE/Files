@@ -23,7 +23,7 @@ class V1531Test {
         if (!base.isDirectory) return
         val s = player()
         for (label in listOf(
-            "\"Playlist\"", "\"Share\"", "\"Subtitles\"",
+            "\"Share\"", "\"Subtitles\"",
             "\"Audio track\"", "\"Cast\"",
             "\"Aspect ratio: \"", "Speed:",
             "\"Speed\"", "\"Equalizer\"",
