@@ -2,8 +2,9 @@ package com.hizvoice.filemanger.data
 
 import android.content.Context
 
-/** Theme choice from Settings. SYSTEM follows the phone; PURE_BLACK is the AMOLED true-black variant (V0.1.5). */
-enum class ThemeMode { SYSTEM, LIGHT, DARK, PURE_BLACK, LIQUID_GLASS, LIQUID_GLASS_LIGHT, LIQUID_GLASS_DARK }
+/** V1.5.31: only two themes — Default (SYSTEM, follows phone)
+ *  and Dual Pane UI (dark compact MT-style whole UI). */
+enum class ThemeMode { SYSTEM, DUAL_PANE }
 
 /** Browse/Recent/archive layout (V1.0.7 grid toggle). */
 enum class ViewMode { LIST, GRID }
@@ -229,12 +230,15 @@ object Settings {
     fun themeMode(context: Context): ThemeMode {
         val name = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_THEME_MODE, ThemeMode.SYSTEM.name)
-        // V1.5.27: HyperOS theme removed; saved choice migrates to Classic.
-        if (name == "HYPEROS") {
+        // V1.5.31: Liquid Glass / AMOLED / Light / Dark /
+        // HyperOS removed; any saved old choice migrates
+        // to Default and is persisted.
+        val mode = ThemeMode.entries.firstOrNull { it.name == name }
+        if (mode == null) {
             setThemeMode(context, ThemeMode.SYSTEM)
             return ThemeMode.SYSTEM
         }
-        return ThemeMode.entries.firstOrNull { it.name == name } ?: ThemeMode.SYSTEM
+        return mode
     }
 
     fun setThemeMode(context: Context, mode: ThemeMode) {

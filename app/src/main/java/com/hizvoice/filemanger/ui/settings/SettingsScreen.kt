@@ -222,60 +222,17 @@ fun SettingsScreen(
         Text("Appearance", style = MaterialTheme.typography.titleMedium)
         Spacer(modifier = Modifier.height(8.dp))
 
-        // V1.5.26: whole-UI themes with live preview cards.
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                ThemePreviewCard("Files Classic", "Default, follows phone",
-                    themeMode == ThemeMode.SYSTEM, Modifier.weight(1f),
-                    listOf(Color(0xFFF6F5FA), Color(0xFFDCE2FF)), Color.White, Color(0xFF4C5ED9)
-                ) { onThemeModeChange(ThemeMode.SYSTEM) }
-                ThemePreviewCard("Liquid Glass Light", "Real frosted glass",
-                    themeMode == ThemeMode.LIQUID_GLASS_LIGHT, Modifier.weight(1f),
-                    listOf(Color(0xFFBFD9FF), Color(0xFFF2C9FF), Color(0xFFB8F1E2)),
-                    Color.White.copy(alpha = 0.62f), Color(0xFF4C5ED9)
-                ) { onThemeModeChange(ThemeMode.LIQUID_GLASS_LIGHT) }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                ThemePreviewCard("Liquid Glass Dark", "Real frosted glass",
-                    themeMode == ThemeMode.LIQUID_GLASS_DARK, Modifier.weight(1f),
-                    listOf(Color(0xFF14213D), Color(0xFF3B2A63), Color(0xFF0E3A3A)),
-                    Color.White.copy(alpha = 0.22f), Color(0xFFB7C2FF)
-                ) { onThemeModeChange(ThemeMode.LIQUID_GLASS_DARK) }
-                ThemePreviewCard("AMOLED Black", "True black, battery saver",
-                    themeMode == ThemeMode.PURE_BLACK, Modifier.weight(1f),
-                    listOf(Color.Black, Color(0xFF111116)), Color(0xFF1A1A20), Color(0xFFB7C2FF)
-                ) { onThemeModeChange(ThemeMode.PURE_BLACK) }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                ThemePreviewCard("Liquid Glass Auto", "Glass follows phone",
-                    themeMode == ThemeMode.LIQUID_GLASS, Modifier.weight(1f),
-                    listOf(Color(0xFF8FB7FF), Color(0xFF2A3247)), Color.White.copy(alpha = 0.45f), Color.White
-                ) { onThemeModeChange(ThemeMode.LIQUID_GLASS) }
-            }
+        // V1.5.31: only Default + Dual Pane UI themes.
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ThemePreviewCard("Default", "Follows phone",
+                themeMode == ThemeMode.SYSTEM, Modifier.weight(1f),
+                listOf(Color(0xFFF6F5FA), Color(0xFFDCE2FF)), Color.White, Color(0xFF4C5ED9)
+            ) { onThemeModeChange(ThemeMode.SYSTEM) }
+            ThemePreviewCard("Dual Pane", "Dark compact UI",
+                themeMode == ThemeMode.DUAL_PANE, Modifier.weight(1f),
+                listOf(Color(0xFF101418), Color(0xFF1F2833)), Color(0xFF171D24), Color(0xFF4DA3FF)
+            ) { onThemeModeChange(ThemeMode.DUAL_PANE) }
         }
-        Spacer(modifier = Modifier.height(10.dp))
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(vertical = 8.dp)) {
-                ThemeModeRow("Light", "Classic, always light",
-                    themeMode == ThemeMode.LIGHT) { onThemeModeChange(ThemeMode.LIGHT) }
-                ThemeModeRow("Dark", "Classic, always dark",
-                    themeMode == ThemeMode.DARK) { onThemeModeChange(ThemeMode.DARK) }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
-                        .clickable { onReduceEffectsChange(!reduceEffects) }
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Reduce effects", style = MaterialTheme.typography.bodyLarge)
-                        Text("Glass without blur or press morph — smoother on camellia",
-                            style = MaterialTheme.typography.bodySmall)
-                    }
-                    Switch(checked = reduceEffects, onCheckedChange = onReduceEffectsChange)
-                }
-            }
-        }
-
         Spacer(modifier = Modifier.height(12.dp))
 
         Card(modifier = Modifier.fillMaxWidth()) {

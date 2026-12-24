@@ -39,6 +39,17 @@ class V1531Test {
         assertTrue(s.contains("Color.Transparent"))
     }
 
+    @Test fun onlyDefaultAndDualPaneThemes() {
+        if (!base.isDirectory) return
+        val settings = File(base, "data/Settings.kt").readText()
+        assertTrue(settings.contains("enum class ThemeMode { SYSTEM, DUAL_PANE }"))
+        assertFalse(settings.contains("LIQUID_GLASS,"))
+        val ui = File(base, "ui/settings/SettingsScreen.kt").readText()
+        assertFalse(ui.contains("Liquid Glass Light"))
+        assertTrue(ui.contains("\"Dual Pane\""))
+        assertTrue(ui.contains("\"Default\""))
+    }
+
     @Test fun realDlnaCastNotFake() {
         if (!base.isDirectory) return
         val cast = File(base, "media/DlnaCast.kt").readText()
