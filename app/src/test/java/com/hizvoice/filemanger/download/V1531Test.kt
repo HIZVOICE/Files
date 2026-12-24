@@ -25,7 +25,7 @@ class V1531Test {
         for (label in listOf(
             "\"Playlist\"", "\"Share\"", "\"Subtitles\"",
             "\"Audio track\"", "\"Cast\"", "\"Info\"",
-            "\"Aspect ratio: \"", "\"Speed: \"",
+            "\"Aspect ratio: \"", "\"Speed: ${\"",
             "\"Speed\"", "\"Equalizer\"",
             "\"Sleep timer\"", "\"Snapshot\""
         )) assertTrue("missing $label", s.contains(label))

@@ -1886,7 +1886,7 @@ fun PlayerScreen(
                         menuExpanded = false; vlcTick++; vlcSheet = "Audio track"
                     }
                     GridItem(
-                        Icons.Filled.Headphones, "Background\nplayback",
+                        Icons.Filled.Headphones, "Background playback",
                         enabled = !vaultMode, active = backgroundPlay
                     ) {
                         backgroundPlay = !backgroundPlay
@@ -1912,20 +1912,20 @@ fun PlayerScreen(
                     }
                     if (!vaultMode) GridItem(
                         Icons.Filled.PictureInPictureAlt,
-                        "Auto floating\nvideo",
+                        "Auto floating video",
                         enabled = isVideo, active = autoPip
                     ) {
                         autoPip = !autoPip
                         Settings.setAutoPip(context, autoPip)
                     }
                     GridItem(
-                        Icons.Filled.Subtitles, "Load subtitle\nfile",
+                        Icons.Filled.Subtitles, "Load subtitle file",
                         enabled = isVideo
                     ) {
                         menuExpanded = false
                         subtitleLauncher.launch(arrayOf("*/*"))
                     }
-                    GridItem(Icons.Filled.Tune, "Audio / subtitle\ndelay") {
+                    GridItem(Icons.Filled.Tune, "Audio / subtitle delay") {
                         menuExpanded = false; vlcTick++
                         vlcSheet = "Audio / subtitle delay"
                     }
@@ -1945,7 +1945,7 @@ fun PlayerScreen(
                         Settings.setContinuePlay(context, continuePlay)
                     }
                     if (!vaultMode) GridItem(
-                        Icons.Filled.History, "Resume\nposition",
+                        Icons.Filled.History, "Resume position",
                         active = resumePosition
                     ) {
                         resumePosition = !resumePosition
