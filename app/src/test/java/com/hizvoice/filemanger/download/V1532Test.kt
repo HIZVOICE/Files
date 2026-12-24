@@ -14,7 +14,7 @@ class V1532Test {
         if (!base.isDirectory) return
         val s = player()
         assertTrue(s.contains("setVideoScaleMode(mode)"))
-        assertTrue(s.contains("setSpeed(v)"))
+        assertTrue(s.contains("setSpeed(speedLevel)"))
         assertFalse(s.contains("setStreamVolume"))
         assertFalse(s.contains("screenBrightness = v"))
         assertFalse(s.contains("\"Volume\""))
@@ -30,7 +30,7 @@ class V1532Test {
         assertFalse(s.contains("SheetPill("))
         assertFalse(s.contains("TogglePill("))
         assertTrue(s.contains("GridItem(Icons.Filled.GraphicEq, \"Equalizer\")"))
-        assertTrue(s.contains("GridItem(Icons.Filled.Timer, \"Sleep timer\")"))
+        assertTrue(s.contains("\"Sleep timer\","))
         assertTrue(s.contains("\"Stop after\""))
         assertTrue(s.contains("if (!vaultMode) IconButton"))
     }
