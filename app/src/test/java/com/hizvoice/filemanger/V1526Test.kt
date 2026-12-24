@@ -9,12 +9,14 @@ import org.junit.Test
 
 class V1526Test {
     @Test fun appearanceThemes() {
-        assertEquals(2, ThemeRules.appearanceThemes.size)
+        assertEquals(3, ThemeRules.appearanceThemes.size)
         assertEquals(ThemeMode.SYSTEM, ThemeRules.appearanceThemes.first())
-        assertTrue(ThemeMode.DUAL_PANE in ThemeRules.appearanceThemes)
+        assertTrue(ThemeMode.DARK in ThemeRules.appearanceThemes)
+        assertTrue(ThemeMode.AMOLED in ThemeRules.appearanceThemes)
     }
     @Test fun glassDetection() {
-        assertFalse(ThemeRules.isGlass(ThemeMode.DUAL_PANE))
+        assertFalse(ThemeRules.isGlass(ThemeMode.DARK))
+        assertFalse(ThemeRules.isGlass(ThemeMode.AMOLED))
                 assertFalse(ThemeRules.isGlass(ThemeMode.SYSTEM))
     }
     @Test fun alphaFloorReadability() {

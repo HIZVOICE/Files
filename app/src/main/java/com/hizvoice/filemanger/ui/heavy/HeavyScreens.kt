@@ -5,7 +5,7 @@ import com.hizvoice.filemanger.ui.components.FilesAlertDialog
 import android.net.Uri
 import android.os.Environment
 import android.util.Base64
-import androidx.activity.compose.BackHandler
+import com.hizvoice.filemanger.ui.components.FilesBackHandler as BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager

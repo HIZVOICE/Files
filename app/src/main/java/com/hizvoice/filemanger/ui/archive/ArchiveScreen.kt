@@ -5,7 +5,7 @@ import com.hizvoice.filemanger.ui.components.FilesAlertDialog
 import com.hizvoice.filemanger.ui.components.PillShape
 import com.hizvoice.filemanger.ui.components.PillHeight
 import com.hizvoice.filemanger.ui.components.PillButton
-import androidx.activity.compose.BackHandler
+import com.hizvoice.filemanger.ui.components.FilesBackHandler as BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi

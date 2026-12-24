@@ -2,9 +2,10 @@ package com.hizvoice.filemanger.data
 
 import android.content.Context
 
-/** V1.5.31: only two themes — Default (SYSTEM, follows phone)
- *  and Dual Pane UI (white clean Dual Pane UI across the app). */
-enum class ThemeMode { SYSTEM, DUAL_PANE }
+/** V1.5.35 themes (Hizvoice): Default (SYSTEM, follows
+ *  phone), Dark, and AMOLED true black. The old Dual Pane
+ *  theme choice migrates to Dark (see themeMode()). */
+enum class ThemeMode { SYSTEM, DARK, AMOLED }
 
 /** Browse/Recent/archive layout (V1.0.7 grid toggle). */
 enum class ViewMode { LIST, GRID }
@@ -230,9 +231,14 @@ object Settings {
     fun themeMode(context: Context): ThemeMode {
         val name = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_THEME_MODE, ThemeMode.SYSTEM.name)
-        // V1.5.31: Liquid Glass / AMOLED / Light / Dark /
-        // HyperOS removed; any saved old choice migrates
-        // to Default and is persisted.
+        // V1.5.35: saved Dual Pane theme migrates to Dark
+        // and is persisted (Hizvoice: it was just a black
+        // theme, so name it honestly). Older removed themes
+        // migrate to Default below.
+        if (name == "DUAL_PANE") {
+            setThemeMode(context, ThemeMode.DARK)
+            return ThemeMode.DARK
+        }
         val mode = ThemeMode.entries.firstOrNull { it.name == name }
         if (mode == null) {
             setThemeMode(context, ThemeMode.SYSTEM)

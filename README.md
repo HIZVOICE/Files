@@ -13,6 +13,13 @@ else's app. Copy *features / ideas* only, reimplement them your way.
 - **Min SDK:** 30 (Android 11+), **Target SDK:** 35, **Compile SDK:** 35
 - **UI style:** Material 3 Expressive (dynamic colour on Android 12+)
 
+## Updates (V1.5.35)
+- Player: Snapshot icon bigger; Playlist top-right icon hidden (middle swipe opens the list).
+- Equalizer presets are pills on the Files dark player background.
+- Predictive back gesture everywhere (folders, viewers, player, Settings): screen follows the edge swipe, cancel settles back; player side/middle gestures unchanged.
+- Dual pane: bigger proper icons/thumbnails (images/videos show thumbnails), tap opens/plays like Browse, long-press/⋮ opens the full Browse menu.
+- Themes: Default | Dark | AMOLED (true black); Dual Pane theme name gone, saved choice migrates to Dark.
+
 ## Updates (V1.5.34)
 - Player: duplicate Info top icon removed; Fullscreen (before Shuffle) and Snapshot (after Repeat) now on the player, out of the sheet.
 - Up next list is pills on the dark sheet, each track its own pill (no white board).

@@ -39,14 +39,15 @@ class V1531Test {
         assertTrue(s.contains("Color.Transparent"))
     }
 
-    @Test fun onlyDefaultAndDualPaneThemes() {
+    @Test fun onlyDefaultDarkAmoledThemes() {
         if (!base.isDirectory) return
         val settings = File(base, "data/Settings.kt").readText()
-        assertTrue(settings.contains("enum class ThemeMode { SYSTEM, DUAL_PANE }"))
+        assertTrue(settings.contains("enum class ThemeMode { SYSTEM, DARK, AMOLED }"))
         assertFalse(settings.contains("LIQUID_GLASS,"))
         val ui = File(base, "ui/settings/SettingsScreen.kt").readText()
         assertFalse(ui.contains("Liquid Glass Light"))
-        assertTrue(ui.contains("\"Dual Pane\""))
+        assertTrue(ui.contains("\"Dark\""))
+        assertTrue(ui.contains("\"AMOLED\""))
         assertTrue(ui.contains("\"Default\""))
     }
 

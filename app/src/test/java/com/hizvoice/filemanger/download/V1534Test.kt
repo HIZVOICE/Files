@@ -31,9 +31,11 @@ class V1534Test {
     @Test fun playerPendingItems() {
         if (!base.isDirectory) return
         val s = read("ui/player/PlayerScreen.kt")
-        // 1 Info duplicate gone, Share/Playlist/Cast stay.
+        // 1 Info duplicate gone, Share/Cast stay
+        // (Playlist top icon hidden in V1.5.35).
         assertFalse(s.contains("contentDescription = \"Info\""))
-        for (label in listOf("Share", "Playlist", "Cast"))
+        assertFalse(s.contains("contentDescription = \"Playlist\""))
+        for (label in listOf("Share", "Cast"))
             assertTrue(s.contains("contentDescription = \"$label\""))
         // 2 Up next pills on dark sheet, no divider board.
         assertTrue(s.contains("each track its own pill"))
@@ -81,14 +83,14 @@ class V1534Test {
         assertTrue(ui.contains("SettingsSectionHeader"))
         assertTrue(ui.contains("SettingsIconChip"))
         assertTrue(ui.contains("surfaceContainerLow"))
-        assertTrue(ui.contains("Files 1.5.34"))
+        assertTrue(ui.contains("Files 1.5.35"))
         // No setting lost in the makeover.
         for (label in listOf(
             "Dynamic colour", "Show hidden files", "Category order",
             "Menu style", "Pin Dev tab", "Left tab", "Dual Pane start",
             "Pair from notification", "Auto-reconnect", "Root access",
             "Keep deleted items for", "Check for updates automatically",
-            "Check now", "Default", "Dual Pane"
+            "Check now", "Default", "Dark", "AMOLED"
         )) assertTrue("settings lost $label", ui.contains(label))
     }
 }

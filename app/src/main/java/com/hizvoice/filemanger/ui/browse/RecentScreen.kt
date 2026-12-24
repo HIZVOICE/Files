@@ -31,7 +31,7 @@ import com.hizvoice.filemanger.ui.components.OperationProgressDialog
 import com.hizvoice.filemanger.ui.components.rememberOperationProgress
 import com.hizvoice.filemanger.ui.components.RoundCheckbox
 import java.util.Calendar
-import androidx.activity.compose.BackHandler
+import com.hizvoice.filemanger.ui.components.FilesBackHandler as BackHandler
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement

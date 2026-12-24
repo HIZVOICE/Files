@@ -1,6 +1,6 @@
 package com.hizvoice.filemanger.ui.clean
 
-import androidx.activity.compose.BackHandler
+import com.hizvoice.filemanger.ui.components.FilesBackHandler as BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box

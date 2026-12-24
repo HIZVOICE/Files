@@ -41,13 +41,13 @@ class V1532Test {
         assertFalse(s.contains("Color.White.copy(alpha = 0.28f)"))
     }
 
-    @Test fun dualPaneWhiteAcrossApp() {
+    @Test fun darkAmoledThemes() {
         if (!base.isDirectory) return
         val theme = File(base, "ui/theme/Theme.kt").readText()
-        assertTrue(theme.contains("background = Color.White"))
-        assertTrue(theme.contains("surface = Color.White"))
-        assertTrue(theme.contains("if (dualPane) false"))
-        assertTrue(theme.contains("DUAL_PANE -> false"))
-        assertFalse(theme.contains("background = Color(0xFF101418)"))
+        // V1.5.35 supersedes Dual Pane white theme.
+        assertTrue(theme.contains("background = Color.Black"))
+        assertTrue(theme.contains("surface = Color.Black"))
+        assertTrue(theme.contains("ThemeMode.AMOLED -> true"))
+        assertFalse(theme.contains("DUAL_PANE"))
     }
 }

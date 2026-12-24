@@ -1,6 +1,6 @@
 package com.hizvoice.filemanger.ui
 
-import androidx.activity.compose.BackHandler
+import com.hizvoice.filemanger.ui.components.FilesBackHandler as BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -648,7 +648,10 @@ fun FilesApp(
                 )
                 Tab.DUAL -> com.hizvoice.filemanger.ui.system.DualPaneScreen(
                     embedded = true,
-                    onBack = { tab = Tab.BROWSE; barVisible = true }
+                    onBack = { tab = Tab.BROWSE; barVisible = true },
+                    handlers = handlers,
+                    onMoveToVault = { vaultMoveFiles = it },
+                    onOpenSystem = { systemPage = it }
                 )
                 Tab.CLEAN -> key(cleanResetNonce) {
                     CleanScreen(
@@ -977,7 +980,10 @@ fun FilesApp(
         "dual" -> {
             BackHandler { systemPage = null }
             com.hizvoice.filemanger.ui.system.DualPaneScreen(
-                onBack = { systemPage = null }
+                onBack = { systemPage = null },
+                handlers = handlers,
+                onMoveToVault = { vaultMoveFiles = it },
+                onOpenSystem = { systemPage = it }
             )
         }
         "vault" -> {

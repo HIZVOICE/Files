@@ -22,6 +22,12 @@ import com.hizvoice.filemanger.system.HomeShortcuts
 import com.hizvoice.filemanger.ui.FilesApp
 import com.hizvoice.filemanger.ui.theme.FilesTheme
 import com.hizvoice.filemanger.ui.theme.SystemBarOverride
+import com.hizvoice.filemanger.ui.components.PredictiveBackState
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.dp
+import androidx.activity.BackEventCompat
 import androidx.compose.ui.graphics.Color
 
 class MainActivity : FragmentActivity() {
@@ -101,9 +107,28 @@ class MainActivity : FragmentActivity() {
                 // pills and FAB above the system navigation bar;
                 // per-screen navigationBarsPadding was removed to
                 // avoid double insets.
+                // V1.5.35 predictive back: root follows the
+                // system edge gesture (progress from
+                // FilesBackHandler) — slide toward the swipe
+                // edge, slight scale, rounded corners; commit
+                // fires the back action, cancel settles back.
+                val predictiveProgress = PredictiveBackState.progress
+                val predictiveEdge = PredictiveBackState.swipeEdge
                 Box(
                     modifier = androidx.compose.ui.Modifier
                         .fillMaxSize()
+                        .graphicsLayer {
+                            val p = predictiveProgress
+                            val dir = if (predictiveEdge ==
+                                BackEventCompat.EDGE_LEFT) 1f else -1f
+                            translationX = dir * p * 140.dp.toPx()
+                            val scale = 1f - 0.06f * p
+                            scaleX = scale
+                            scaleY = scale
+                            shadowElevation = 24f * p
+                            shape = RoundedCornerShape((24 * p).dp)
+                            clip = p > 0f
+                        }
                         .background(
                             if (SystemBarOverride.darkSurfaceActive) Color.Black
                             else MaterialTheme.colorScheme.background

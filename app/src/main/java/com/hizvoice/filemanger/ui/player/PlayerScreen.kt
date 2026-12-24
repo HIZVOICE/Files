@@ -22,7 +22,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.view.PixelCopy
-import androidx.activity.compose.BackHandler
+import com.hizvoice.filemanger.ui.components.FilesBackHandler as BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -1539,9 +1539,9 @@ fun PlayerScreen(
             modifier = Modifier.fillMaxSize()
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Top row (V1.5.34): back left; Share,
-                // Playlist and Cast icons top-right (Info removed:
-                // it only repeated the title/track line below).
+                // Top row (V1.5.35): back left; Share and Cast
+                // icons top-right (Info removed V1.5.34, Playlist
+                // hidden V1.5.35 — middle swipe opens the list).
                 // Inset below the status bar, audio + video.
                 // Vault never shares/casts.
                 Row(
@@ -1581,9 +1581,6 @@ fun PlayerScreen(
                         }
                     }) {
                         Icon(Icons.Filled.Share, contentDescription = "Share", tint = Color.White)
-                    }
-                    IconButton(onClick = { showQueue = true }) {
-                        Icon(Icons.Filled.QueueMusic, contentDescription = "Playlist", tint = Color.White)
                     }
                     if (!vaultMode) IconButton(onClick = {
                         castSheet = true
@@ -1839,8 +1836,9 @@ fun PlayerScreen(
                                 modifier = Modifier.size(26.dp)
                             )
                         }
-                        // V1.5.34 Snapshot on the player, after
-                        // Repeat (Hizvoice); out of the sheet.
+                        // V1.5.35 Snapshot on the player, after
+                        // Repeat, bigger (32dp — the camera glyph
+                        // read tiny beside Repeat at 26dp).
                         IconButton(
                             onClick = { snapshotCurrent() },
                             enabled = isVideo
@@ -1851,7 +1849,7 @@ fun PlayerScreen(
                                 tint = if (isVideo)
                                     Color.White.copy(alpha = 0.75f)
                                 else Color.White.copy(alpha = 0.25f),
-                                modifier = Modifier.size(26.dp)
+                                modifier = Modifier.size(32.dp)
                             )
                         }
                         Spacer(modifier = Modifier.weight(1f))
@@ -2480,8 +2478,12 @@ fun PlayerScreen(
             shape = androidx.compose.foundation.shape.RoundedCornerShape(
                 topStart = 28.dp, topEnd = 28.dp
             ),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            contentColor = MaterialTheme.colorScheme.onSurface
+            // V1.5.35: Files dark player background (was the
+            // light theme surface — white board in light mode,
+            // Hizvoice Equalizer screenshot). Every vlcSheet
+            // surface (Equalizer/Speed/tracks/delay) shares it.
+            containerColor = Color(0xFF1C1C1E),
+            contentColor = Color.White
         ) {
             Column(
                 modifier = Modifier
@@ -2567,29 +2569,26 @@ fun PlayerScreen(
                         }
                     }
                     "Equalizer" -> {
-                        Row(
-                            modifier = Modifier.fillMaxWidth()
-                                .clickable { vlc.applyEqualizerPreset(-1); vlcTick++ }
-                                .padding(vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        // V1.5.35: presets as pills on the dark
+                        // sheet (Hizvoice), selected filled.
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("Off", modifier = Modifier.weight(1f))
-                            if (vlc.equalizerPresetIndex() == -1) Icon(
-                                Icons.Filled.Check, contentDescription = "Selected"
+                            PillButton(
+                                label = "Off",
+                                filled = vlc.equalizerPresetIndex() == -1,
+                                onClick = {
+                                    vlc.applyEqualizerPreset(-1); vlcTick++
+                                }
                             )
-                        }
-                        vlc.equalizerPresets().forEachIndexed { index, name ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth()
-                                    .clickable {
+                            vlc.equalizerPresets().forEachIndexed { index, name ->
+                                PillButton(
+                                    label = name,
+                                    filled = vlc.equalizerPresetIndex() == index,
+                                    onClick = {
                                         vlc.applyEqualizerPreset(index); vlcTick++
                                     }
-                                    .padding(vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(name, modifier = Modifier.weight(1f))
-                                if (vlc.equalizerPresetIndex() == index) Icon(
-                                    Icons.Filled.Check, contentDescription = "Selected"
                                 )
                             }
                         }

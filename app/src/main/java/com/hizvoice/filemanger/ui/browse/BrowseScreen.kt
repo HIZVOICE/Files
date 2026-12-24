@@ -8,8 +8,9 @@ import com.hizvoice.filemanger.ui.components.dragSelectList
 import com.hizvoice.filemanger.ui.components.PillButton
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.os.Build
 import android.webkit.MimeTypeMap
-import androidx.activity.compose.BackHandler
+import com.hizvoice.filemanger.ui.components.FilesBackHandler as BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -1196,7 +1197,12 @@ fun BrowseScreen(
     // drag-select elsewhere are untouched.
     val folderSwipeOffset = remember { Animatable(0f) }
     var folderSwipeWidthPx by remember { mutableIntStateOf(0) }
-    val folderSwipeAvailable = inputEnabled && !atHome &&
+    // V1.5.35: Android 13+ system predictive back owns the
+    // edge (FilesBackHandler + root transform); the custom
+    // folder strip stays for older versions only, so the two
+    // never fight over one swipe.
+    val folderSwipeAvailable = inputEnabled &&
+        Build.VERSION.SDK_INT < 33 && !atHome &&
         categoryFilter == null && query.isBlank() && !searchExpanded &&
         selected.isEmpty() && pillEntry == null && canGoBack
     val folderSwipePreviousLabel = when {

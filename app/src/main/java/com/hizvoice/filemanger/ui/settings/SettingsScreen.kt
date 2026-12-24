@@ -249,7 +249,8 @@ fun SettingsScreen(
         SettingsSectionHeader("Appearance", Icons.Filled.Palette)
         Spacer(modifier = Modifier.height(8.dp))
 
-        // V1.5.31: only Default + Dual Pane, pill choices.
+        // V1.5.35: Default | Dark | AMOLED pill choices
+        // (Dual Pane theme name gone; choice migrates to Dark).
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PillButton(
                 label = if (themeMode == ThemeMode.SYSTEM) "Default \u2713" else "Default",
@@ -258,10 +259,16 @@ fun SettingsScreen(
                 filled = themeMode == ThemeMode.SYSTEM
             )
             PillButton(
-                label = if (themeMode == ThemeMode.DUAL_PANE) "Dual Pane \u2713" else "Dual Pane",
-                onClick = { onThemeModeChange(ThemeMode.DUAL_PANE) },
+                label = if (themeMode == ThemeMode.DARK) "Dark \u2713" else "Dark",
+                onClick = { onThemeModeChange(ThemeMode.DARK) },
                 modifier = Modifier.weight(1f),
-                filled = themeMode == ThemeMode.DUAL_PANE
+                filled = themeMode == ThemeMode.DARK
+            )
+            PillButton(
+                label = if (themeMode == ThemeMode.AMOLED) "AMOLED \u2713" else "AMOLED",
+                onClick = { onThemeModeChange(ThemeMode.AMOLED) },
+                modifier = Modifier.weight(1f),
+                filled = themeMode == ThemeMode.AMOLED
             )
         }
         Spacer(modifier = Modifier.height(8.dp))
@@ -752,7 +759,7 @@ fun SettingsScreen(
             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
         ) {
             Column(modifier = Modifier.padding(12.dp)) {
-                Text("Files 1.5.34", style = MaterialTheme.typography.bodyLarge)
+                Text("Files 1.5.35", style = MaterialTheme.typography.bodyLarge)
                 Text(
                     "com.hizvoice.filemanger — open-source file manager by Hizvoice",
                     style = MaterialTheme.typography.bodySmall,

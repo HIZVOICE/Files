@@ -2,7 +2,7 @@ package com.hizvoice.filemanger.ui.network
 
 import com.hizvoice.filemanger.ui.components.FilesAlertDialog
 
-import androidx.activity.compose.BackHandler
+import com.hizvoice.filemanger.ui.components.FilesBackHandler as BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll

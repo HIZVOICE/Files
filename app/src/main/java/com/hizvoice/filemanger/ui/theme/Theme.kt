@@ -64,25 +64,20 @@ private val DarkColors = darkColorScheme(
     surfaceVariant = Color(0xFF2C2C38)
 )
 
-/** V1.5.32 Dual Pane UI theme: the white clean Dual Pane
- *  screen UI across the whole app — white background, black
- *  text, blue active path/accent, light grey dividers. */
-private fun ColorScheme.toDualPane(): ColorScheme = copy(
-    primary = Color(0xFF4C5ED9), onPrimary = Color.White,
-    primaryContainer = Color(0xFFDCE2FF), onPrimaryContainer = Color(0xFF1B2A7A),
-    secondary = Color(0xFF5A5D72), onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE3E5F2), onSecondaryContainer = Color(0xFF1A1C2A),
-    tertiary = Color(0xFF006A60), onTertiary = Color.White,
-    background = Color.White, onBackground = Color(0xFF111318),
-    surface = Color.White, onSurface = Color(0xFF111318),
-    surfaceVariant = Color(0xFFF0F0F5), onSurfaceVariant = Color(0xFF44474F),
-    surfaceContainerLowest = Color.White,
-    surfaceContainerLow = Color(0xFFFAFAFC),
-    surfaceContainer = Color(0xFFF4F4F8),
-    surfaceContainerHigh = Color(0xFFECECF2),
-    surfaceContainerHighest = Color(0xFFE2E2EC),
-    surfaceDim = Color(0xFFF0F0F5), surfaceBright = Color.White,
-    outline = Color(0xFFC9C9D4), outlineVariant = Color(0xFFE1E1EA)
+/** V1.5.35 AMOLED: true black background/surfaces for
+ *  AMOLED screens (pixels off), readable light text. */
+private fun ColorScheme.toAmoled(): ColorScheme = copy(
+    background = Color.Black, onBackground = Color(0xFFF2F2F7),
+    surface = Color.Black, onSurface = Color(0xFFF2F2F7),
+    surfaceVariant = Color(0xFF141419),
+    onSurfaceVariant = Color(0xFFC6C6D1),
+    surfaceContainerLowest = Color.Black,
+    surfaceContainerLow = Color(0xFF0A0A0D),
+    surfaceContainer = Color(0xFF101014),
+    surfaceContainerHigh = Color(0xFF17171D),
+    surfaceContainerHighest = Color(0xFF1F1F27),
+    surfaceDim = Color.Black, surfaceBright = Color(0xFF23232D),
+    outline = Color(0xFF4A4A57), outlineVariant = Color(0xFF2A2A34)
 )
 
 /** V1.5.26 whole-UI theme style, read by shared components. */
@@ -101,7 +96,8 @@ object ThemeRules {
     fun isGlass(mode: com.hizvoice.filemanger.data.ThemeMode): Boolean = false
     val appearanceThemes: List<com.hizvoice.filemanger.data.ThemeMode> = listOf(
         com.hizvoice.filemanger.data.ThemeMode.SYSTEM,
-        com.hizvoice.filemanger.data.ThemeMode.DUAL_PANE
+        com.hizvoice.filemanger.data.ThemeMode.DARK,
+        com.hizvoice.filemanger.data.ThemeMode.AMOLED
     )
 }
 
@@ -140,10 +136,16 @@ fun FilesTheme(
     reduceEffects: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    val dualPane =
-        themeMode == com.hizvoice.filemanger.data.ThemeMode.DUAL_PANE
-    val darkTheme = if (dualPane) false else isSystemInDarkTheme()
+    val amoled =
+        themeMode == com.hizvoice.filemanger.data.ThemeMode.AMOLED
+    val darkTheme = when (themeMode) {
+        com.hizvoice.filemanger.data.ThemeMode.SYSTEM ->
+            isSystemInDarkTheme()
+        com.hizvoice.filemanger.data.ThemeMode.DARK,
+        com.hizvoice.filemanger.data.ThemeMode.AMOLED -> true
+    }
     val baseScheme = when {
+        amoled -> DarkColors
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val context = LocalContext.current
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
@@ -151,7 +153,7 @@ fun FilesTheme(
         darkTheme -> DarkColors
         else -> LightColors
     }
-    val colorScheme = if (dualPane) baseScheme.toDualPane() else baseScheme
+    val colorScheme = if (amoled) baseScheme.toAmoled() else baseScheme
     // V1.5.6 status-bar root cause: enableEdgeToEdge() picks
     // status/navigation icon colour from the SYSTEM light/dark
     // setting, but Files has its own theme (Dark / Pure black /
@@ -174,18 +176,11 @@ fun FilesTheme(
             }
         }
     }
-    // Dual Pane = compact tight corners; Default = expressive.
-    val shapes = if (dualPane) Shapes(
-        extraSmall = RoundedCornerShape(4.dp),
-        small = RoundedCornerShape(6.dp),
-        medium = RoundedCornerShape(8.dp),
-        large = RoundedCornerShape(10.dp),
-        extraLarge = RoundedCornerShape(12.dp)
-    ) else Shapes()
+    val shapes = Shapes()
     CompositionLocalProvider(
         LocalGlassStyle provides GlassStyle(
             glass = false, dark = darkTheme,
-            reduceEffects = reduceEffects, amoled = false
+            reduceEffects = reduceEffects, amoled = amoled
         )
     ) {
         MaterialTheme(colorScheme = colorScheme, shapes = shapes) {
@@ -256,6 +251,7 @@ fun isAppDarkTheme(context: android.content.Context): Boolean {
         android.content.res.Configuration.UI_MODE_NIGHT_YES
     return when (com.hizvoice.filemanger.data.Settings.themeMode(context)) {
         com.hizvoice.filemanger.data.ThemeMode.SYSTEM -> systemDark
-        com.hizvoice.filemanger.data.ThemeMode.DUAL_PANE -> false
+        com.hizvoice.filemanger.data.ThemeMode.DARK,
+        com.hizvoice.filemanger.data.ThemeMode.AMOLED -> true
     }
 }

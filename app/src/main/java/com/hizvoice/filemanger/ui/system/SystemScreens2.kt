@@ -66,6 +66,30 @@ import com.hizvoice.filemanger.tasks.TaskProgressRow
 import com.hizvoice.filemanger.tasks.TaskStatus
 import com.hizvoice.filemanger.tasks.rememberNotificationGate
 import com.hizvoice.filemanger.ui.browse.pasteFiles
+import com.hizvoice.filemanger.ui.browse.ActionChipSheet
+import com.hizvoice.filemanger.ui.browse.ExtractArchiveDialog
+import com.hizvoice.filemanger.ui.browse.OpenHandlers
+import com.hizvoice.filemanger.ui.browse.RowActions
+import com.hizvoice.filemanger.ui.browse.openFile
+import com.hizvoice.filemanger.ui.components.FileLeadingVisual
+import com.hizvoice.filemanger.ui.player.isMediaFile
+import com.hizvoice.filemanger.ui.reader.isImageFile
+import com.hizvoice.filemanger.ui.share.copyPathToClipboard
+import com.hizvoice.filemanger.ui.share.shareFilesDirect
+import com.hizvoice.filemanger.ui.tools.ChecksumDialog
+import com.hizvoice.filemanger.ui.tools.CreateArchiveDialog
+import com.hizvoice.filemanger.ui.tools.SplitMergeDialog
+import com.hizvoice.filemanger.data.Permissions
+import com.hizvoice.filemanger.root.RootShell
+import com.hizvoice.filemanger.system.HomeShortcuts
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.webkit.MimeTypeMap
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -76,14 +100,29 @@ import kotlinx.coroutines.withContext
 /**
  * V1.5.28 MT-exact dual pane: both panes side-by-side always
  * (portrait too), path headers, .. parent, date/size rows,
- * bottom Back/Forward/New/Swap/Up for the active pane. Default both
+ * bottom Back/Forward/New/Swap/Up for the active pane.
+ * V1.5.35 (Hizvoice): bigger proper icons/thumbnails (shared
+ * FileLeadingVisual, images/videos show thumbnails), tap a
+ * file opens/plays it like Browse, long-press or ⋮ opens the
+ * full Browse menu (ActionChipSheet + RowActions) — not only
+ * copy/move. Copy/Move in that menu transfer to the other
+ * pane; Select arms the transfer row. Default both
  * Internal; root granted + root mode + start=Root (or Last with a
  * saved root pane) opens pane A at / and B Internal. Start mode
  * and per-pane folders persist in Settings.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-fun DualPaneScreen(onBack: () -> Unit, embedded: Boolean = false) {
+fun DualPaneScreen(
+    onBack: () -> Unit,
+    embedded: Boolean = false,
+    handlers: OpenHandlers = OpenHandlers(
+        onText = {}, onPdf = {}, onMedia = { _, _ -> },
+        onPayload = {}, onInstallSplit = {}
+    ),
+    onMoveToVault: (List<File>) -> Unit = {},
+    onOpenSystem: (String) -> Unit = {}
+) {
     val context = LocalContext.current
     val internal = remember { FileRepository.internalStorageRoot() }
     val roots = remember { FileRepository.storageVolumes(context).map { it.root } }
@@ -107,6 +146,18 @@ fun DualPaneScreen(onBack: () -> Unit, embedded: Boolean = false) {
     var fwdA by remember { mutableStateOf<List<File>>(emptyList()) }
     var fwdB by remember { mutableStateOf<List<File>>(emptyList()) }
     var showNewFolder by remember { mutableStateOf(false) }
+    // V1.5.35 full-menu state (pane that owns the entry kept
+    // so Copy/Move know the other pane + dialogs refresh).
+    var menuEntry by remember { mutableStateOf<Triple<Int, FileEntry, List<FileEntry>>?>(null) }
+    var renameEntry by remember { mutableStateOf<FileEntry?>(null) }
+    var deleteEntry by remember { mutableStateOf<FileEntry?>(null) }
+    var propertiesEntry by remember { mutableStateOf<FileEntry?>(null) }
+    var extractEntry by remember { mutableStateOf<FileEntry?>(null) }
+    var checksumFile by remember { mutableStateOf<File?>(null) }
+    var compressEntry by remember { mutableStateOf<Pair<Int, FileEntry>?>(null) }
+    var splitMergeFile by remember { mutableStateOf<File?>(null) }
+    var symlinkEntry by remember { mutableStateOf<FileEntry?>(null) }
+    var compareFirst by remember { mutableStateOf<File?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var refreshKey by remember { mutableIntStateOf(0) }
     fun setDir(pane: Int, dir: File, record: Boolean = true) {
@@ -134,6 +185,7 @@ fun DualPaneScreen(onBack: () -> Unit, embedded: Boolean = false) {
         else { fwdB = stack.dropLast(1); backB = backB + cur }
         setDir(pane, next, record = false)
     }
+    val scope = rememberCoroutineScope()
     val withNotifications = rememberNotificationGate()
     var transferTaskId by remember { mutableStateOf(BackgroundTasks.findRunning("paste:")?.id) }
     var transferHandledTaskId by remember { mutableStateOf<Long?>(null) }
@@ -177,6 +229,140 @@ fun DualPaneScreen(onBack: () -> Unit, embedded: Boolean = false) {
             }
         }
     }
+
+    // V1.5.35: tap opens/plays like Browse (same openFile +
+    // handlers, media/image queues from this pane, root files
+    // copied to cache first).
+    fun openEntry(pane: Int, entry: FileEntry, paneEntries: List<FileEntry>) {
+        if (entry.isDirectory) { setDir(pane, entry.file); return }
+        if (rootEnabled && RootFiles.needsRoot(entry.file, roots)) {
+            scope.launch {
+                val copy = withContext(Dispatchers.IO) {
+                    RootFiles.copyToCache(context, entry.file)
+                }
+                if (copy != null) {
+                    openFile(context, FileEntry(copy), handlers,
+                        { message = it }, listOf(copy))
+                } else message = "Could not read ${entry.name} with root."
+            }
+            return
+        }
+        val mediaQueue = paneEntries
+            .filter { !it.isDirectory && isMediaFile(it.file) }
+            .map { it.file }
+        val imageQueue = paneEntries
+            .filter { !it.isDirectory && isImageFile(it.file) }
+            .map { it.file }
+        openFile(context, entry, handlers, { message = it },
+            mediaQueue, imageQueue)
+    }
+    fun openWithEntry(entry: FileEntry) {
+        if (entry.isDirectory) return
+        if (entry.extension == "apk" &&
+            !Permissions.canInstallUnknownApps(context)) {
+            message = "Allow Files to install unknown apps, then tap the APK again."
+            context.startActivity(Permissions.installUnknownAppsIntent(context))
+            return
+        }
+        fun launch(file: File) {
+            try {
+                val uri = androidx.core.content.FileProvider.getUriForFile(
+                    context, "${context.packageName}.fileprovider", file)
+                val mime = context.contentResolver.getType(uri)
+                    ?: MimeTypeMap.getSingleton()
+                        .getMimeTypeFromExtension(entry.extension) ?: "*/*"
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, mime)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(intent, "Open with"))
+            } catch (_: ActivityNotFoundException) {
+                message = "No app found to open ${entry.name}."
+            } catch (_: IllegalArgumentException) {
+                message = "Cannot open ${entry.name} from this location."
+            }
+        }
+        if (rootEnabled && RootFiles.needsRoot(entry.file, roots)) {
+            scope.launch {
+                val copy = withContext(Dispatchers.IO) {
+                    RootFiles.copyToCache(context, entry.file)
+                }
+                if (copy != null) launch(copy)
+                else message = "Could not read ${entry.name} with root."
+            }
+        } else launch(entry.file)
+    }
+    fun shareEntry(entry: FileEntry) {
+        if (rootEnabled && !entry.isDirectory &&
+            RootFiles.needsRoot(entry.file, roots)) {
+            scope.launch {
+                val copy = withContext(Dispatchers.IO) {
+                    RootFiles.copyToCache(context, entry.file)
+                }
+                if (copy != null) shareFilesDirect(context, listOf(copy)) {
+                    message = it
+                } else message = "Could not prepare ${entry.name} for sharing with root."
+            }
+        } else shareFilesDirect(context, listOf(entry.file)) { message = it }
+    }
+    // Full Browse menu actions for one dual-pane entry.
+    fun dualRowActions(pane: Int, entry: FileEntry,
+                       paneEntries: List<FileEntry>) = RowActions(
+        onOpen = { openEntry(pane, entry, paneEntries) },
+        onOpenWith = { openWithEntry(entry) },
+        onCopy = {
+            transfer(entry.file, if (pane == 0) dirB else dirA, false)
+        },
+        onMove = {
+            transfer(entry.file, if (pane == 0) dirB else dirA, true)
+        },
+        onSelect = {
+            if (pane == 0) selectedA = entry.file else selectedB = entry.file
+            message = "Selected ${entry.name} — use Copy/Move row"
+        },
+        onShare = { shareEntry(entry) },
+        onRename = { renameEntry = entry },
+        onDelete = { deleteEntry = entry },
+        onProperties = { propertiesEntry = entry },
+        onExtract = { extractEntry = entry },
+        onChecksum = { checksumFile = entry.file },
+        onEdit = { handlers.onText(entry.file) },
+        onHex = { handlers.onHex(entry.file) },
+        onCompare = {
+            val first = compareFirst
+            if (first == null) {
+                compareFirst = entry.file
+                message = "Compare: now pick the second file (Compare again)"
+            } else {
+                compareFirst = null
+                handlers.onCompare(first, entry.file)
+            }
+        },
+        onCompress = { compressEntry = pane to entry },
+        onSplitMerge = { splitMergeFile = entry.file },
+        onSymlink = { symlinkEntry = entry },
+        onBookmark = {
+            message = if (Settings.toggleBookmark(
+                    context, entry.file.absolutePath))
+                "Bookmarked ${entry.name}" else "Bookmark removed"
+        },
+        onCopyPath = {
+            copyPathToClipboard(context, entry.file.absolutePath)
+            message = "Path copied"
+        },
+        onAddToHome = {
+            message = HomeShortcuts.requestPin(context, entry.file)
+        },
+        onMoveToVault = { onMoveToVault(listOf(entry.file)) },
+        onTerminalHere = {
+            val dir = if (entry.isDirectory) entry.file
+                else entry.file.parentFile
+            onOpenSystem("terminal:" + (dir?.absolutePath ?: "/sdcard/Download"))
+        },
+        onOpenLocation = {
+            entry.file.parentFile?.let { setDir(pane, it) }
+        }
+    )
     @Composable
     fun Pane(pane: Int, dir: File, selected: File?, onSelect: (File?) -> Unit, modifier: Modifier = Modifier) {
         var entries by remember(dir.absolutePath, refreshKey) { mutableStateOf<List<FileEntry>>(emptyList()) }
@@ -207,12 +393,16 @@ fun DualPaneScreen(onBack: () -> Unit, embedded: Boolean = false) {
             else LazyColumn(Modifier.fillMaxSize()) {
                 // MT ".." parent row first
                 if (dir.absolutePath != "/") item(key = ".." + pane) {
-                    Column(Modifier.fillMaxWidth().clickable {
+                    Row(Modifier.fillMaxWidth().clickable {
                         activePane = pane; dir.parentFile?.let { setDir(pane, it) }
-                    }.padding(horizontal = 8.dp, vertical = 4.dp)) {
-                        Text("📁 ..", style = MaterialTheme.typography.bodySmall, maxLines = 1)
-                        Text("parent folder", style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }.padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        FileLeadingVisual(FileEntry(dir), size = 36.dp)
+                        Column(Modifier.padding(start = 8.dp)) {
+                            Text("..", style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                            Text("parent folder", style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
                 }
@@ -222,24 +412,45 @@ fun DualPaneScreen(onBack: () -> Unit, embedded: Boolean = false) {
                 }
                 items(entries, key = { it.file.absolutePath }) { entry ->
                     val isSel = selected?.absolutePath == entry.file.absolutePath
-                    Column(Modifier.fillMaxWidth()
+                    // V1.5.35: bigger proper icon/thumbnail,
+                    // tap opens/plays, long-press/⋮ full menu.
+                    Row(Modifier.fillMaxWidth()
                         .background(if (isSel) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
                             else androidx.compose.ui.graphics.Color.Transparent)
                         .combinedClickable(
                             onClick = {
                                 activePane = pane
-                                if (entry.isDirectory) setDir(pane, entry.file) else onSelect(entry.file)
+                                onSelect(if (entry.isDirectory) null else entry.file)
+                                openEntry(pane, entry, entries)
                             },
-                            onLongClick = { activePane = pane; onSelect(entry.file) }
-                        ).padding(horizontal = 8.dp, vertical = 4.dp)) {
-                        Text((if (entry.isDirectory) "📁 " else "📄 ") + entry.name,
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            entry.dateText + "  •  " +
-                                if (entry.isDirectory) "folder" else entry.sizeText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                            onLongClick = {
+                                activePane = pane; onSelect(entry.file)
+                                menuEntry = Triple(pane, entry, entries)
+                            }
+                        ).padding(start = 6.dp, top = 4.dp, bottom = 4.dp, end = 0.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        FileLeadingVisual(entry, size = 36.dp)
+                        Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                            Text(entry.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                entry.dateText + "  •  " +
+                                    if (entry.isDirectory) "folder" else entry.sizeText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        }
+                        IconButton(
+                            onClick = {
+                                activePane = pane; onSelect(entry.file)
+                                menuEntry = Triple(pane, entry, entries)
+                            },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(Icons.Filled.MoreVert,
+                                contentDescription = "More options for ${entry.name}",
+                                modifier = Modifier.size(18.dp))
+                        }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
                 }
@@ -295,6 +506,166 @@ fun DualPaneScreen(onBack: () -> Unit, embedded: Boolean = false) {
                     cur.parentFile?.let { setDir(activePane, it) }
                 }, enabled = (if (activePane == 0) dirA else dirB).absolutePath != "/") { Text("↑ Up") }
             }
+        }
+
+        // ---- V1.5.35 full Browse menu + its dialogs ----
+        menuEntry?.let { (pane, entry, paneEntries) ->
+            ActionChipSheet(
+                entry = entry,
+                actions = dualRowActions(pane, entry, paneEntries),
+                onDismiss = { menuEntry = null }
+            )
+        }
+        renameEntry?.let { entry ->
+            var newName by remember(entry.file.absolutePath) {
+                mutableStateOf(entry.name)
+            }
+            FilesAlertDialog(
+                onDismissRequest = { renameEntry = null },
+                title = { Text("Rename") },
+                text = {
+                    OutlinedTextField(value = newName,
+                        onValueChange = { newName = it },
+                        singleLine = true, label = { Text("New name") })
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val trimmed = newName.trim()
+                        renameEntry = null
+                        if (trimmed.isBlank() || trimmed.contains('/') ||
+                            trimmed == entry.name) {
+                            message = "Rename cancelled"
+                        } else scope.launch {
+                            val ok = withContext(Dispatchers.IO) {
+                                val dest = File(entry.file.parentFile, trimmed)
+                                if (rootEnabled &&
+                                    RootFiles.needsRoot(entry.file, roots)) {
+                                    RootShell.move(entry.file.absolutePath,
+                                        dest.absolutePath,
+                                        fixDestPerms = RootFiles
+                                            .isUnderUserStorage(dest, roots))
+                                } else entry.file.renameTo(dest)
+                            }
+                            message = if (ok) "Renamed to $trimmed"
+                                else "Rename failed"
+                            refreshKey++
+                        }
+                    }) { Text("Rename") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { renameEntry = null }) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
+        deleteEntry?.let { entry ->
+            FilesAlertDialog(
+                onDismissRequest = { deleteEntry = null },
+                title = { Text("Move to Trash?") },
+                text = {
+                    Text("\"${entry.name}\" will move to the Trash and " +
+                        "stay there for " +
+                        "${Settings.trashRetentionDays(context)} days.")
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        deleteEntry = null
+                        scope.launch {
+                            val rootTarget = rootEnabled &&
+                                RootFiles.needsRoot(entry.file, roots)
+                            val (trashed, failed) = withContext(Dispatchers.IO) {
+                                if (rootTarget) {
+                                    TrashRepository
+                                        .moveToTrashRootWithProgress(
+                                            listOf(entry.file)
+                                        ) { _, _, _, _, _ -> }
+                                } else {
+                                    TrashRepository.moveToTrashWithProgress(
+                                        listOf(entry.file)
+                                    ) { _, _, _, _, _ -> }
+                                }
+                            }
+                            message = if (trashed.isNotEmpty())
+                                "Moved ${entry.name} to Trash"
+                            else "Could not move ${entry.name} to Trash" +
+                                if (failed.isNotEmpty())
+                                    " (root path may need permanent delete in Browse)"
+                                else ""
+                            selectedA = null; selectedB = null
+                            refreshKey++
+                        }
+                    }) { Text("Move") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deleteEntry = null }) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
+        propertiesEntry?.let { entry ->
+            FilesAlertDialog(
+                onDismissRequest = { propertiesEntry = null },
+                title = { Text("Properties") },
+                text = {
+                    Column {
+                        Text("Name: ${entry.name}")
+                        Text("Path: ${entry.file.absolutePath}")
+                        Text(if (entry.isDirectory) "Type: folder"
+                            else "Size: ${entry.sizeText}")
+                        Text("Modified: ${entry.dateTimeText}")
+                        if (rootEnabled &&
+                            RootFiles.needsRoot(entry.file, roots))
+                            Text("Root path — operations use su")
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { propertiesEntry = null }) {
+                        Text("Close")
+                    }
+                }
+            )
+        }
+        extractEntry?.let { entry ->
+            ExtractArchiveDialog(
+                archiveFile = entry.file,
+                onDismiss = { extractEntry = null },
+                onOpenFolder = { dir ->
+                    extractEntry = null; refreshKey++
+                    setDir(activePane, dir)
+                },
+                onDone = { msg ->
+                    extractEntry = null; refreshKey++; message = msg
+                }
+            )
+        }
+        checksumFile?.let { file ->
+            ChecksumDialog(file = file,
+                onDismiss = { checksumFile = null },
+                onMessage = { message = it })
+        }
+        compressEntry?.let { (pane, entry) ->
+            CreateArchiveDialog(
+                sources = listOf(entry.file),
+                destDir = if (pane == 0) dirA else dirB,
+                onDismiss = { compressEntry = null },
+                onDone = { msg ->
+                    compressEntry = null; refreshKey++; message = msg
+                }
+            )
+        }
+        splitMergeFile?.let { file ->
+            SplitMergeDialog(file = file,
+                onDismiss = { splitMergeFile = null },
+                onDone = { msg ->
+                    splitMergeFile = null; refreshKey++; message = msg
+                })
+        }
+        symlinkEntry?.let { entry ->
+            SymlinkDialog(entry = entry, rootEnabled = rootEnabled,
+                onDismiss = { symlinkEntry = null },
+                onMessage = { message = it; refreshKey++ })
         }
         if (showNewFolder) {
             var name by remember { mutableStateOf("") }
