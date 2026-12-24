@@ -2055,7 +2055,6 @@ fun PlayerScreen(
                         inactiveTrackColor = Color.White.copy(alpha = 0.25f)
                     )
                 )
-                }
             }
         }
     }
