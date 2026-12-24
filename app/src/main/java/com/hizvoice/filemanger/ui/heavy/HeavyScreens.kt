@@ -627,29 +627,24 @@ fun DexScreen(file: File, onBack: () -> Unit) {
     LaunchedEffect(file.absolutePath) {
         withContext(Dispatchers.IO) {
             try {
-                // V1.5.4: DEX parser needs a byte array, so cap the
-                // load with a clear error instead of OOM on a huge
-                // classes.dex. 48 MiB covers real-world dex files.
-                val bytes = if (file.extension.equals("apk", true)) {
+                // V1.5.36: streaming/memory-mapped DEX, no size
+                // cap (MovieBox classes.dex >48 MiB was blocked).
+                // APK: stream classes.dex to cache in 1 MiB
+                // chunks, then mmap; plain .dex mmaps in place.
+                val parsed = if (file.extension.equals("apk", true)) {
+                    val tmp = java.io.File.createTempFile("dex-", ".dex")
                     java.util.zip.ZipFile(file).use { zip ->
                         val entry = zip.getEntry("classes.dex")
                             ?: throw IllegalStateException("no classes.dex in APK")
                         zip.getInputStream(entry).use { input ->
-                            input.readBytesCapped(
-                                48 * 1024 * 1024, "classes.dex",
-                                "too large to browse here"
-                            )
+                            tmp.outputStream().buffered(1024*1024).use { out ->
+                                input.copyTo(out, 1024*1024)
+                            }
                         }
                     }
-                } else {
-                    file.inputStream().use { input ->
-                        input.readBytesCapped(
-                            48 * 1024 * 1024, "DEX file",
-                            "too large to browse here"
-                        )
-                    }
-                }
-                withContext(Dispatchers.Main) { dex = DexFile(bytes) }
+                    DexFile.fromFile(tmp)
+                } else DexFile.fromFile(file)
+                withContext(Dispatchers.Main) { dex = parsed }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) { error = e.message }
             }
@@ -1412,6 +1407,7 @@ fun VaultScreen(
         wipeVaultTemp()
         unlocked?.fill('\u0000')
         unlocked = null
+        Vault.lockSession() // V1.5.36 wipe session keys
         entry = ""
         pendingEntry = null
         changing = false

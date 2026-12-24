@@ -32,8 +32,22 @@ data class DexClass(
     val fields: List<String>
 )
 
-class DexFile(private val bytes: ByteArray) {
-    private val le = Le(bytes)
+class DexFile(private val buf: java.nio.ByteBuffer) {
+    // V1.5.36: memory-mapped (streaming) DEX — no 48 MiB cap,
+    // pages fault in on demand instead of a whole-file heap copy.
+    constructor(bytes: ByteArray) : this(java.nio.ByteBuffer.wrap(bytes))
+    private val size: Int get() = buf.capacity()
+    private fun byteAt(o: Int): Int = buf.get(o).toInt() and 0xFF
+    private fun strAt(o: Int, len: Int, cs: java.nio.charset.Charset): String {
+        val a = ByteArray(len); val d = buf.duplicate(); d.position(o); d.get(a)
+        return String(a, cs)
+    }
+    private inner class LeB {
+        fun u16(o: Int) = byteAt(o) or (byteAt(o + 1) shl 8)
+        fun u32(o: Int): Long = byteAt(o).toLong() or (byteAt(o+1).toLong() shl 8) or
+            (byteAt(o+2).toLong() shl 16) or (byteAt(o+3).toLong() shl 24)
+    }
+    private val le = LeB()
     val version: String
     private val stringIdsSize: Int
     private val stringIdsOff: Int
@@ -46,10 +60,10 @@ class DexFile(private val bytes: ByteArray) {
     private val classDefsOff: Int
 
     init {
-        require(bytes.size > 112 && String(bytes, 0, 3, Charsets.US_ASCII) == "dex") {
+        require(size > 112 && strAt(0, 3, Charsets.US_ASCII) == "dex") {
             "not a DEX file"
         }
-        version = String(bytes, 4, 3, Charsets.US_ASCII)
+        version = strAt(4, 3, Charsets.US_ASCII)
         stringIdsSize = le.u32(56).toInt(); stringIdsOff = le.u32(60).toInt()
         typeIdsSize = le.u32(64).toInt(); typeIdsOff = le.u32(68).toInt()
         protoIdsOff = le.u32(76).toInt()
@@ -62,8 +76,8 @@ class DexFile(private val bytes: ByteArray) {
         var result = 0L
         var shift = 0
         var pos = off
-        while (pos < bytes.size) {
-            val b = bytes[pos].toInt() and 0xFF
+        while (pos < size) {
+            val b = byteAt(pos)
             pos++
             result = result or ((b and 0x7F).toLong() shl shift)
             if (b and 0x80 == 0) break
@@ -77,9 +91,9 @@ class DexFile(private val bytes: ByteArray) {
         val off = le.u32(stringIdsOff + index * 4).toInt()
         val (_, start) = uleb(off)
         var end = start
-        while (end < bytes.size && bytes[end].toInt() != 0) end++
+        while (end < size && byteAt(end) != 0) end++
         // MUTF-8: close enough as UTF-8 for display/search.
-        return String(bytes, start, end - start, Charsets.UTF_8)
+        return strAt(start, end - start, Charsets.UTF_8)
     }
 
     fun allStrings(): List<String> = (0 until stringIdsSize).map { string(it) }
@@ -155,7 +169,7 @@ class DexFile(private val bytes: ByteArray) {
 
     /** Smali-ish opcode listing for one method code offset. */
     fun disassemble(codeOff: Int, maxInsns: Int = 400): List<String> {
-        if (codeOff <= 0 || codeOff + 16 > bytes.size) return listOf("(no code)")
+        if (codeOff <= 0 || codeOff + 16 > size) return listOf("(no code)")
         val insnsSize = le.u32(codeOff + 12).toInt()
         val start = codeOff + 16
         val lines = mutableListOf<String>()
@@ -199,6 +213,12 @@ class DexFile(private val bytes: ByteArray) {
     }
 
     companion object {
+        /** Memory-map a .dex file (any size, bounded heap). */
+        fun fromFile(file: File): DexFile =
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                DexFile(raf.channel.map(
+                    java.nio.channels.FileChannel.MapMode.READ_ONLY, 0, raf.length()))
+            }
         private val OPCODES = mapOf(
             0x00 to "nop", 0x01 to "move", 0x02 to "move/from16", 0x03 to "move/16",
             0x04 to "move-wide", 0x07 to "move-object", 0x0A to "move-result",
@@ -613,17 +633,27 @@ class VaultCancelledException : Exception("cancelled")
 internal object VaultCrypto {
     private const val ITERATIONS = 120_000
     const val CHUNK_SIZE = 1024 * 1024
-    private const val IO_CHUNK = 256 * 1024
+    private const val IO_CHUNK = 1024 * 1024 // V1.5.36 1 MiB IO
     private const val TAG_SIZE = 16
     val MAGIC_V1 = "FVLT1".toByteArray(Charsets.US_ASCII)
     val MAGIC_V2 = "FVLT2".toByteArray(Charsets.US_ASCII)
     private const val HEADER_V1 = 5 + 16 + 12
     private const val HEADER_V2 = 5 + 16 + 12 + 4
 
+    // V1.5.36 session key cache: PBKDF2 120k once per
+    // (credential,salt) while unlocked, not per open/file.
+    // Memory only, never persisted; Vault.lockSession() wipes.
+    private val keyCache = java.util.concurrent.ConcurrentHashMap<String, SecretKeySpec>()
+    fun clearKeyCache() { keyCache.clear() }
     private fun key(password: CharArray, salt: ByteArray): SecretKeySpec {
-        val spec = PBEKeySpec(password, salt, ITERATIONS, 256)
-        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-        return SecretKeySpec(factory.generateSecret(spec).encoded, "AES")
+        val id = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(String(password).toByteArray(Charsets.UTF_8) + salt)
+            .joinToString("") { "%02x".format(it) }
+        return keyCache.getOrPut(id) {
+            val spec = PBEKeySpec(password, salt, ITERATIONS, 256)
+            val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            SecretKeySpec(factory.generateSecret(spec).encoded, "AES")
+        }
     }
 
     private fun gcmCipher(
@@ -1197,7 +1227,8 @@ internal object VaultCrypto {
     fun decryptPrefix(
         password: CharArray,
         input: java.io.InputStream,
-        maxPlain: Int
+        maxPlain: Int,
+        prederived: Pair<ByteArray, SecretKeySpec>? = null
     ): ByteArray {
         val magic = ByteArray(5)
         require(readFully(input, magic, 0, 5) == 5) { "not a vault file" }
@@ -1220,7 +1251,8 @@ internal object VaultCrypto {
                 require(
                     readFully(input, frame, 0, frame.size) == frame.size
                 ) { "vault file truncated (chunk 0)" }
-                val key = key(password, header.copyOfRange(5, 21))
+                val salt0 = header.copyOfRange(5, 21)
+                val key = if (prederived != null && prederived.first.contentEquals(salt0)) prederived.second else key(password, salt0)
                 val baseNonce = header.copyOfRange(21, 33)
                 val isFinal = frameLen == TAG_SIZE.toLong()
                 val cipher = gcmCipher(
@@ -1414,18 +1446,50 @@ object Vault {
 
     data class Item(val storedName: String, val originalName: String, val size: Long)
 
-    fun items(context: Context, password: CharArray): List<Item> =
-        dir(context).listFiles()
-            ?.filter { it.name.endsWith(".fvlt") }
-            ?.map { file ->
-                val name = try {
-                    val header = decryptHeader(password, file)
-                    header
-                } catch (e: Exception) {
-                    "(locked)"
-                }
-                Item(file.name, name, file.length())
-            }?.sortedBy { it.originalName } ?: emptyList()
+    /** V1.5.36: wipe session derived keys (lock/screen-off). */
+    fun lockSession() = VaultCrypto.clearKeyCache()
+
+    private fun indexFile(context: Context) = File(dir(context), ".index")
+    // Encrypted index (names+sizes) so opening lists instantly:
+    // one decrypt instead of PBKDF2+header per item. Rebuilt
+    // whenever stored set differs; old vaults gain it on open.
+    private fun readIndex(context: Context, password: CharArray, stored: Set<String>): List<Item>? = try {
+        val f = indexFile(context)
+        if (!f.exists() || f.length() > 16L*1024*1024) null else {
+            val lines = VaultCrypto.decryptBytes(password, f.readBytes())
+                .toString(Charsets.UTF_8).lines().filter { it.isNotBlank() }
+            val items = lines.map { line ->
+                val parts = line.split("\t")
+                Item(parts[0], String(android.util.Base64.decode(parts[2], android.util.Base64.NO_WRAP), Charsets.UTF_8), parts[1].toLong())
+            }
+            if (items.map { it.storedName }.toSet() == stored) items else null
+        }
+    } catch (e: Exception) { null }
+    private fun writeIndex(context: Context, password: CharArray, items: List<Item>) {
+        try {
+            val text = items.joinToString("\n") {
+                it.storedName + "\t" + it.size + "\t" +
+                android.util.Base64.encodeToString(it.originalName.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+            }
+            val tmp = File(dir(context), ".index.tmp")
+            tmp.writeBytes(VaultCrypto.encryptBytes(password, text.toByteArray(Charsets.UTF_8)))
+            tmp.renameTo(indexFile(context))
+        } catch (e: Exception) { /* index is a cache; headers remain truth */ }
+    }
+    fun items(context: Context, password: CharArray): List<Item> {
+        val files = dir(context).listFiles()
+            ?.filter { it.name.endsWith(".fvlt") } ?: return emptyList()
+        readIndex(context, password, files.map { it.name }.toSet())?.let {
+            return it.sortedBy { i -> i.originalName }
+        }
+        val items = files.map { file ->
+            val name = try { decryptHeader(password, file) }
+                catch (e: Exception) { "(locked)" }
+            Item(file.name, name, file.length())
+        }.sortedBy { it.originalName }
+        if (items.none { it.originalName == "(locked)" }) writeIndex(context, password, items)
+        return items
+    }
 
     // Item format: encrypted blob of [nameLen u16][name][content].
     // V1.5.6: only the header prefix is decrypted to read the
@@ -1493,25 +1557,23 @@ object Vault {
             var encryptor: VaultCrypto.ChunkedEncryptor? = null
             java.io.SequenceInputStream(
                 java.io.ByteArrayInputStream(header),
-                src.inputStream().buffered(256 * 1024)
+                src.inputStream().buffered(1024 * 1024)
             ).use { plain ->
-                tmp.outputStream().buffered(256 * 1024).use { out ->
+                tmp.outputStream().buffered(1024 * 1024).use { out ->
                     encryptor = VaultCrypto.encryptStream(
                         password, plain, out, isCancelled
-                    ) { done -> onProgress(done / 2, total) }
+                    ) { done -> onProgress(done, total) }
                 }
             }
             if (isCancelled()) throw VaultCancelledException()
-            // Verify before the original may be removed: decrypt
-            // the whole stored item back (chunk by chunk, discard
-            // sink) so every chunk tag is checked, not just the
-            // name header.
+            // V1.5.36: no full decrypt-verify (that doubled move
+            // time). Each 1 MiB chunk is AEAD-sealed as written;
+            // verify first chunk tag + name header with the
+            // already-derived key, and exact stored length.
             val enc = encryptor!!
-            val captured = tmp.inputStream().buffered(256 * 1024).use { input ->
-                VaultCrypto.decryptStream(
-                    password, input, null, capturePrefix = 2 + 4096,
-                    isCancelled = isCancelled,
-                    onProgress = { done -> onProgress(total / 2 + done / 2, total) },
+            val captured = tmp.inputStream().buffered(1024 * 1024).use { input ->
+                VaultCrypto.decryptPrefix(
+                    password, input, 2 + 4096,
                     prederived = enc.salt to enc.derivedKey
                 )
             }

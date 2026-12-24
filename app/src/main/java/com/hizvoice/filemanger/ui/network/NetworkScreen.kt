@@ -105,7 +105,10 @@ import kotlinx.coroutines.withContext
 @Composable
 fun NetworkScreen(
     onBack: () -> Unit,
-    onConnect: (SavedConnection) -> Unit
+    onConnect: (SavedConnection) -> Unit,
+    // V1.5.36: Download has its own tab; Network keeps
+    // connections/WiFi/FTP only — no duplicate Downloads here.
+    downloadsOnly: Boolean = false
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -472,9 +475,9 @@ fun NetworkScreen(
                         Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
                     }
                     Column {
-                        Text("Network", style = MaterialTheme.typography.headlineSmall)
+                        Text(if (downloadsOnly) "Download" else "Network", style = MaterialTheme.typography.headlineSmall)
                         Text(
-                            "Servers, WiFi share, FTP and downloads",
+                            if (downloadsOnly) "Links, extractor and torrents" else "Servers, WiFi share and FTP",
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
@@ -482,6 +485,7 @@ fun NetworkScreen(
             }
         }
 
+        if (!downloadsOnly) { // V1.5.36 Network only
         // ---------- (a) saved connections ----------
         item { SectionTitle("Saved connections") }
         if (savedLoaded && saved.isEmpty()) {
@@ -865,6 +869,8 @@ fun NetworkScreen(
             }
         }
 
+        } // end Network-only sections
+        if (downloadsOnly) { // V1.5.36 Download tab only
         // ---------- (e) downloads ----------
         item { SectionTitle("Downloads") }
         item {
@@ -1029,6 +1035,7 @@ fun NetworkScreen(
             }
         }
 
+        } // end Download-only sections
         item { Spacer(modifier = Modifier.height(24.dp)) }
     }
 

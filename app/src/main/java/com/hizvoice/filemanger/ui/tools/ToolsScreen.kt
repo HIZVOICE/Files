@@ -73,7 +73,7 @@ fun ToolsScreen(
         ToolTile("Module creator", "Magisk/KernelSU module zip", Icons.Filled.Extension) {
             onOpenSystem("module")
         },
-        ToolTile("Network", "SMB, SFTP, WebDAV, downloads", Icons.Filled.Wifi) {
+        ToolTile("Network", "SMB, SFTP, WebDAV, share", Icons.Filled.Wifi) {
             onOpenNetwork()
         },
         ToolTile("FTP / WiFi share", "Share over local network", Icons.Filled.FolderShared) {

@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Build
@@ -101,6 +102,7 @@ private enum class Tab(val label: String, val icon: ImageVector) {
     DUAL("Dual", Icons.Filled.SwapHoriz),
     BROWSE("Browse", Icons.Filled.Folder),
     CLEAN("Clean", Icons.Filled.CleaningServices),
+    DOWNLOAD("Download", Icons.Filled.Download),
     // V1.5.1: Root joins the bottom bar only while root mode is
     // on (Settings.rootEnabled); content is BrowseScreen rooted
     // at "/". TOOLS keeps its internal name; the label is Dev.
@@ -374,7 +376,7 @@ fun FilesApp(
     LaunchedEffect(openDownloadsRequest) {
         if (openDownloadsRequest == null) return@LaunchedEffect
         systemPage = null; showSettings = false; showTools = false; openConnection = null
-        showNetwork = true
+        showNetwork = false; tab = Tab.DOWNLOAD; barVisible = true
         onOpenDownloadsConsumed()
     }
 
@@ -562,6 +564,7 @@ fun FilesApp(
                                 Tab.CMD -> Unit // keep session
                                 Tab.DUAL -> Unit
                                 Tab.CLEAN -> cleanResetNonce++
+                                Tab.DOWNLOAD -> Unit
                                 Tab.TOOLS -> Unit
                             }
                             barVisible = true
@@ -662,6 +665,11 @@ fun FilesApp(
                         }
                     )
                 }
+                Tab.DOWNLOAD -> NetworkScreen(
+                    onBack = { tab = Tab.BROWSE; barVisible = true },
+                    onConnect = { openConnection = it },
+                    downloadsOnly = true
+                )
                 Tab.TOOLS -> com.hizvoice.filemanger.ui.tools.ToolsScreen(
                     onOpenSystem = { systemPage = it },
                     onOpenNetwork = { showNetwork = true },
@@ -1199,7 +1207,7 @@ private fun SlimTabBar(
             // V1.5.1: Root only joins while root mode is on.
             // V1.5.27: chosen left tab first, Browse middle,
             // Clean, then Root (if on and not already left), Dev.
-            (listOf(leftTab, Tab.BROWSE, Tab.CLEAN) +
+            (listOf(leftTab, Tab.BROWSE, Tab.CLEAN, Tab.DOWNLOAD) +
                 listOfNotNull(
                     Tab.ROOT.takeIf { rootEnabled && leftTab != Tab.ROOT },
                     Tab.TOOLS.takeIf { toolsTabPinned }
