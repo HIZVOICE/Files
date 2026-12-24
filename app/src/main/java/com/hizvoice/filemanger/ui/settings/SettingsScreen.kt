@@ -482,7 +482,7 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodyLarge
                 )
                 Text(
-                    adb is bundled hidden in Terminal — type adb commands there. " +
+                    "adb is bundled hidden in Terminal — type adb commands there. " +
                         "Pairing is only for non-root use; with root you can ignore this. " +
                         "Pair once: Developer options → Wireless debugging → " +
                         "Pair device with pairing code. Enter ONLY the pairing port " +
