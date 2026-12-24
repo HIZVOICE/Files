@@ -11,7 +11,6 @@ import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
-import android.media.AudioManager
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.util.Rational
@@ -64,6 +63,13 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PictureInPictureAlt
@@ -402,39 +408,20 @@ fun PlayerScreen(
     var resumePosition by remember { mutableStateOf(Settings.resumePosition(context)) }
     var controlsVisible by remember { mutableStateOf(true) }
     var menuExpanded by remember { mutableStateOf(false) }
-    // V1.5.31 Cast (DLNA) + sheet sliders.
+    // V1.5.32 Cast (DLNA) + Aspect/Speed sliders.
     var castSheet by remember { mutableStateOf(false) }
     var castDevices by remember { mutableStateOf<List<com.hizvoice.filemanger.media.CastDevice>>(emptyList()) }
     var castSearching by remember { mutableStateOf(false) }
     var castStatus by remember { mutableStateOf<String?>(null) }
-    val audioManager = remember {
-        context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    }
-    var volumeLevel by remember {
+    val aspectModes = listOf(
+        "Best fit", "Fit screen", "Fill",
+        "16:9", "4:3", "16:10", "Original"
+    )
+    var aspectIndex by remember { mutableFloatStateOf(0f) }
+    var speedLevel by remember {
         mutableFloatStateOf(
-            audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
+            PlaybackService.vlc()?.speed()?.takeIf { it > 0f } ?: 1f
         )
-    }
-    val volumeMax = remember {
-        audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-            .coerceAtLeast(1).toFloat()
-    }
-    var brightnessLevel by remember {
-        mutableFloatStateOf(
-            activity?.window?.attributes?.screenBrightness
-                ?.takeIf { it >= 0f } ?: 0.5f
-        )
-    }
-    // Restore system brightness when leaving player.
-    DisposableEffect(Unit) {
-        onDispose {
-            activity?.window?.let { w ->
-                val attrs = w.attributes
-                attrs.screenBrightness =
-                    WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-                w.attributes = attrs
-            }
-        }
     }
     // LibVLC wired-feature sheet: null = closed.
     var vlcSheet by remember { mutableStateOf<String?>(null) }
@@ -1383,14 +1370,10 @@ fun PlayerScreen(
             modifier = Modifier.fillMaxSize()
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Top row (V1.5.1): back button ONLY, inset
-                // below the status bar so it never overlaps it
-                // (audio + video; V1.5.5 the status bar is
-                // always visible, fullscreen landscape included,
-                // so the inset is always real). Queue / ⋮ /
-                // bookmark live bottom-right near the transport,
-                // the Settings gear is gone, and fullscreen exit
-                // is the ⋮ Fullscreen toggle (or back).
+                // Top row (V1.5.32): back left; Info, Share,
+                // Playlist and Cast icons top-right (Hizvoice).
+                // Inset below the status bar, audio + video.
+                // Vault never shares/casts.
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -1405,6 +1388,64 @@ fun PlayerScreen(
                 ) {
                     IconButton(onClick = onBack) {
                         Icon(Icons.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    IconButton(onClick = {
+                        onToast(
+                            "${currentFile.name} \u2022 " +
+                            "${currentFile.length() / 1024} KB \u2022 " +
+                            "Track ${currentIndex + 1} of ${effectiveQueue.size}"
+                        )
+                    }) {
+                        Icon(Icons.Filled.Info, contentDescription = "Info", tint = Color.White)
+                    }
+                    if (!vaultMode) IconButton(onClick = {
+                        try {
+                            val uri = androidx.core.content.FileProvider
+                                .getUriForFile(
+                                    context,
+                                    context.packageName + ".fileprovider",
+                                    currentFile
+                                )
+                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                type = if (isVideo) "video/*" else "audio/*"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(
+                                Intent.createChooser(intent, "Share")
+                            )
+                        } catch (_: Exception) {
+                            onToast("Share failed")
+                        }
+                    }) {
+                        Icon(Icons.Filled.Share, contentDescription = "Share", tint = Color.White)
+                    }
+                    IconButton(onClick = { showQueue = true }) {
+                        Icon(Icons.Filled.QueueMusic, contentDescription = "Playlist", tint = Color.White)
+                    }
+                    if (!vaultMode) IconButton(onClick = {
+                        castSheet = true
+                        castSearching = true; castDevices = emptyList()
+                        castStatus = DlnaCast.active?.let {
+                            "Casting to ${it.name}"
+                        }
+                        scope.launch {
+                            val found = withContext(Dispatchers.IO) {
+                                DlnaCast.discover(context)
+                            }
+                            castDevices = found; castSearching = false
+                            if (found.isEmpty() && DlnaCast.active == null) {
+                                castStatus =
+                                    "No DLNA TV found on this Wi-Fi"
+                            }
+                        }
+                    }) {
+                        Icon(
+                            Icons.Filled.Cast, contentDescription = "Cast",
+                            tint = if (DlnaCast.active != null)
+                                MaterialTheme.colorScheme.primary else Color.White
+                        )
                     }
                 }
 
@@ -1522,9 +1563,9 @@ fun PlayerScreen(
                         )
                     }
 
-                    // Transport (V1.5.31): raised transparent
-                    // glass dock, clear gap above Delete row so
-                    // pause/next never sit near Delete.
+                    // Transport (V1.5.32): raised, pill
+                    // background fully transparent — buttons
+                    // only, clear gap above Delete row.
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1532,12 +1573,6 @@ fun PlayerScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 8.dp)
                             .offset(y = (-14).dp)
-                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(36.dp))
-                            .background(Color.White.copy(alpha = 0.14f))
-                            .border(
-                                1.dp, Color.White.copy(alpha = 0.28f),
-                                androidx.compose.foundation.shape.RoundedCornerShape(36.dp)
-                            )
                             .padding(horizontal = 8.dp, vertical = 2.dp)
                     ) {
                         Spacer(modifier = Modifier.weight(1f))
@@ -1727,13 +1762,6 @@ fun PlayerScreen(
                                 tint = Color.White
                             )
                         }
-                        IconButton(onClick = { showQueue = true }) {
-                            Icon(
-                                Icons.Filled.QueueMusic,
-                                contentDescription = "Up next",
-                                tint = Color.White
-                            )
-                        }
                         Box {
                             IconButton(onClick = { menuExpanded = true }) {
                                 Icon(
@@ -1777,11 +1805,11 @@ fun PlayerScreen(
     }
 
 
-    // ---- V1.5.31 player options: Mi-style clean sheet ----
-    // Reference layout (Hizvoice): dark bottom sheet, icon+
-    // word grid, Volume/Brightness sliders, Playback mode
-    // segmented. Our options only, own icons. Remaining
-    // options as word pills below. Cast = real DLNA.
+    // ---- V1.5.32 player options sheet ----
+    // Circle icons with feature name below, Aspect ratio +
+    // Speed sliders. Info/Share/Playlist/Cast live top-right
+    // on the player; Playback mode stays on the player only
+    // (shuffle/repeat), no duplicate in this menu.
     if (menuExpanded) {
         ModalBottomSheet(
             onDismissRequest = { menuExpanded = false },
@@ -1846,88 +1874,16 @@ fun PlayerScreen(
                         )
                     }
                 }
-                @Composable
-                fun TogglePill(label: String, checked: Boolean, enabled: Boolean = true, onToggle: () -> Unit) {
-                    PillButton(
-                        label = if (checked) "$label \u2713" else "$label Off",
-                        filled = checked, enabled = enabled, onClick = onToggle
-                    )
-                }
-                @Composable
-                fun SheetPill(label: String, enabled: Boolean = true, onClick: () -> Unit) {
-                    PillButton(label = label, enabled = enabled, onClick = onClick)
-                }
-
-                // Icon grid row 1: Playlist Share Subtitles Audio
-                Row(
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
+                // Circle icons, name below (Hizvoice).
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    GridItem(Icons.Filled.QueueMusic, "Playlist") {
-                        menuExpanded = false; showQueue = true
-                    }
-                    GridItem(Icons.Filled.Share, "Share", enabled = !vaultMode) {
-                        menuExpanded = false
-                        try {
-                            val uri = androidx.core.content.FileProvider
-                                .getUriForFile(
-                                    context,
-                                    context.packageName + ".fileprovider",
-                                    currentFile
-                                )
-                            val intent = Intent(Intent.ACTION_SEND).apply {
-                                type = if (isVideo) "video/*" else "audio/*"
-                                putExtra(Intent.EXTRA_STREAM, uri)
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            }
-                            context.startActivity(
-                                Intent.createChooser(intent, "Share")
-                            )
-                        } catch (_: Exception) {
-                            onToast("Share failed")
-                        }
-                    }
                     GridItem(Icons.Filled.Subtitles, "Subtitles") {
                         menuExpanded = false; vlcTick++; vlcSheet = "Subtitles"
                     }
                     GridItem(Icons.Filled.Audiotrack, "Audio track") {
                         menuExpanded = false; vlcTick++; vlcSheet = "Audio track"
-                    }
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                // Row 2: Cast Info Background PiP
-                Row(
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    GridItem(
-                        Icons.Filled.Cast, "Cast",
-                        enabled = !vaultMode,
-                        active = DlnaCast.active != null
-                    ) {
-                        menuExpanded = false; castSheet = true
-                        castSearching = true; castDevices = emptyList()
-                        castStatus = DlnaCast.active?.let {
-                            "Casting to ${it.name}"
-                        }
-                        scope.launch {
-                            val found = withContext(Dispatchers.IO) {
-                                DlnaCast.discover(context)
-                            }
-                            castDevices = found; castSearching = false
-                            if (found.isEmpty() && DlnaCast.active == null) {
-                                castStatus =
-                                    "No DLNA TV found on this Wi-Fi"
-                            }
-                        }
-                    }
-                    GridItem(Icons.Filled.Info, "Info") {
-                        menuExpanded = false
-                        onToast(
-                            "${currentFile.name} \u2022 " +
-                            "${currentFile.length() / 1024} KB \u2022 " +
-                            "Track ${currentIndex + 1} of ${effectiveQueue.size}"
-                        )
                     }
                     GridItem(
                         Icons.Filled.Headphones, "Background\nplayback",
@@ -1948,140 +1904,57 @@ fun PlayerScreen(
                             )
                         } catch (_: Exception) { }
                     }
-                }
-                Spacer(modifier = Modifier.height(16.dp))
-
-                Text("Volume", style = MaterialTheme.typography.labelLarge,
-                    color = Color.White.copy(alpha = 0.75f))
-                Slider(
-                    value = volumeLevel,
-                    onValueChange = { v ->
-                        volumeLevel = v
-                        audioManager.setStreamVolume(
-                            AudioManager.STREAM_MUSIC, v.toInt(), 0
-                        )
-                    },
-                    valueRange = 0f..volumeMax,
-                    colors = SliderDefaults.colors(
-                        thumbColor = Color.White,
-                        activeTrackColor = Color(0xFF2E8CFF),
-                        inactiveTrackColor = Color.White.copy(alpha = 0.25f)
-                    )
-                )
-                Text("Brightness", style = MaterialTheme.typography.labelLarge,
-                    color = Color.White.copy(alpha = 0.75f))
-                Slider(
-                    value = brightnessLevel,
-                    onValueChange = { v ->
-                        brightnessLevel = v
-                        activity?.window?.let { w ->
-                            val attrs = w.attributes
-                            attrs.screenBrightness = v.coerceIn(0.01f, 1f)
-                            w.attributes = attrs
-                        }
-                    },
-                    valueRange = 0.01f..1f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = Color.White,
-                        activeTrackColor = Color(0xFF2E8CFF),
-                        inactiveTrackColor = Color.White.copy(alpha = 0.25f)
-                    )
-                )
-
-                Text("Playback mode", style = MaterialTheme.typography.labelLarge,
-                    color = Color.White.copy(alpha = 0.75f))
-                Spacer(modifier = Modifier.height(8.dp))
-                // Segmented: Repeat all | Repeat one | Shuffle | Stop after
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
-                        .background(Color.White.copy(alpha = 0.12f))
-                        .padding(4.dp)
-                ) {
-                    @Composable
-                    fun Segment(
-                        icon: ImageVector, label: String,
-                        selected: Boolean, onClick: () -> Unit
+                    GridItem(
+                        Icons.Filled.Fullscreen, "Fullscreen",
+                        enabled = isVideo, active = fullscreen
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
-                                .background(
-                                    if (selected) Color(0xFF2E8CFF)
-                                    else Color.Transparent
-                                )
-                                .clickable { onClick() }
-                                .padding(vertical = 10.dp)
-                        ) {
-                            Icon(icon, contentDescription = label,
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp))
-                        }
-                    }
-                    Segment(Icons.Filled.Repeat, "Repeat all",
-                        repeatMode == Player.REPEAT_MODE_ALL && !shuffle) {
-                        shuffle = false; player.shuffleModeEnabled = false
-                        repeatMode = Player.REPEAT_MODE_ALL
-                        player.repeatMode = repeatMode
-                    }
-                    Segment(Icons.Filled.RepeatOne, "Repeat one",
-                        repeatMode == Player.REPEAT_MODE_ONE && !shuffle) {
-                        shuffle = false; player.shuffleModeEnabled = false
-                        repeatMode = Player.REPEAT_MODE_ONE
-                        player.repeatMode = repeatMode
-                    }
-                    Segment(Icons.Filled.Shuffle, "Shuffle", shuffle) {
-                        shuffle = true; player.shuffleModeEnabled = true
-                    }
-                    Segment(Icons.Filled.SkipNext, "Stop after",
-                        !continuePlay) {
-                        continuePlay = !continuePlay
-                        Settings.setContinuePlay(context, continuePlay)
-                    }
-                }
-                Spacer(modifier = Modifier.height(20.dp))
-
-                Text("More options", style = MaterialTheme.typography.titleSmall,
-                    color = Color.White.copy(alpha = 0.75f))
-                Spacer(modifier = Modifier.height(8.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    SheetPill("Speed") {
-                        menuExpanded = false; vlcTick++; vlcSheet = "Speed"
-                    }
-                    SheetPill("Aspect ratio") {
-                        menuExpanded = false; vlcTick++; vlcSheet = "Aspect ratio"
-                    }
-                    TogglePill("Fullscreen", fullscreen, enabled = isVideo) {
                         fullscreen = !fullscreen; menuExpanded = false
                     }
-                    if (!vaultMode) TogglePill("Auto floating video", autoPip, enabled = isVideo) {
-                        autoPip = !autoPip; Settings.setAutoPip(context, autoPip)
+                    if (!vaultMode) GridItem(
+                        Icons.Filled.PictureInPictureAlt,
+                        "Auto floating\nvideo",
+                        enabled = isVideo, active = autoPip
+                    ) {
+                        autoPip = !autoPip
+                        Settings.setAutoPip(context, autoPip)
                     }
-                    SheetPill("Load subtitle file", enabled = isVideo) {
+                    GridItem(
+                        Icons.Filled.Subtitles, "Load subtitle\nfile",
+                        enabled = isVideo
+                    ) {
                         menuExpanded = false
                         subtitleLauncher.launch(arrayOf("*/*"))
                     }
-                    SheetPill("Audio / subtitle delay") {
+                    GridItem(Icons.Filled.Tune, "Audio / subtitle\ndelay") {
                         menuExpanded = false; vlcTick++
                         vlcSheet = "Audio / subtitle delay"
                     }
-                    SheetPill("Equalizer") {
-                        menuExpanded = false; vlcTick++; vlcSheet = "Equalizer"
+                    GridItem(Icons.Filled.GraphicEq, "Equalizer") {
+                        menuExpanded = false; vlcTick++
+                        vlcSheet = "Equalizer"
                     }
-                    SheetPill("Sleep timer") {
-                        menuExpanded = false; vlcTick++; vlcSheet = "Sleep timer"
+                    GridItem(Icons.Filled.Timer, "Sleep timer") {
+                        menuExpanded = false; vlcTick++
+                        vlcSheet = "Sleep timer"
                     }
-                    if (!vaultMode) TogglePill("Resume position", resumePosition) {
+                    GridItem(
+                        Icons.Filled.SkipNext, "Stop after",
+                        active = !continuePlay
+                    ) {
+                        continuePlay = !continuePlay
+                        Settings.setContinuePlay(context, continuePlay)
+                    }
+                    if (!vaultMode) GridItem(
+                        Icons.Filled.History, "Resume\nposition",
+                        active = resumePosition
+                    ) {
                         resumePosition = !resumePosition
                         Settings.setResumePosition(context, resumePosition)
                     }
-                    SheetPill("Snapshot", enabled = isVideo) {
+                    GridItem(
+                        Icons.Filled.CameraAlt, "Snapshot",
+                        enabled = isVideo
+                    ) {
                         menuExpanded = false
                         val view = surfaceViewRef
                         if (view == null || view.width == 0) {
@@ -2116,6 +1989,72 @@ fun PlayerScreen(
                             }, Handler(Looper.getMainLooper()))
                         }
                     }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // Aspect ratio bar (replaces Volume).
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Filled.AspectRatio,
+                        contentDescription = "Aspect ratio",
+                        tint = Color.White.copy(alpha = 0.75f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        "Aspect ratio: " +
+                            aspectModes[aspectIndex.toInt()
+                                .coerceIn(0, aspectModes.lastIndex)],
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White.copy(alpha = 0.75f)
+                    )
+                }
+                Slider(
+                    value = aspectIndex,
+                    onValueChange = { v ->
+                        aspectIndex = v
+                        val mode = aspectModes[v.toInt()
+                            .coerceIn(0, aspectModes.lastIndex)]
+                        PlaybackService.vlc()?.setVideoScaleMode(mode)
+                    },
+                    valueRange = 0f..aspectModes.lastIndex.toFloat(),
+                    steps = aspectModes.size - 2,
+                    enabled = isVideo,
+                    colors = SliderDefaults.colors(
+                        thumbColor = Color.White,
+                        activeTrackColor = Color(0xFF2E8CFF),
+                        inactiveTrackColor = Color.White.copy(alpha = 0.25f)
+                    )
+                )
+                // Speed bar (replaces Brightness).
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Filled.Speed,
+                        contentDescription = "Speed",
+                        tint = Color.White.copy(alpha = 0.75f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        "Speed: ${"%.2f".format(speedLevel)
+                            .trimEnd('0').trimEnd('.')}x",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White.copy(alpha = 0.75f)
+                    )
+                }
+                Slider(
+                    value = speedLevel,
+                    onValueChange = { v ->
+                        speedLevel = v
+                        PlaybackService.vlc()?.setSpeed(v)
+                    },
+                    valueRange = 0.25f..4f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = Color.White,
+                        activeTrackColor = Color(0xFF2E8CFF),
+                        inactiveTrackColor = Color.White.copy(alpha = 0.25f)
+                    )
+                )
                 }
             }
         }

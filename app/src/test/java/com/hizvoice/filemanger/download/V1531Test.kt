@@ -15,7 +15,7 @@ class V1531Test {
         if (!base.isDirectory) return
         val s = player()
         assertTrue(s.contains("offset(y = (-14).dp)"))
-        assertTrue(s.contains("Color.White.copy(alpha = 0.14f)"))
+        assertFalse(s.contains("Color.White.copy(alpha = 0.14f)"))
         assertTrue(s.contains("Spacer(modifier = Modifier.height(18.dp))"))
     }
 
@@ -25,8 +25,8 @@ class V1531Test {
         for (label in listOf(
             "\"Playlist\"", "\"Share\"", "\"Subtitles\"",
             "\"Audio track\"", "\"Cast\"", "\"Info\"",
-            "\"Volume\"", "\"Brightness\"", "\"Playback mode\"",
-            "\"More options\"", "\"Speed\"", "\"Equalizer\"",
+            "\"Aspect ratio: \"", "\"Speed: \"",
+            "\"Speed\"", "\"Equalizer\"",
             "\"Sleep timer\"", "\"Snapshot\""
         )) assertTrue("missing $label", s.contains(label))
     }

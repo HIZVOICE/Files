@@ -13,6 +13,10 @@ else's app. Copy *features / ideas* only, reimplement them your way.
 - **Min SDK:** 30 (Android 11+), **Target SDK:** 35, **Compile SDK:** 35
 - **UI style:** Material 3 Expressive (dynamic colour on Android 12+)
 
+## Updates (V1.5.32)
+- Player cleanup: Aspect ratio and Speed sliders replace Volume/Brightness; Info, Share, Playlist and Cast are top-right player icons; remaining options are circle icons with names below; duplicate Playback mode removed from the menu (shuffle/repeat stay on the player); transport pill background fully transparent, buttons only.
+- Dual Pane theme is now its white clean UI across the whole app (white background, clean icons, blue active path), not just a black theme.
+
 ## Updates (V1.5.31)
 - Player makeover: transport raised in a transparent glass dock with a clear gap above Delete (no accidental deletes aiming for pause).
 - Player options is a clean dark bottom sheet: icon grid Playlist / Share / Subtitles / Audio track / Cast / Info / Background playback / Floating, Volume + Brightness sliders, Playback mode segmented (Repeat all / Repeat one / Shuffle / Stop after), remaining options as word pills below.

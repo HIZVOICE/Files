@@ -3,7 +3,7 @@ package com.hizvoice.filemanger.data
 import android.content.Context
 
 /** V1.5.31: only two themes — Default (SYSTEM, follows phone)
- *  and Dual Pane UI (dark compact MT-style whole UI). */
+ *  and Dual Pane UI (white clean Dual Pane UI across the app). */
 enum class ThemeMode { SYSTEM, DUAL_PANE }
 
 /** Browse/Recent/archive layout (V1.0.7 grid toggle). */

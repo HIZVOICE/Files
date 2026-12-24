@@ -73,8 +73,7 @@ class V1530Test {
             "Speed", "Audio track", "Subtitles", "Equalizer",
             "Aspect ratio", "Audio / subtitle delay", "Sleep timer",
             "Load subtitle file", "Snapshot",
-            "Playlist", "Share", "Cast", "Info",
-            "Volume", "Brightness", "Playback mode"
+            "Playlist", "Share", "Cast", "Info"
         )) assertTrue("player menu lost $item", src.contains(item))
     }
 }

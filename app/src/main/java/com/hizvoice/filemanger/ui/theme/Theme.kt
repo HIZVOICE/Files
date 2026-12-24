@@ -61,22 +61,25 @@ private val DarkColors = darkColorScheme(
     surfaceVariant = Color(0xFF2C2C38)
 )
 
-/** V1.5.31 Dual Pane UI theme: dark compact MT-style whole
- *  UI — blue-grey panes, blue accent, tight surfaces. */
+/** V1.5.32 Dual Pane UI theme: the white clean Dual Pane
+ *  screen UI across the whole app — white background, black
+ *  text, blue active path/accent, light grey dividers. */
 private fun ColorScheme.toDualPane(): ColorScheme = copy(
-    primary = Color(0xFF4DA3FF), onPrimary = Color.White,
-    primaryContainer = Color(0xFF1D3A5F), onPrimaryContainer = Color(0xFFD6E9FF),
-    secondary = Color(0xFF9FB6CC), tertiary = Color(0xFF7FD1C0),
-    background = Color(0xFF101418), onBackground = Color(0xFFE6EDF3),
-    surface = Color(0xFF171D24), onSurface = Color(0xFFE6EDF3),
-    surfaceVariant = Color(0xFF1F2833), onSurfaceVariant = Color(0xFFA9BAC9),
-    surfaceContainerLowest = Color(0xFF0C1014),
-    surfaceContainerLow = Color(0xFF141A21),
-    surfaceContainer = Color(0xFF1A222B),
-    surfaceContainerHigh = Color(0xFF212C37),
-    surfaceContainerHighest = Color(0xFF293644),
-    surfaceDim = Color(0xFF101418), surfaceBright = Color(0xFF2B3947),
-    outline = Color(0xFF3D4E60), outlineVariant = Color(0xFF2A3642)
+    primary = Color(0xFF4C5ED9), onPrimary = Color.White,
+    primaryContainer = Color(0xFFDCE2FF), onPrimaryContainer = Color(0xFF1B2A7A),
+    secondary = Color(0xFF5A5D72), onSecondary = Color.White,
+    secondaryContainer = Color(0xFFE3E5F2), onSecondaryContainer = Color(0xFF1A1C2A),
+    tertiary = Color(0xFF006A60), onTertiary = Color.White,
+    background = Color.White, onBackground = Color(0xFF111318),
+    surface = Color.White, onSurface = Color(0xFF111318),
+    surfaceVariant = Color(0xFFF0F0F5), onSurfaceVariant = Color(0xFF44474F),
+    surfaceContainerLowest = Color.White,
+    surfaceContainerLow = Color(0xFFFAFAFC),
+    surfaceContainer = Color(0xFFF4F4F8),
+    surfaceContainerHigh = Color(0xFFECECF2),
+    surfaceContainerHighest = Color(0xFFE2E2EC),
+    surfaceDim = Color(0xFFF0F0F5), surfaceBright = Color.White,
+    outline = Color(0xFFC9C9D4), outlineVariant = Color(0xFFE1E1EA)
 )
 
 /** V1.5.26 whole-UI theme style, read by shared components. */
@@ -136,7 +139,7 @@ fun FilesTheme(
 ) {
     val dualPane =
         themeMode == com.hizvoice.filemanger.data.ThemeMode.DUAL_PANE
-    val darkTheme = dualPane || isSystemInDarkTheme()
+    val darkTheme = if (dualPane) false else isSystemInDarkTheme()
     val baseScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val context = LocalContext.current
@@ -237,6 +240,6 @@ fun isAppDarkTheme(context: android.content.Context): Boolean {
         android.content.res.Configuration.UI_MODE_NIGHT_YES
     return when (com.hizvoice.filemanger.data.Settings.themeMode(context)) {
         com.hizvoice.filemanger.data.ThemeMode.SYSTEM -> systemDark
-        com.hizvoice.filemanger.data.ThemeMode.DUAL_PANE -> true
+        com.hizvoice.filemanger.data.ThemeMode.DUAL_PANE -> false
     }
 }
