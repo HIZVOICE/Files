@@ -13,6 +13,11 @@ else's app. Copy *features / ideas* only, reimplement them your way.
 - **Min SDK:** 30 (Android 11+), **Target SDK:** 35, **Compile SDK:** 35
 - **UI style:** Material 3 Expressive (dynamic colour on Android 12+)
 
+## Updates (V1.5.33)
+- Status bar readable in the player/photo viewer: black bar area with white icons (was white-on-white over the light theme).
+- Aspect ratio slider names every stop (Best fit / Fit / Fill / 16:9 / 4:3 / 16:10 / Original), selected highlighted; Speed slider snaps to named defaults 0.25x-4x (0.5x, 1x, 1.5x...).
+- Sleep timer and Stop after each get a time slider (Off-120 min, 5-min steps): Sleep pauses, Stop after fully stops; stop-at-end-of-track kept as its own toggle.
+
 ## Updates (V1.5.32)
 - Player cleanup: Aspect ratio and Speed sliders replace Volume/Brightness; Info, Share, Playlist and Cast are top-right player icons; remaining options are circle icons with names below; duplicate Playback mode removed from the menu (shuffle/repeat stay on the player); transport pill background fully transparent, buttons only.
 - Dual Pane theme is now its white clean UI across the whole app (white background, clean icons, blue active path), not just a black theme.

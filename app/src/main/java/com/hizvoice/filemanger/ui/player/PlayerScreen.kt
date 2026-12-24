@@ -418,6 +418,11 @@ fun PlayerScreen(
         "16:9", "4:3", "16:10", "Original"
     )
     var aspectIndex by remember { mutableFloatStateOf(0f) }
+    // V1.5.33 labelled speed stops (Hizvoice: dots with no
+    // names are useless). Slider snaps to these presets.
+    val speedPresets = listOf(
+        0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f, 4f
+    )
     var speedLevel by remember {
         mutableFloatStateOf(
             PlaybackService.vlc()?.speed()?.takeIf { it > 0f } ?: 1f
@@ -1933,16 +1938,22 @@ fun PlayerScreen(
                         menuExpanded = false; vlcTick++
                         vlcSheet = "Equalizer"
                     }
-                    GridItem(Icons.Filled.Timer, "Sleep timer") {
+                    GridItem(
+                        Icons.Filled.Timer, "Sleep timer",
+                        active = (PlaybackService.vlc()
+                            ?.sleepRemainingMinutes() ?: 0) > 0
+                    ) {
                         menuExpanded = false; vlcTick++
                         vlcSheet = "Sleep timer"
                     }
                     GridItem(
                         Icons.Filled.SkipNext, "Stop after",
-                        active = !continuePlay
+                        active = !continuePlay ||
+                            (PlaybackService.vlc()
+                                ?.stopAfterRemainingMinutes() ?: 0) > 0
                     ) {
-                        continuePlay = !continuePlay
-                        Settings.setContinuePlay(context, continuePlay)
+                        menuExpanded = false; vlcTick++
+                        vlcSheet = "Stop after"
                     }
                     if (!vaultMode) GridItem(
                         Icons.Filled.History, "Resume position",
@@ -2012,10 +2023,11 @@ fun PlayerScreen(
                 Slider(
                     value = aspectIndex,
                     onValueChange = { v ->
-                        aspectIndex = v
-                        val mode = aspectModes[v.toInt()
-                            .coerceIn(0, aspectModes.lastIndex)]
-                        PlaybackService.vlc()?.setVideoScaleMode(mode)
+                        val idx = kotlin.math.round(v).toInt()
+                            .coerceIn(0, aspectModes.lastIndex)
+                        aspectIndex = idx.toFloat()
+                        PlaybackService.vlc()
+                            ?.setVideoScaleMode(aspectModes[idx])
                     },
                     valueRange = 0f..aspectModes.lastIndex.toFloat(),
                     steps = aspectModes.size - 2,
@@ -2026,6 +2038,34 @@ fun PlayerScreen(
                         inactiveTrackColor = Color.White.copy(alpha = 0.25f)
                     )
                 )
+                // V1.5.33: name under every aspect stop,
+                // selected one highlighted; tap a name too.
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    listOf(
+                        "Best fit", "Fit", "Fill", "16:9",
+                        "4:3", "16:10", "Original"
+                    ).forEachIndexed { idx, name ->
+                        val selected = aspectIndex.toInt() == idx
+                        Text(
+                            name,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (selected) Color(0xFF2E8CFF)
+                                else Color.White.copy(alpha = 0.55f),
+                            fontWeight = if (selected)
+                                androidx.compose.ui.text.font.FontWeight.Bold
+                                else null,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            modifier = Modifier.weight(1f)
+                                .clickable(enabled = isVideo) {
+                                    aspectIndex = idx.toFloat()
+                                    PlaybackService.vlc()
+                                        ?.setVideoScaleMode(aspectModes[idx])
+                                }
+                                .padding(vertical = 2.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
                 // Speed bar (replaces Brightness).
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
@@ -2043,18 +2083,52 @@ fun PlayerScreen(
                     )
                 }
                 Slider(
-                    value = speedLevel,
+                    value = speedPresets.indexOfFirst {
+                        kotlin.math.abs(it - speedLevel) < 0.01f
+                    }.takeIf { it >= 0 }?.toFloat()
+                        ?: speedPresets.indices.minByOrNull {
+                            kotlin.math.abs(speedPresets[it] - speedLevel)
+                        }?.toFloat() ?: 3f,
                     onValueChange = { v ->
-                        speedLevel = v
-                        PlaybackService.vlc()?.setSpeed(v)
+                        val idx = kotlin.math.round(v).toInt()
+                            .coerceIn(0, speedPresets.lastIndex)
+                        speedLevel = speedPresets[idx]
+                        PlaybackService.vlc()?.setSpeed(speedLevel)
                     },
-                    valueRange = 0.25f..4f,
+                    valueRange = 0f..speedPresets.lastIndex.toFloat(),
+                    steps = speedPresets.size - 2,
                     colors = SliderDefaults.colors(
                         thumbColor = Color.White,
                         activeTrackColor = Color(0xFF2E8CFF),
                         inactiveTrackColor = Color.White.copy(alpha = 0.25f)
                     )
                 )
+                // V1.5.33: default speeds named under the bar
+                // (0.5x, 1x, 1.5x...), selected highlighted.
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    speedPresets.forEachIndexed { idx, rate ->
+                        val selected =
+                            kotlin.math.abs(rate - speedLevel) < 0.01f
+                        Text(
+                            if (rate == 1f) "1x"
+                            else "${"%.2f".format(rate)
+                                .trimEnd('0').trimEnd('.')}x",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (selected) Color(0xFF2E8CFF)
+                                else Color.White.copy(alpha = 0.55f),
+                            fontWeight = if (selected)
+                                androidx.compose.ui.text.font.FontWeight.Bold
+                                else null,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            modifier = Modifier.weight(1f)
+                                .clickable {
+                                    speedLevel = rate
+                                    PlaybackService.vlc()?.setSpeed(rate)
+                                }
+                                .padding(vertical = 2.dp)
+                        )
+                    }
+                }
             }
         }
     }
@@ -2334,22 +2408,119 @@ fun PlayerScreen(
                         }
                     }
                     "Sleep timer" -> {
-                        val remaining = vlc.sleepRemainingMinutes()
-                        if (remaining > 0) Text("Pauses in about $remaining min")
-                        listOf(0, 15, 30, 45, 60, 90).forEach { minutes ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth()
-                                    .clickable {
-                                        vlc.setSleepTimer(minutes); vlcTick++
-                                        onToast(
-                                            if (minutes == 0) "Sleep timer off"
-                                            else "Sleep timer: $minutes min"
-                                        )
-                                    }
-                                    .padding(vertical = 10.dp)
-                            ) {
-                                Text(if (minutes == 0) "Off" else "$minutes minutes")
+                        // V1.5.33 slider to select the time
+                        // (Hizvoice), 0 = Off, 5-min steps.
+                        var sleepMinutes by remember {
+                            mutableFloatStateOf(
+                                vlc.sleepRemainingMinutes().toFloat()
+                            )
+                        }
+                        Text(
+                            if (sleepMinutes <= 0f) "Sleep timer: Off"
+                            else "Pause after ${sleepMinutes.toInt()} minutes"
+                        )
+                        Slider(
+                            value = sleepMinutes,
+                            onValueChange = { v ->
+                                sleepMinutes =
+                                    (kotlin.math.round(v / 5f) * 5)
+                                        .toFloat().coerceIn(0f, 120f)
+                            },
+                            onValueChangeFinished = {
+                                val m = sleepMinutes.toInt()
+                                vlc.setSleepTimer(m); vlcTick++
+                                onToast(
+                                    if (m == 0) "Sleep timer off"
+                                    else "Sleep timer: $m min"
+                                )
+                            },
+                            valueRange = 0f..120f,
+                            steps = 23
+                        )
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            listOf(0, 30, 60, 90, 120).forEach { m ->
+                                Text(
+                                    if (m == 0) "Off" else "${m}m",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                    modifier = Modifier.weight(1f)
+                                        .clickable {
+                                            sleepMinutes = m.toFloat()
+                                            vlc.setSleepTimer(m); vlcTick++
+                                        }
+                                        .padding(vertical = 2.dp)
+                                )
                             }
+                        }
+                    }
+                    "Stop after" -> {
+                        // V1.5.33 slider to select the time:
+                        // full stop after X minutes (Sleep
+                        // timer only pauses). End-of-track
+                        // stop kept below as its own toggle.
+                        var stopMinutes by remember {
+                            mutableFloatStateOf(
+                                vlc.stopAfterRemainingMinutes().toFloat()
+                            )
+                        }
+                        Text(
+                            if (stopMinutes <= 0f) "Stop after: Off"
+                            else "Stop after ${stopMinutes.toInt()} minutes"
+                        )
+                        Slider(
+                            value = stopMinutes,
+                            onValueChange = { v ->
+                                stopMinutes =
+                                    (kotlin.math.round(v / 5f) * 5)
+                                        .toFloat().coerceIn(0f, 120f)
+                            },
+                            onValueChangeFinished = {
+                                val m = stopMinutes.toInt()
+                                vlc.setStopAfterTimer(m); vlcTick++
+                                onToast(
+                                    if (m == 0) "Stop after off"
+                                    else "Stop after $m min"
+                                )
+                            },
+                            valueRange = 0f..120f,
+                            steps = 23
+                        )
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            listOf(0, 30, 60, 90, 120).forEach { m ->
+                                Text(
+                                    if (m == 0) "Off" else "${m}m",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                    modifier = Modifier.weight(1f)
+                                        .clickable {
+                                            stopMinutes = m.toFloat()
+                                            vlc.setStopAfterTimer(m); vlcTick++
+                                        }
+                                        .padding(vertical = 2.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable {
+                                    continuePlay = !continuePlay
+                                    Settings.setContinuePlay(
+                                        context, continuePlay
+                                    )
+                                    vlcTick++
+                                }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Stop at end of this track",
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (!continuePlay) Icon(
+                                Icons.Filled.Check,
+                                contentDescription = "Selected"
+                            )
                         }
                     }
                 }

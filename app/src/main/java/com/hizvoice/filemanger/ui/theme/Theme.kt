@@ -15,6 +15,9 @@ import android.app.Activity
 import android.view.Window
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
@@ -208,6 +211,16 @@ fun applySystemBarAppearance(window: Window, darkBackground: Boolean) {
             android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
     )
     WindowCompat.setDecorFitsSystemWindows(window, false)
+    // V1.5.33: paint the bar areas themselves. The root
+    // background is the light theme colour, so forced white
+    // icons were white-on-white in the player (Hizvoice
+    // screenshot). Dark surface = black bars + white icons.
+    @Suppress("DEPRECATION")
+    window.statusBarColor = if (darkBackground) android.graphics.Color.BLACK
+        else android.graphics.Color.TRANSPARENT
+    @Suppress("DEPRECATION")
+    window.navigationBarColor = if (darkBackground) android.graphics.Color.BLACK
+        else android.graphics.Color.TRANSPARENT
     val controller = WindowCompat.getInsetsController(window, window.decorView)
     controller.isAppearanceLightStatusBars = !darkBackground
     controller.isAppearanceLightNavigationBars = !darkBackground
@@ -230,7 +243,10 @@ fun forceShowSystemBarsOnDark(window: Window) =
  * entry and clears it (restoring theme appearance) on exit.
  */
 object SystemBarOverride {
-    var darkSurfaceActive: Boolean = false
+    // Snapshot state so MainActivity repaints the root
+    // background behind the status/navigation bars black
+    // while a dark surface (player/photo) is open.
+    var darkSurfaceActive: Boolean by mutableStateOf(false)
 }
 
 /** App-theme darkness outside composition (for bar restore). */

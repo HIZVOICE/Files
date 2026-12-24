@@ -21,6 +21,8 @@ import com.hizvoice.filemanger.media.PlaybackService
 import com.hizvoice.filemanger.system.HomeShortcuts
 import com.hizvoice.filemanger.ui.FilesApp
 import com.hizvoice.filemanger.ui.theme.FilesTheme
+import com.hizvoice.filemanger.ui.theme.SystemBarOverride
+import androidx.compose.ui.graphics.Color
 
 class MainActivity : FragmentActivity() {
     // TASK-C: home-screen shortcut target path (folder -> browse,
@@ -102,7 +104,10 @@ class MainActivity : FragmentActivity() {
                 Box(
                     modifier = androidx.compose.ui.Modifier
                         .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.background)
+                        .background(
+                            if (SystemBarOverride.darkSurfaceActive) Color.Black
+                            else MaterialTheme.colorScheme.background
+                        )
                         .statusBarsPadding()
                         .navigationBarsPadding()
                 ) {

@@ -66,6 +66,8 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
     private var equalizerPreset = -1
     private var sleepRunnable: Runnable? = null
     private var sleepEndsAtMs = 0L
+    private var stopRunnable: Runnable? = null
+    private var stopEndsAtMs = 0L
     private val shufflePlayed = mutableSetOf<Int>()
 
     data class TrackInfo(val id: Int, val name: String)
@@ -283,6 +285,29 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
     fun sleepRemainingMinutes(): Int =
         if (sleepEndsAtMs == 0L) 0
         else ((sleepEndsAtMs - System.currentTimeMillis() + 59_999L) / 60_000L)
+            .toInt().coerceAtLeast(0)
+
+    /** V1.5.33 Stop after: full stop after [minutes]
+     *  (Sleep timer only pauses). 0 = off. */
+    fun setStopAfterTimer(minutes: Int) {
+        stopRunnable?.let { handler.removeCallbacks(it) }
+        stopRunnable = null; stopEndsAtMs = 0L
+        if (minutes <= 0) return
+        val runnable = Runnable {
+            playWhenReadyState = false
+            try { vlc.stop() } catch (_: Exception) { }
+            playbackStateValue = Player.STATE_IDLE
+            stopEndsAtMs = 0L
+            invalidateState()
+            callback?.onPlayingChanged(false)
+        }
+        stopRunnable = runnable
+        stopEndsAtMs = System.currentTimeMillis() + minutes * 60_000L
+        handler.postDelayed(runnable, minutes * 60_000L)
+    }
+    fun stopAfterRemainingMinutes(): Int =
+        if (stopEndsAtMs == 0L) 0
+        else ((stopEndsAtMs - System.currentTimeMillis() + 59_999L) / 60_000L)
             .toInt().coerceAtLeast(0)
 
     fun attachSurface(view: SurfaceView) {
@@ -529,6 +554,7 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
         } catch (_: Exception) { }
         released = true
         sleepRunnable?.let { handler.removeCallbacks(it) }
+        stopRunnable?.let { handler.removeCallbacks(it) }
         try {
             if (vlc.vlcVout.areViewsAttached()) vlc.vlcVout.detachViews()
         } catch (_: Exception) { }
