@@ -72,6 +72,9 @@ data class BackgroundTaskState(
     val status: TaskStatus = TaskStatus.RUNNING,
     /** Result summary on success, honest reason on failure/cancel. */
     val resultMessage: String? = null,
+    /** V1.5.36 discreet (Vault): generic notification text,
+     *  auto-dismiss on finish/cancel/fail — nothing lingering. */
+    val discreet: Boolean = false,
     val startedAtMs: Long = System.currentTimeMillis(),
     val finishedAtMs: Long? = null
 ) {
@@ -177,12 +180,13 @@ object BackgroundTasks {
         context: Context,
         title: String,
         key: String? = null,
+        discreet: Boolean = false,
         work: suspend (TaskHandle) -> String
     ): Long {
         val appContext = context.applicationContext
         val id = nextId.getAndIncrement()
         val handle = TaskHandle(id, appContext)
-        val state = BackgroundTaskState(id = id, key = key, title = title)
+        val state = BackgroundTaskState(id = id, key = key, title = title, discreet = discreet)
         synchronized(lock) {
             tasks[id] = state
             pruneLocked()
@@ -246,7 +250,13 @@ object BackgroundTasks {
             }
             jobs.remove(id)
             handles.remove(id)
-            TaskNotifications.showCompletion(appContext, finished)
+            // V1.5.36 discreet: auto-dismiss, no completion
+            // notification left in the shade (any outcome).
+            if (finished.discreet) {
+                TaskNotifications.cancel(appContext, id)
+            } else {
+                TaskNotifications.showCompletion(appContext, finished)
+            }
             notifyListener()
         }
         jobs[id] = job
@@ -359,7 +369,8 @@ internal object TaskNotifications {
         ensureChannels(manager)
         val percent = state.percent
         val text = buildString {
-            if (state.detail.isNotBlank()) append(state.detail)
+            // Discreet: no filename/detail reveal.
+            if (!state.discreet && state.detail.isNotBlank()) append(state.detail)
             if (state.totalBytes > 0) {
                 if (isNotEmpty()) append(" • ")
                 append(percent).append('%')
@@ -367,7 +378,7 @@ internal object TaskNotifications {
         }.ifBlank { "Working…" }
         val notification = NotificationCompat.Builder(context, PROGRESS_CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(state.title)
+            .setContentTitle(if (state.discreet) "Files" else state.title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setProgress(100, percent, state.totalBytes <= 0)

@@ -39,6 +39,15 @@ class V1536Test {
         assertTrue(h.contains("MapMode.READ_ONLY"))
     }
 
+    @Test fun vaultNotificationDiscreetAutoDismiss() {
+        if (!base.isDirectory) return
+        val bt = read("tasks/BackgroundTasks.kt")
+        assertTrue(bt.contains("discreet: Boolean"))
+        assertTrue(bt.contains("TaskNotifications.cancel(appContext, id)"))
+        assertTrue(read("ui/heavy/HeavyScreens.kt").contains("discreet = true"))
+        assertTrue(read("tasks/TaskService.kt").contains("Working in the background"))
+    }
+
     @Test fun version() {
         if (!base.isDirectory) return
         assertTrue(read("ui/settings/SettingsScreen.kt").contains("Files 1.5.36"))

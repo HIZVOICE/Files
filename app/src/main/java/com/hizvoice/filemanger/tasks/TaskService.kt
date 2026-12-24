@@ -128,6 +128,7 @@ class TaskService : Service() {
         }
         val running = BackgroundTasks.running()
         val title = when {
+            running.size == 1 && running[0].discreet -> "Files"
             running.size == 1 -> running[0].title
             running.isEmpty() -> "Files"
             else -> "${running.size} operations running"
@@ -142,9 +143,13 @@ class TaskService : Service() {
             0
         }
         val detail = when {
+            running.size == 1 && running[0].discreet ->
+                "Working in the background"
             running.size == 1 && running[0].detail.isNotBlank() ->
                 running[0].detail
-            running.size > 1 -> running.joinToString(", ") { it.title }
+            running.size > 1 -> running.joinToString(", ") {
+                if (it.discreet) "Files" else it.title
+            }
             else -> "Working in the background"
         }
 

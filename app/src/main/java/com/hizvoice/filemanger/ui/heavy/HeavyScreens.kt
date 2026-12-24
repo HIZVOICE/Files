@@ -1467,7 +1467,8 @@ fun VaultScreen(
         BackgroundTasks.start(
             appContext,
             "Move to Vault",
-            key = "vault-move:" + System.nanoTime()
+            key = "vault-move:" + System.nanoTime(),
+            discreet = true // V1.5.36 auto-dismiss, no reveal
         ) { handle ->
             var moved = 0
             var keptOriginal = 0

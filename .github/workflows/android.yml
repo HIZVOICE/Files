@@ -179,7 +179,7 @@ jobs:
           Files ${VERSION} — open-source Android file manager by Hizvoice.
 
           ## What's new in ${VERSION}
-          - Vault fast: session key cache (wiped on lock), encrypted index so the list opens instantly, encrypt once with 1 MiB chunks and no full decrypt-verify pass; old vault items still open.
+          - Vault fast: session key cache (wiped on lock), encrypted index so the list opens instantly, encrypt once with 1 MiB chunks and no full decrypt-verify pass; old vault items still open. Move notification is discreet and auto-dismisses when finished, cancelled or failed.
           - Download has its own tab (links, extractor, torrents); Network keeps servers, WiFi share and FTP only — duplicates removed.
           - DEX viewer streams/memory-maps any size: no 48 MiB cap, large classes.dex in APKs opens.
           ## Credits and licences
