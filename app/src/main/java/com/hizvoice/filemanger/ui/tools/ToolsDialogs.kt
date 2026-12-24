@@ -1,5 +1,7 @@
 package com.hizvoice.filemanger.ui.tools
 
+import com.hizvoice.filemanger.ui.components.FilesAlertDialog
+
 import com.hizvoice.filemanger.ui.components.PillButton
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -19,7 +21,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.LinearProgressIndicator
@@ -152,7 +153,7 @@ fun ChecksumDialog(file: File, onDismiss: () -> Unit, onMessage: (String) -> Uni
         }
     }
 
-    AlertDialog(
+    FilesAlertDialog(
         onDismissRequest = { if (!running) onDismiss() },
         title = { Text("Checksum") },
         text = {
@@ -319,7 +320,7 @@ fun CreateArchiveDialog(
     var szSolid by remember { mutableStateOf(true) }
     var szSfx by remember { mutableStateOf(false) }
 
-    AlertDialog(
+    FilesAlertDialog(
         onDismissRequest = { if (!running) onDismiss() },
         title = { Text("Compress") },
         text = {
@@ -504,7 +505,7 @@ fun BatchRenameDialog(
         )
     }
 
-    AlertDialog(
+    FilesAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Batch rename (${files.size})") },
         text = {
@@ -647,7 +648,7 @@ fun SplitMergeDialog(
         )
     }
 
-    AlertDialog(
+    FilesAlertDialog(
         onDismissRequest = { if (!running) onDismiss() },
         title = { Text(if (parts.isNotEmpty()) "Merge parts" else "Split file") },
         text = {
@@ -785,7 +786,7 @@ fun PermissionEditorDialog(
     }
 
     if (confirmApply) {
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { confirmApply = false },
             title = { Text("Apply with root?") },
             text = {
@@ -829,7 +830,7 @@ fun PermissionEditorDialog(
         return
     }
 
-    AlertDialog(
+    FilesAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Permissions (root)") },
         text = {

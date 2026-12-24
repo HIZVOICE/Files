@@ -1,5 +1,7 @@
 package com.hizvoice.filemanger.ui.system
 
+import com.hizvoice.filemanger.ui.components.FilesAlertDialog
+
 import com.hizvoice.filemanger.ui.components.PillButton
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -24,7 +26,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -298,7 +299,7 @@ fun DualPaneScreen(onBack: () -> Unit, embedded: Boolean = false) {
         if (showNewFolder) {
             var name by remember { mutableStateOf("") }
             val target = if (activePane == 0) dirA else dirB
-            AlertDialog(
+            FilesAlertDialog(
                 onDismissRequest = { showNewFolder = false },
                 title = { Text("New folder") },
                 text = {
@@ -321,7 +322,7 @@ fun DualPaneScreen(onBack: () -> Unit, embedded: Boolean = false) {
                         }
                     }) { Text("Create") }
                 },
-                dismissButton = { TextButton(onClick = { showNewFolder = false }) { Text("Cancel") } }
+                dismissButton = { PillButton(label = "Cancel", onClick = { showNewFolder = false }) }
             )
         }
     }
@@ -344,7 +345,7 @@ fun SymlinkDialog(
     var linkDir by remember {
         mutableStateOf(entry.file.parent ?: "/storage/emulated/0")
     }
-    AlertDialog(
+    FilesAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Symlink") },
         text = {

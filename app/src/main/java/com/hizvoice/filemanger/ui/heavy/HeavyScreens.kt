@@ -1,5 +1,7 @@
 package com.hizvoice.filemanger.ui.heavy
 
+import com.hizvoice.filemanger.ui.components.FilesAlertDialog
+
 import android.net.Uri
 import android.os.Environment
 import android.util.Base64
@@ -35,7 +37,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -2532,7 +2533,7 @@ fun VaultScreen(
                     }
                 }
                 propsItem?.let { item ->
-                    AlertDialog(
+                    FilesAlertDialog(
                         onDismissRequest = { propsItem = null },
                         title = { Text(item.originalName) },
                         text = {

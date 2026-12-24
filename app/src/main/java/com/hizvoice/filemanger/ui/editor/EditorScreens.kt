@@ -1,5 +1,7 @@
 package com.hizvoice.filemanger.ui.editor
 
+import com.hizvoice.filemanger.ui.components.FilesAlertDialog
+
 import com.hizvoice.filemanger.ui.components.PillButton
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -28,7 +30,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -673,7 +674,7 @@ fun CodeEditorScreen(file: File, rootEnabled: Boolean, onBack: () -> Unit) {
     }
 
     if (confirmExit) {
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { confirmExit = false },
             title = { Text("Unsaved changes") },
             text = { Text("Leave without saving ${file.name}?") },
@@ -1056,7 +1057,7 @@ fun HexEditorScreen(file: File, rootEnabled: Boolean, onBack: () -> Unit) {
 
     if (showJump) {
         var input by remember { mutableStateOf("") }
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { showJump = false },
             title = { Text("Jump to offset") },
             text = {
@@ -1086,7 +1087,7 @@ fun HexEditorScreen(file: File, rootEnabled: Boolean, onBack: () -> Unit) {
     if (showSearch) {
         var input by remember { mutableStateOf("") }
         var asText by remember { mutableStateOf(false) }
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { showSearch = false },
             title = { Text("Search bytes") },
             text = {
@@ -1143,7 +1144,7 @@ fun HexEditorScreen(file: File, rootEnabled: Boolean, onBack: () -> Unit) {
             } catch (_: Exception) { 0 }
         }
         var input by remember(offset) { mutableStateOf("%02X".format(current)) }
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { editOffset = null },
             title = { Text("Edit byte at ${hexOffset(offset)}") },
             text = {
@@ -1372,7 +1373,7 @@ fun ImageToolsDialog(
         }
     }
 
-    AlertDialog(
+    FilesAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Image tools") },
         text = {

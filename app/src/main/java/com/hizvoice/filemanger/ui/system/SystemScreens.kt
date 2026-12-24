@@ -1,5 +1,7 @@
 package com.hizvoice.filemanger.ui.system
 
+import com.hizvoice.filemanger.ui.components.FilesAlertDialog
+
 import com.hizvoice.filemanger.ui.components.PillButton
 import com.hizvoice.filemanger.ui.components.PillItem
 import com.hizvoice.filemanger.ui.components.RoundCheckbox
@@ -38,7 +40,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -744,7 +745,7 @@ fun AppManagerScreen(
     }
 
     detailApp?.let { app ->
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { detailApp = null },
             title = { Text(app.name) },
             text = {
@@ -860,7 +861,7 @@ fun AppManagerScreen(
     }
 
     confirmAction?.let { (action, app) ->
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { confirmAction = null },
             title = { Text("Confirm $action") },
             text = { Text("$action ${app.name} (${app.packageName}) via root?") },
@@ -893,7 +894,7 @@ fun AppManagerScreen(
             "disable" -> "Disable"
             else -> "Enable"
         }
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { batchConfirm = null },
             title = { Text("$verb ${targets.size} app(s)?") },
             text = {
@@ -952,7 +953,7 @@ fun AppManagerScreen(
     }
 
     batchProgress?.let { progress ->
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = {},
             title = { Text("Working…") },
             text = {
@@ -967,7 +968,7 @@ fun AppManagerScreen(
     }
 
     batchSummary?.let { summary ->
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { batchSummary = null },
             title = { Text("Done") },
             text = { Text(summary) },
@@ -1167,7 +1168,7 @@ fun SqliteViewerScreen(file: File, onBack: () -> Unit) {
     }
 
     confirmWrite?.let { sql ->
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { confirmWrite = null },
             title = { Text("Write query") },
             text = {

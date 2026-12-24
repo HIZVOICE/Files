@@ -1,5 +1,7 @@
 package com.hizvoice.filemanger.ui.reader
 
+import com.hizvoice.filemanger.ui.components.FilesAlertDialog
+
 import androidx.compose.foundation.layout.Arrangement
 import com.hizvoice.filemanger.ui.components.PillButton
 import android.content.Intent
@@ -33,7 +35,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Undo
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -549,7 +550,7 @@ fun ImageViewerScreen(
                 readExifBasics(current)
             }
         }
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { showProperties = false },
             title = { Text("Properties") },
             text = {
@@ -570,7 +571,7 @@ fun ImageViewerScreen(
     }
 
     infoMessage?.let { message ->
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { infoMessage = null },
             title = { Text("Files") },
             text = { Text(message) },

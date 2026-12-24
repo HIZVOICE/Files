@@ -1,5 +1,7 @@
 package com.hizvoice.filemanger.ui.network
 
+import com.hizvoice.filemanger.ui.components.FilesAlertDialog
+
 import android.Manifest
 import android.graphics.Bitmap
 import android.os.Build
@@ -30,7 +32,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -1032,14 +1033,14 @@ fun NetworkScreen(
     }
 
     extractResult?.let { result ->
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { extractResult = null },
             title = { Text(result.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Choose quality — saved to Download", style = MaterialTheme.typography.bodySmall)
-                    result.options.forEach { opt ->
-                        PillButton(label = opt.label, filled = !opt.audioOnly,
+                    Text("Choose download — No watermark / Normal / Audio only. Saved to Download.", style = MaterialTheme.typography.bodySmall)
+                    result.options.forEachIndexed { index, opt ->
+                        PillButton(label = opt.label, filled = index == 0 && !opt.audioOnly,
                             modifier = Modifier.fillMaxWidth(), onClick = {
                                 extractResult = null; downloadUrl = ""
                                 withNotificationPermission {
@@ -1062,7 +1063,7 @@ fun NetworkScreen(
 
     // ---- dialogs ----
     optionsFor?.let { conn ->
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { optionsFor = null },
             title = { Text(conn.name) },
             text = {
@@ -1106,7 +1107,7 @@ fun NetworkScreen(
     }
 
     deleteFor?.let { conn ->
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { deleteFor = null },
             title = { Text("Delete connection?") },
             text = {
@@ -1267,7 +1268,7 @@ private fun FolderPickerDialog(
         }
     }
 
-    AlertDialog(
+    FilesAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {

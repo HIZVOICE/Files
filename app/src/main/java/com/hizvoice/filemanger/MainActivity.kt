@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -79,6 +80,18 @@ class MainActivity : FragmentActivity() {
             var dynamicColor by remember { mutableStateOf(Settings.dynamicColor(this)) }
             var reduceEffects by remember { mutableStateOf(Settings.reduceEffects(this)) }
             FilesTheme(themeMode = themeMode, dynamicColor = dynamicColor, reduceEffects = reduceEffects) {
+                // V1.5.30 global STATUS-bar inset (Hizvoice video:
+                // status text/icons overlapped the app title,
+                // worst on the black Terminal + Dev screens).
+                // Root cause: only navigationBarsPadding was
+                // applied at the root; custom headers (Browse,
+                // Recent, Clean, Terminal, Dev, Settings, dual
+                // pane, Vault, player) have no TopAppBar to eat
+                // the status inset, so they drew under the bar.
+                // One root statusBarsPadding lifts EVERY surface
+                // in the single activity; it consumes the inset,
+                // so TopAppBar screens do not double-pad, and
+                // the background still paints behind the bar.
                 // V1.2.0 global nav-bar insets (Hizvoice: gesture bar
                 // overlapped bottom pills EVERYWHERE — image viewer,
                 // PDF, editor, hex, archive, player, Trash...).
@@ -90,6 +103,7 @@ class MainActivity : FragmentActivity() {
                     modifier = androidx.compose.ui.Modifier
                         .fillMaxSize()
                         .background(MaterialTheme.colorScheme.background)
+                        .statusBarsPadding()
                         .navigationBarsPadding()
                 ) {
                 FilesApp(

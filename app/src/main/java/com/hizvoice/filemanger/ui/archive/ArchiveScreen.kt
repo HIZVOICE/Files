@@ -1,5 +1,7 @@
 package com.hizvoice.filemanger.ui.archive
 
+import com.hizvoice.filemanger.ui.components.FilesAlertDialog
+
 import com.hizvoice.filemanger.ui.components.PillShape
 import com.hizvoice.filemanger.ui.components.PillHeight
 import com.hizvoice.filemanger.ui.components.PillButton
@@ -26,7 +28,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
@@ -765,7 +766,7 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit, onOpenFolder: (File) ->
     }
 
     if (passwordPrompt) {
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = {
                 passwordPrompt = false
                 if (entries == null) {
@@ -820,7 +821,7 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit, onOpenFolder: (File) ->
     }
 
     preview?.let { (title, text) ->
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { preview = null },
             title = { Text(title, maxLines = 2) },
             text = {
@@ -841,7 +842,7 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit, onOpenFolder: (File) ->
     }
 
     resultMessage?.let { message ->
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { resultMessage = null },
             title = { Text("Archive") },
             text = { Text(message) },

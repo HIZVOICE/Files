@@ -1,5 +1,7 @@
 package com.hizvoice.filemanger.ui.clean
 
+import com.hizvoice.filemanger.ui.components.FilesAlertDialog
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,7 +24,6 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -426,7 +427,7 @@ fun SmartCleanerScreen(
                 }
 
                 if (confirmTrash) {
-                    AlertDialog(
+                    FilesAlertDialog(
                         onDismissRequest = { confirmTrash = false },
                         title = { Text("Move to Trash?") },
                         text = {

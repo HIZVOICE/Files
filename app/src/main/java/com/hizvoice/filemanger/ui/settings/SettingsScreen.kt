@@ -438,13 +438,13 @@ fun SettingsScreen(
                 Text("Left tab", style = MaterialTheme.typography.bodyLarge,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
                 Text("Bottom bar left slot. Browse stays middle/default, Clean unchanged." +
-                    if (rootEnabled) " Root is on — CMD or Dual Pane suits root work." else "",
+                    if (rootEnabled) " Root is on — Terminal or Dual Pane suits root work." else "",
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(horizontal = 16.dp))
                 ThemeModeRow("Recent", "Latest files (default, best non-root)",
                     leftTab == LeftTab.RECENT) {
                     leftTab = LeftTab.RECENT; Settings.setLeftTab(context, leftTab) }
-                ThemeModeRow("CMD", "Black-box terminal with bundled adb",
+                ThemeModeRow("Terminal", "Black-box terminal with bundled adb",
                     leftTab == LeftTab.CMD) {
                     leftTab = LeftTab.CMD; Settings.setLeftTab(context, leftTab) }
                 ThemeModeRow("Dual Pane", "MT-style left/right pages, copy/move between",
@@ -473,7 +473,7 @@ fun SettingsScreen(
         }
 
         Spacer(modifier = Modifier.height(16.dp))
-        Text("CMD / ADB", style = MaterialTheme.typography.titleMedium)
+        Text("Terminal / ADB", style = MaterialTheme.typography.titleMedium)
         Spacer(modifier = Modifier.height(8.dp))
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp)) {
@@ -482,7 +482,7 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodyLarge
                 )
                 Text(
-                    "adb is bundled hidden in CMD — type adb commands there. " +
+                    adb is bundled hidden in Terminal — type adb commands there. " +
                         "Pairing is only for non-root use; with root you can ignore this. " +
                         "Pair once: Developer options → Wireless debugging → " +
                         "Pair device with pairing code. Enter ONLY the pairing port " +
@@ -566,7 +566,7 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Auto-reconnect", style = MaterialTheme.typography.bodyLarge)
                         Text(
-                            "When CMD opens, reconnect remembered adb automatically.",
+                            "When Terminal opens, reconnect remembered adb automatically.",
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
@@ -652,7 +652,7 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(8.dp))
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp)) {
-                Text("Files 1.5.29", style = MaterialTheme.typography.bodyLarge)
+                Text("Files 1.5.30", style = MaterialTheme.typography.bodyLarge)
                 Text(
                     "com.hizvoice.filemanger — open-source file manager by Hizvoice",
                     style = MaterialTheme.typography.bodySmall

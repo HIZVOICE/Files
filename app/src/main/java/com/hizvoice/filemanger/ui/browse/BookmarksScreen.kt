@@ -1,5 +1,7 @@
 package com.hizvoice.filemanger.ui.browse
 
+import com.hizvoice.filemanger.ui.components.FilesAlertDialog
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -18,7 +20,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -311,7 +312,7 @@ fun BookmarksScreen(
     }
 
     missingPath?.let { path ->
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { missingPath = null },
             title = { Text("Bookmark no longer exists") },
             text = {
@@ -333,7 +334,7 @@ fun BookmarksScreen(
     }
 
     infoMessage?.let { message ->
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { infoMessage = null },
             title = { Text("Files") },
             text = { Text(message) },

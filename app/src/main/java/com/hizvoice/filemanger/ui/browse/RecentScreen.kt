@@ -1,5 +1,7 @@
 package com.hizvoice.filemanger.ui.browse
 
+import com.hizvoice.filemanger.ui.components.FilesAlertDialog
+
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import com.hizvoice.filemanger.ui.components.PillButton
@@ -52,7 +54,6 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -786,7 +787,7 @@ fun RecentScreen(
         val candidates = displayEntries.filter {
             !it.isDirectory && it.file.absolutePath != first.absolutePath
         }
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { compareFirst = null },
             title = { Text("Compare ${first.name} with…") },
             text = {
@@ -825,7 +826,7 @@ fun RecentScreen(
     // ---- Dialogs --------------------------------------------------------
     renameTarget?.let { entry ->
         var newName by remember(entry.file.absolutePath) { mutableStateOf(entry.name) }
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { renameTarget = null },
             title = { Text("Rename") },
             text = {
@@ -860,7 +861,7 @@ fun RecentScreen(
     }
 
     deleteTargets?.let { targets ->
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { deleteTargets = null },
             title = { Text("Move to Trash?") },
             text = {
@@ -946,7 +947,7 @@ fun RecentScreen(
                 }
             }
         }
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { propertiesTarget = null },
             title = { Text("Properties") },
             text = {
@@ -1023,11 +1024,11 @@ fun RecentScreen(
     }
 
     infoMessage?.let { message ->
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { infoMessage = null },
             title = { Text("Files") },
             text = { Text(message) },
-            confirmButton = { TextButton(onClick = { infoMessage = null }) { Text("OK") } }
+            confirmButton = { PillButton(label = "OK", filled = true, onClick = { infoMessage = null }) }
         )
     }
 }

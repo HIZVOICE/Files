@@ -1,5 +1,7 @@
 package com.hizvoice.filemanger.ui.clean
 
+import com.hizvoice.filemanger.ui.components.FilesAlertDialog
+
 import com.hizvoice.filemanger.ui.components.PillShape
 import com.hizvoice.filemanger.ui.components.PillHeight
 import com.hizvoice.filemanger.ui.components.PillButton
@@ -32,7 +34,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -717,7 +718,7 @@ fun TrashScreen(
     OperationProgressDialog(operationProgress)
 
     if (confirmEmpty) {
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { confirmEmpty = false },
             title = { Text("Empty all trash?") },
             text = {
@@ -757,7 +758,7 @@ fun TrashScreen(
     }
 
     if (confirmDeleteSelected) {
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { confirmDeleteSelected = false },
             title = { Text("Delete forever?") },
             text = {
@@ -894,7 +895,7 @@ fun JunkScreen(
     OperationProgressDialog(operationProgress)
 
     menuJunk?.let { junk ->
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { menuJunk = null },
             title = { Text(junk.file.name, maxLines = 2) },
             text = {
@@ -1796,7 +1797,7 @@ fun GroupFilesScreen(
     }
 
     resultText?.let { text ->
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { resultText = null },
             title = { Text("Group files") },
             text = {

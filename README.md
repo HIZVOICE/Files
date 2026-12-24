@@ -13,6 +13,12 @@ else's app. Copy *features / ideas* only, reimplement them your way.
 - **Min SDK:** 30 (Android 11+), **Target SDK:** 35, **Compile SDK:** 35
 - **UI style:** Material 3 Expressive (dynamic colour on Android 12+)
 
+## Updates (V1.5.30)
+- Status bar no longer overlaps the app title on any screen (Terminal and Dev included): one root status-bar inset for the whole app.
+- One name everywhere: Terminal (bottom tab, Dev tile, Terminal here, Settings Terminal / ADB). No CMD label left.
+- Every plain Android dialog is now a Files word-pill sheet from the bottom, themed Classic / Liquid Glass.
+- Extractor choices say exactly what they are: No watermark, Normal (with watermark where that is the stream), Normal quality, Audio only.
+
 ## Updates (V1.5.29)
 - TikTok/page downloads carry extractor cookies/Referer/User-Agent to the CDN (fixes HTTP 403 after quality choice); robust page fetch variants (fixes HTTP 400), honest errors, resume/retry keep headers.
 - Android 17 foreground-service crash fix: every background service (tasks/torrent, downloads, FTP, Wi-Fi share) foregrounds immediately in onCreate.

@@ -1,5 +1,7 @@
 package com.hizvoice.filemanger.ui.network
 
+import com.hizvoice.filemanger.ui.components.FilesAlertDialog
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -28,7 +30,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -469,7 +470,7 @@ fun RemoteBrowserScreen(
 
     // ---- entry actions ----
     actionFor?.let { entry ->
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { actionFor = null },
             title = { Text(entry.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
             text = {
@@ -523,7 +524,7 @@ fun RemoteBrowserScreen(
     }
 
     renameFor?.let { entry ->
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { renameFor = null },
             title = { Text("Rename") },
             text = {
@@ -555,7 +556,7 @@ fun RemoteBrowserScreen(
     }
 
     deleteFor?.let { entry ->
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { deleteFor = null },
             title = { Text("Delete on server?") },
             text = {
@@ -587,7 +588,7 @@ fun RemoteBrowserScreen(
     }
 
     if (mkdirOpen) {
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { mkdirOpen = false },
             title = { Text("New folder") },
             text = {
@@ -618,7 +619,7 @@ fun RemoteBrowserScreen(
     }
 
     if (uploadOpen) {
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { uploadOpen = false },
             title = { Text("Upload from Download") },
             text = {
@@ -685,7 +686,7 @@ fun RemoteBrowserScreen(
     }
 
     uploadOverwrite?.let { file ->
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { uploadOverwrite = null },
             title = { Text("Replace on server?") },
             text = {
@@ -712,7 +713,7 @@ fun RemoteBrowserScreen(
 
     // ---- transfer progress (modal, cancellable) ----
     transfer?.let { t ->
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { },
             title = { Text(t.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
             text = {
@@ -753,7 +754,7 @@ fun RemoteBrowserScreen(
     }
 
     message?.let { text ->
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { message = null },
             title = { Text(conn.name) },
             text = { Text(text) },

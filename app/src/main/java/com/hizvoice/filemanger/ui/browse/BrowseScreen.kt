@@ -1,5 +1,7 @@
 package com.hizvoice.filemanger.ui.browse
 
+import com.hizvoice.filemanger.ui.components.FilesAlertDialog
+
 import com.hizvoice.filemanger.ui.components.PillItem
 import com.hizvoice.filemanger.ui.components.dragSelectKey
 import com.hizvoice.filemanger.ui.components.dragSelectList
@@ -74,7 +76,6 @@ import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -2048,7 +2049,7 @@ fun BrowseScreen(
         val candidates = shownEntries.filter {
             !it.isDirectory && it.file.absolutePath != first.absolutePath
         }
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { compareFirst = null },
             title = { Text("Compare ${first.name} with…") },
             text = {
@@ -2089,7 +2090,7 @@ fun BrowseScreen(
     // ---- Dialogs --------------------------------------------------------
     renameTarget?.let { entry ->
         var newName by remember(entry.file.absolutePath) { mutableStateOf(entry.name) }
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { renameTarget = null },
             title = { Text("Rename") },
             text = {
@@ -2137,7 +2138,7 @@ fun BrowseScreen(
         } else {
             emptyList()
         }
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { deleteTargets = null },
             title = { Text("Move to Trash?") },
             text = {
@@ -2261,7 +2262,7 @@ fun BrowseScreen(
     // V1.0.3: explicit permanent-delete confirmation for root-path
     // items the Trash move could not handle.
     permanentDeleteTargets?.let { targets ->
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { permanentDeleteTargets = null },
             title = { Text("Delete permanently (root path)?") },
             text = {
@@ -2352,7 +2353,7 @@ fun BrowseScreen(
                 }
             }
         }
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { propertiesTarget = null },
             title = { Text("Properties") },
             text = {
@@ -2540,7 +2541,7 @@ fun BrowseScreen(
         )
     }
     if (showSelectionTools) {
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { showSelectionTools = false },
             title = { Text("Dev (${selected.size} selected)") },
             text = {
@@ -2582,11 +2583,11 @@ fun BrowseScreen(
     }
 
     infoMessage?.let { message ->
-        AlertDialog(
+        FilesAlertDialog(
             onDismissRequest = { infoMessage = null },
             title = { Text("Files") },
             text = { Text(message) },
-            confirmButton = { TextButton(onClick = { infoMessage = null }) { Text("OK") } }
+            confirmButton = { PillButton(label = "OK", filled = true, onClick = { infoMessage = null }) }
         )
     }
 }
@@ -4014,7 +4015,7 @@ internal fun NewFolderDialog(
     var name by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    AlertDialog(
+    FilesAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("New folder") },
         text = {
@@ -4175,7 +4176,7 @@ internal fun ExtractArchiveDialog(
         }
     }
 
-    AlertDialog(
+    FilesAlertDialog(
         onDismissRequest = { if (!extracting) onDismiss() },
         title = { Text(if (extracting) "Extracting…" else "Extract archive") },
         text = {

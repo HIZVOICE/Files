@@ -97,7 +97,7 @@ private enum class Tab(val label: String, val icon: ImageVector) {
     // deliberately plain remember so a process restart lands
     // on Browse again.
     RECENT("Recent", Icons.Filled.Schedule),
-    CMD("CMD", Icons.Filled.Terminal),
+    CMD("Terminal", Icons.Filled.Terminal),
     DUAL("Dual", Icons.Filled.SwapHoriz),
     BROWSE("Browse", Icons.Filled.Folder),
     CLEAN("Clean", Icons.Filled.CleaningServices),

@@ -71,7 +71,7 @@ object LinkExtractor {
         if (muxed != null) for (i in 0 until muxed.length()) {
             val f = muxed.getJSONObject(i); val u = unescape(f.optString("url")); if (u.isBlank()) continue
             val mime = f.optString("mimeType"); val ext = DownloadNaming.extFromMime(mime) ?: "mp4"
-            opts += ExtractOption("Video ${f.optString("qualityLabel").ifBlank { f.optInt("height").toString() + "p" }}", u, ext, headers = ytHeaders)
+            opts += ExtractOption("Normal \u2022 ${f.optString("qualityLabel").ifBlank { f.optInt("height").toString() + "p" }}", u, ext, headers = ytHeaders)
         }
         val adaptive = sd.optJSONArray("adaptiveFormats")
         var bestAudio: ExtractOption? = null; var bestBitrate = -1
@@ -185,26 +185,39 @@ object LinkExtractor {
         val title = meta(html, "og:title") ?: meta(html, "twitter:title")
             ?: Regex("""<title[^>]*>(.*?)</title>""", RegexOption.DOT_MATCHES_ALL).find(html)?.groupValues?.get(1)?.trim()
             ?: "Download"
-        val urls = LinkedHashSet<String>()
-        listOf("og:video", "og:video:url", "og:video:secure_url", "twitter:player:stream", "og:audio").forEach { p ->
-            meta(html, p)?.let { urls += it }
+        // V1.5.30 explicit options (Hizvoice): the picker says
+        // exactly what each pill is - "No watermark" (clean
+        // stream: TikTok playAddr / play_url), "Normal" (the
+        // ordinary stream; downloadAddr labelled as carrying
+        // the watermark), "Audio only". No vague "Video option".
+        val found = LinkedHashMap<String, String>()
+        fun add(url: String?, label: String) {
+            val u = url?.trim() ?: return
+            if (u.startsWith("http") && !u.contains(".m3u8") && u !in found) found[u] = label
         }
-        // Embedded JSON stream fields (TikTok playAddr, FB/IG video_versions, X variants)
-        // No-watermark first: TikTok playAddr is the clean stream,
-        // downloadAddr carries the watermark. Order = preference.
-        listOf("playAddr", "play_url", "browser_native_hd_url", "video_url",
-            "contentUrl", "browser_native_sd_url", "downloadAddr").forEach { field ->
-            Regex(""""$field"\s*:\s*"([^"]+)"""")
-                .findAll(html).forEach { urls += unescape(it.groupValues[1]) }
+        listOf("playAddr" to "No watermark", "play_url" to "No watermark",
+            "browser_native_hd_url" to "Normal \u2022 HD", "video_url" to "Normal",
+            "contentUrl" to "Normal", "browser_native_sd_url" to "Normal \u2022 SD",
+            "downloadAddr" to "Normal (with watermark)").forEach { (field, label) ->
+            Regex("\"$field\"\\s*:\\s*\"([^\"]+)\"")
+                .findAll(html).forEach { add(unescape(it.groupValues[1]), label) }
         }
+        listOf("og:video", "og:video:url", "og:video:secure_url", "twitter:player:stream")
+            .forEach { prop -> add(meta(html, prop), "Normal") }
         listOf(html, unescape(html)).forEach { page ->
             Regex("""https?:\\?/\\?/[^"'\\ ]+\.(?:mp4|m3u8)(?:\?[^"'\\ ]*)?""").findAll(page).take(20)
-                .forEach { urls += unescape(it.value) }
+                .forEach { add(unescape(it.value), "Normal") }
         }
-        val opts = urls.map { it.trim() }.filter { it.startsWith("http") && !it.contains(".m3u8") }
-            .distinct().take(6).mapIndexed { i, u ->
-                ExtractOption(if (i == 0) "Video (best / no watermark if exposed)" else "Video option ${i + 1}", u, "mp4", headers = headers)
-            }
+        val seen = mutableMapOf<String, Int>()
+        val opts = found.entries.take(6).map { (u, label) ->
+            val n = (seen[label] ?: 0) + 1; seen[label] = n
+            ExtractOption(if (n == 1) label else "$label $n", u, "mp4", headers = headers)
+        }.toMutableList()
+        meta(html, "og:audio")?.trim()?.takeIf { it.startsWith("http") }?.let { u ->
+            val ext = u.substringBefore('?').substringAfterLast('.', "")
+                .lowercase().takeIf { it in setOf("mp3", "m4a", "ogg", "opus", "flac", "wav") } ?: "mp3"
+            opts += ExtractOption("Audio only", u, ext, true, headers)
+        }
         if (opts.isEmpty()) return null
         return ExtractResult(unescape(title), opts)
     }

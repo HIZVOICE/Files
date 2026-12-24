@@ -150,7 +150,7 @@ object CmdSession {
     fun startReader(sess: PtySession) {
         if (readerStarted) return
         readerStarted = true
-        if (output.isBlank()) output = "Files Terminal — PTY shell.\n"
+        if (output.isBlank()) output = "Terminal — PTY shell.\n"
         scope.launch {
             val buf = ByteArray(8192)
             try {
@@ -173,7 +173,7 @@ object CmdSession {
                 }
             } catch (_: Exception) {}
             withContext(Dispatchers.Main) {
-                output += "\n[shell exited — reopen CMD to restart]\n"
+                output += "\n[shell exited — reopen Terminal to restart]\n"
                 session = null; readerStarted = false; root = false; pendingRoot = null
             }
         }
@@ -317,7 +317,7 @@ fun TerminalScreen(
 
     val glassChrome = LocalGlassStyle.current.glass
     Column(Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (glassChrome) 0.88f else 1f)).imePadding()) {
-        // Title bar like PC CMD
+        // Title bar
         Row(
             Modifier.fillMaxWidth().background(Color(0xFF1A1A1A).copy(alpha = if (glassChrome) 0.72f else 1f))
                 .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -328,7 +328,7 @@ fun TerminalScreen(
                     modifier = Modifier.clickable { onBack() }.padding(6.dp))
             }
             Column(Modifier.weight(1f)) {
-                Text("Files Terminal",
+                Text("Terminal",
                     color = TermWhite, fontFamily = FontFamily.Monospace,
                     fontSize = 13.sp, maxLines = 1)
                 Text(cwdLabel, color = TermDim,
