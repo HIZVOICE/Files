@@ -59,6 +59,61 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
     private var surfaceView: SurfaceView? = null
     private var released = false
     private var cachedPositionMs = 0L
+    // V1.5.37: durations learned per media id survive a
+    // queue reset, so reopening never flashes 0:00 total.
+    private val durationById = mutableMapOf<String, Long>()
+    // V1.5.37: while playing, re-anchor the MediaSession
+    // state once a second to the real LibVLC position.
+    // Without it the MediaController extrapolates from the
+    // last event and the seekbar runs ahead during
+    // buffering/speed changes, then snaps back.
+    private val anchorRunnable = object : Runnable {
+        override fun run() {
+            if (released) return
+            invalidateState()
+            handler.postDelayed(this, 1000L)
+        }
+    }
+    private fun startAnchor() {
+        handler.removeCallbacks(anchorRunnable)
+        handler.postDelayed(anchorRunnable, 1000L)
+    }
+    private fun stopAnchor() {
+        handler.removeCallbacks(anchorRunnable)
+    }
+
+    /** Live LibVLC position (same process; no controller
+     *  extrapolation). -1 when nothing is loaded. */
+    fun livePositionMs(): Long {
+        if (released || loadedIndex != currentIndex) return -1L
+        return try {
+            vlc.time.takeIf { it >= 0L }?.also { cachedPositionMs = it }
+                ?: -1L
+        } catch (_: Exception) { -1L }
+    }
+
+    /** Live LibVLC duration, or the learned duration for
+     *  the current item; 0 when still unknown. */
+    fun liveDurationMs(): Long {
+        if (!released && loadedIndex == currentIndex) {
+            try {
+                val len = vlc.length
+                if (len > 0L) {
+                    if (currentIndex in durationsMs.indices) {
+                        durationsMs[currentIndex] = len
+                    }
+                    items.getOrNull(currentIndex)?.mediaId
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { durationById[it] = len }
+                    return len
+                }
+            } catch (_: Exception) { }
+        }
+        val known = durationsMs.getOrElse(currentIndex) { 0L }
+        if (known > 0L) return known
+        return items.getOrNull(currentIndex)?.mediaId
+            ?.let { durationById[it] } ?: 0L
+    }
     private var videoScaleMode = "Best fit"
     // Wired LibVLC features state.
     private var rateValue = 1f
@@ -83,6 +138,7 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
                 MediaPlayer.Event.Playing -> {
                     playbackStateValue = Player.STATE_READY
                     playerErrorValue = null
+                    startAnchor()
                     if (pendingPositionMs > 1500) {
                         vlc.time = pendingPositionMs
                     }
@@ -93,11 +149,13 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
                     callback?.onPlayingChanged(true)
                 }
                 MediaPlayer.Event.Paused -> {
+                    stopAnchor()
                     playbackStateValue = Player.STATE_READY
                     invalidateState()
                     callback?.onPlayingChanged(false)
                 }
                 MediaPlayer.Event.Stopped -> {
+                    stopAnchor()
                     if (playbackStateValue != Player.STATE_ENDED) {
                         playbackStateValue = Player.STATE_IDLE
                     }
@@ -109,6 +167,9 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
                     val len = vlc.length
                     if (len > 0 && currentIndex in durationsMs.indices) {
                         durationsMs[currentIndex] = len
+                        items.getOrNull(currentIndex)?.mediaId
+                            ?.takeIf { it.isNotEmpty() }
+                            ?.let { durationById[it] = len }
                         invalidateState()
                     }
                 }
@@ -324,6 +385,7 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
         currentIndex = index
         loadedIndex = index
         pendingPositionMs = positionMs.coerceAtLeast(0L)
+        cachedPositionMs = pendingPositionMs
         playerErrorValue = null
         playbackStateValue = Player.STATE_BUFFERING
         val path = items[index].mediaId
@@ -456,9 +518,13 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
                 when {
                     released -> cachedPositionMs
                     loadedIndex == currentIndex -> try {
-                        vlc.time.also {
-                            if (it > 0) cachedPositionMs = it
-                        }
+                        // vlc.time is -1 before the first frame;
+                        // serving -1 anchored the controller
+                        // seekbar at a wrong value.
+                        vlc.time.takeIf { it >= 0L }
+                            ?.also { cachedPositionMs = it }
+                            ?: pendingPositionMs.takeIf { it > 0L }
+                            ?: cachedPositionMs
                     } catch (_: Exception) { cachedPositionMs }
                     pendingPositionMs > 0 -> pendingPositionMs
                     else -> cachedPositionMs
@@ -531,6 +597,7 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
             if (t > 0) cachedPositionMs = t
         } catch (_: Exception) { }
         released = true
+        stopAnchor()
         stopRunnable?.let { handler.removeCallbacks(it) }
         try {
             if (vlc.vlcVout.areViewsAttached()) vlc.vlcVout.detachViews()
@@ -549,7 +616,9 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
         if (released) return Futures.immediateVoidFuture()
         items = mediaItems
         shufflePlayed.clear()
-        durationsMs = MutableList(mediaItems.size) { 0L }
+        durationsMs = mediaItems.map {
+            durationById[it.mediaId] ?: 0L
+        }.toMutableList()
         currentIndex = if (mediaItems.isEmpty()) 0
             else startIndex.coerceIn(mediaItems.indices)
         pendingPositionMs = startPositionMs.coerceAtLeast(0L)

@@ -1,6 +1,7 @@
 package com.hizvoice.filemanger.ui.browse
 
 import com.hizvoice.filemanger.ui.components.FilesAlertDialog
+import com.hizvoice.filemanger.media.SeekbarTime
 
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -1187,17 +1188,9 @@ private fun loadVideoDurationMs(file: File): Long? {
     }
 }
 
-private fun formatDurationBadge(durationMs: Long): String {
-    val totalSeconds = durationMs / 1000
-    val hours = totalSeconds / 3600
-    val minutes = (totalSeconds % 3600) / 60
-    val seconds = totalSeconds % 60
-    return if (hours > 0) {
-        "%d:%02d:%02d".format(hours, minutes, seconds)
-    } else {
-        "%d:%02d".format(minutes, seconds)
-    }
-}
+private fun formatDurationBadge(durationMs: Long): String =
+    // V1.5.37: same rounded total as the player seekbar.
+    SeekbarTime.formatDuration(durationMs)
 
 /**
  * Big Recent visual: shared thumbnail/artwork/icon rendering

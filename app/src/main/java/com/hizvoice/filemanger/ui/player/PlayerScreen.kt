@@ -152,6 +152,7 @@ import android.view.SurfaceView
 import com.hizvoice.filemanger.data.Settings
 import com.hizvoice.filemanger.data.TrashRepository
 import com.hizvoice.filemanger.media.PlaybackPositions
+import com.hizvoice.filemanger.media.SeekbarTime
 import com.hizvoice.filemanger.media.PlaybackService
 import com.hizvoice.filemanger.heavy.VaultMoveOutcome
 import com.hizvoice.filemanger.media.DlnaCast
@@ -178,18 +179,13 @@ fun isAudioFile(file: File): Boolean =
 
 fun isMediaFile(file: File): Boolean = isVideoFile(file) || isAudioFile(file)
 
-/** m:ss, or h:mm:ss past an hour; unknown/negative reads 0:00. */
-private fun formatTime(durationMs: Long): String {
-    val totalSeconds = (durationMs.coerceAtLeast(0L)) / 1000
-    val hours = totalSeconds / 3600
-    val minutes = (totalSeconds % 3600) / 60
-    val seconds = totalSeconds % 60
-    return if (hours > 0) {
-        "%d:%02d:%02d".format(hours, minutes, seconds)
-    } else {
-        "%d:%02d".format(minutes, seconds)
-    }
-}
+/**
+ * m:ss, or h:mm:ss past an hour. V1.5.37: delegates to
+ * SeekbarTime so Up next durations round the same way as
+ * the seekbar total (59.6 s reads 1:00 everywhere).
+ */
+private fun formatTime(durationMs: Long): String =
+    SeekbarTime.formatDuration(durationMs)
 
 /**
  * Build one queue item. Media id = file path (the service uses it to
@@ -470,7 +466,7 @@ fun PlayerScreen(
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var scrubbing by remember { mutableStateOf(false) }
-    var scrubPositionMs by remember { mutableFloatStateOf(0f) }
+    var scrubPositionMs by remember { mutableLongStateOf(0L) }
     // Current track display metadata (audio artwork/artist/title).
     var artwork by remember { mutableStateOf<ImageBitmap?>(null) }
     var trackTitle by remember { mutableStateOf<String?>(null) }
@@ -657,7 +653,12 @@ fun PlayerScreen(
                 if (pendingJumpIndex == p.currentMediaItemIndex) {
                     pendingJumpIndex = null
                 }
+                // V1.5.37: never show the previous track's
+                // total on the new track; poll refills both
+                // from live LibVLC within 250 ms.
                 positionMs = 0L
+                durationMs = 0L
+                scrubbing = false
             }
 
             override fun onIsPlayingChanged(playing: Boolean) {
@@ -773,9 +774,20 @@ fun PlayerScreen(
     LaunchedEffect(player) {
         val p = player ?: return@LaunchedEffect
         while (true) {
+            // V1.5.37: read live LibVLC values in-process.
+            // The MediaController extrapolates position
+            // from the last session event, which ran ahead
+            // during buffering and snapped back — the
+            // incorrect seekbar values. Controller is the
+            // fallback only before LibVLC loads.
+            val live = PlaybackService.vlc()
+            val liveDuration = live?.liveDurationMs() ?: 0L
+            durationMs = if (liveDuration > 0L) liveDuration
+                else p.duration.coerceAtLeast(0L)
             if (!scrubbing) {
-                positionMs = p.currentPosition.coerceAtLeast(0L)
-                durationMs = p.duration.coerceAtLeast(0L)
+                val livePosition = live?.livePositionMs() ?: -1L
+                positionMs = if (livePosition >= 0L) livePosition
+                    else p.currentPosition.coerceAtLeast(0L)
             }
             if (p.mediaItemCount > 0 &&
                 p.currentMediaItemIndex in effectiveQueue.indices &&
@@ -783,7 +795,7 @@ fun PlayerScreen(
             ) {
                 currentIndex = p.currentMediaItemIndex
             }
-            delay(500)
+            delay(250)
         }
     }
 
@@ -1224,8 +1236,11 @@ fun PlayerScreen(
         positionMs = target
     }
 
-    val displayPositionMs = if (scrubbing) scrubPositionMs.toLong() else positionMs
-    val remainingMs = (durationMs - displayPositionMs).coerceAtLeast(0L)
+    val displayPositionMs = (if (scrubbing) scrubPositionMs else positionMs)
+        .coerceAtLeast(0L)
+        .let { if (durationMs > 0L) it.coerceAtMost(durationMs) else it }
+    // V1.5.37: current + remaining == total, always.
+    val seekLabels = SeekbarTime.labels(displayPositionMs, durationMs)
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         // ---- Background layer: video surface, or audio artwork ----
@@ -1664,18 +1679,23 @@ fun PlayerScreen(
                     Spacer(modifier = Modifier.height(8.dp))
 
                     Slider(
-                        value = displayPositionMs.toFloat()
-                            .coerceIn(0f, durationMs.coerceAtLeast(1L).toFloat()),
+                        // V1.5.37: fraction, not raw ms as
+                        // Float (precision loss on long media
+                        // made the thumb/labels disagree).
+                        value = seekLabels.fraction,
                         onValueChange = { value ->
                             scrubbing = true
-                            scrubPositionMs = value
+                            scrubPositionMs =
+                                SeekbarTime.positionForFraction(
+                                    value, durationMs
+                                )
                         },
                         onValueChangeFinished = {
-                            player.seekTo(scrubPositionMs.toLong())
-                            positionMs = scrubPositionMs.toLong()
+                            player.seekTo(scrubPositionMs)
+                            positionMs = scrubPositionMs
                             scrubbing = false
                         },
-                        valueRange = 0f..durationMs.coerceAtLeast(1L).toFloat(),
+                        valueRange = 0f..1f,
                         colors = SliderDefaults.colors(
                             thumbColor = Color.White,
                             activeTrackColor = Color.White,
@@ -1703,19 +1723,19 @@ fun PlayerScreen(
                     )
                     Row(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            formatTime(displayPositionMs),
+                            seekLabels.current,
                             style = MaterialTheme.typography.labelMedium,
                             color = Color.White
                         )
                         Spacer(modifier = Modifier.weight(1f))
                         Text(
-                            "-${formatTime(remainingMs)}",
+                            seekLabels.remaining,
                             style = MaterialTheme.typography.labelMedium,
                             color = Color.White.copy(alpha = 0.75f)
                         )
                         Spacer(modifier = Modifier.weight(1f))
                         Text(
-                            formatTime(durationMs),
+                            seekLabels.total,
                             style = MaterialTheme.typography.labelMedium,
                             color = Color.White
                         )
