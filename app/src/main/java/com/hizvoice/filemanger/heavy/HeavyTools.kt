@@ -37,11 +37,22 @@ class DexFile(private val buf: java.nio.ByteBuffer) {
     // pages fault in on demand instead of a whole-file heap copy.
     constructor(bytes: ByteArray) : this(java.nio.ByteBuffer.wrap(bytes))
     private val size: Int get() = buf.capacity()
-    private fun byteAt(o: Int): Int = buf.get(o).toInt() and 0xFF
+    // V1.5.38: every read bounds-checked. A truncated/corrupt DEX
+    // (header offsets past EOF) crashed composition with
+    // IndexOutOfBounds on DirectByteBuffer.get — out-of-range
+    // reads now yield 0 / "?" instead of killing the app.
+    private fun byteAt(o: Int): Int =
+        if (o < 0 || o >= size) 0 else buf.get(o).toInt() and 0xFF
     private fun strAt(o: Int, len: Int, cs: java.nio.charset.Charset): String {
-        val a = ByteArray(len); val d = buf.duplicate(); d.position(o); d.get(a)
+        if (o < 0 || o >= size || len <= 0) return ""
+        val n = minOf(len, size - o)
+        val a = ByteArray(n); val d = buf.duplicate(); d.position(o); d.get(a)
         return String(a, cs)
     }
+    /** Entries of [entrySize] that actually fit at [off]. */
+    private fun fitting(off: Int, entrySize: Int, declared: Int): Int =
+        if (off < 0 || off >= size || declared <= 0) 0
+        else minOf(declared, (size - off) / entrySize)
     private inner class LeB {
         fun u16(o: Int) = byteAt(o) or (byteAt(o + 1) shl 8)
         fun u32(o: Int): Long = byteAt(o).toLong() or (byteAt(o+1).toLong() shl 8) or
@@ -53,8 +64,11 @@ class DexFile(private val buf: java.nio.ByteBuffer) {
     private val stringIdsOff: Int
     private val typeIdsSize: Int
     private val typeIdsOff: Int
+    private val protoIdsSize: Int
     private val protoIdsOff: Int
+    private val fieldIdsSize: Int
     private val fieldIdsOff: Int
+    private val methodIdsSize: Int
     private val methodIdsOff: Int
     private val classDefsSize: Int
     private val classDefsOff: Int
@@ -64,19 +78,25 @@ class DexFile(private val buf: java.nio.ByteBuffer) {
             "not a DEX file"
         }
         version = strAt(4, 3, Charsets.US_ASCII)
-        stringIdsSize = le.u32(56).toInt(); stringIdsOff = le.u32(60).toInt()
-        typeIdsSize = le.u32(64).toInt(); typeIdsOff = le.u32(68).toInt()
+        stringIdsOff = le.u32(60).toInt()
+        stringIdsSize = fitting(stringIdsOff, 4, le.u32(56).toInt())
+        typeIdsOff = le.u32(68).toInt()
+        typeIdsSize = fitting(typeIdsOff, 4, le.u32(64).toInt())
         protoIdsOff = le.u32(76).toInt()
+        protoIdsSize = fitting(protoIdsOff, 12, le.u32(72).toInt())
         fieldIdsOff = le.u32(84).toInt()
+        fieldIdsSize = fitting(fieldIdsOff, 8, le.u32(80).toInt())
         methodIdsOff = le.u32(92).toInt()
-        classDefsSize = le.u32(96).toInt(); classDefsOff = le.u32(100).toInt()
+        methodIdsSize = fitting(methodIdsOff, 8, le.u32(88).toInt())
+        classDefsOff = le.u32(100).toInt()
+        classDefsSize = fitting(classDefsOff, 32, le.u32(96).toInt())
     }
 
     private fun uleb(off: Int): Pair<Long, Int> {
         var result = 0L
         var shift = 0
         var pos = off
-        while (pos < size) {
+        while (pos in 0 until size && shift < 63) {
             val b = byteAt(pos)
             pos++
             result = result or ((b and 0x7F).toLong() shl shift)
@@ -89,6 +109,7 @@ class DexFile(private val buf: java.nio.ByteBuffer) {
     fun string(index: Int): String {
         if (index < 0 || index >= stringIdsSize) return "?"
         val off = le.u32(stringIdsOff + index * 4).toInt()
+        if (off < 0 || off >= size) return "?"
         val (_, start) = uleb(off)
         var end = start
         while (end < size && byteAt(end) != 0) end++
@@ -104,6 +125,7 @@ class DexFile(private val buf: java.nio.ByteBuffer) {
     }
 
     private fun proto(index: Int): String {
+        if (index < 0 || index >= protoIdsSize) return "()?"
         val off = protoIdsOff + index * 12
         val shorty = string(le.u32(off).toInt())
         val returnType = type(le.u32(off + 4).toInt())
@@ -111,6 +133,7 @@ class DexFile(private val buf: java.nio.ByteBuffer) {
     }
 
     private fun fieldRef(index: Int): String {
+        if (index < 0 || index >= fieldIdsSize) return "?"
         val off = fieldIdsOff + index * 8
         val cls = type(le.u16(off))
         val fieldType = type(le.u16(off + 2))
@@ -119,6 +142,7 @@ class DexFile(private val buf: java.nio.ByteBuffer) {
     }
 
     private fun methodRef(index: Int): String {
+        if (index < 0 || index >= methodIdsSize) return "?"
         val off = methodIdsOff + index * 8
         val cls = type(le.u16(off))
         val protoIdx = le.u16(off + 2)
@@ -135,26 +159,33 @@ class DexFile(private val buf: java.nio.ByteBuffer) {
             val classDataOff = le.u32(off + 24).toInt()
             val methods = mutableListOf<String>()
             val fields = mutableListOf<String>()
-            if (classDataOff > 0) {
+            if (classDataOff in 1 until size) {
                 var pos = classDataOff
                 val (staticFields, p1) = uleb(pos); pos = p1
                 val (instanceFields, p2) = uleb(pos); pos = p2
                 val (directMethods, p3) = uleb(pos); pos = p3
                 val (virtualMethods, p4) = uleb(pos); pos = p4
                 var fieldIdx = 0L
-                repeat((staticFields + instanceFields).toInt()) {
+                // Cap corrupt counts: each entry needs >=2 bytes.
+                repeat(minOf(staticFields + instanceFields, (size - pos) / 2L + 1)
+                    .toInt().coerceAtLeast(0)) {
+                    if (pos >= size) return@repeat
                     val (diff, q1) = uleb(pos); pos = q1
                     val (_, q2) = uleb(pos); pos = q2
                     fieldIdx += diff
-                    fields += fieldRef(fieldIdx.toInt())
+                    fields += if (fieldIdx in 0..Int.MAX_VALUE.toLong())
+                        fieldRef(fieldIdx.toInt()) else "?"
                 }
                 var methodIdx = 0L
-                repeat((directMethods + virtualMethods).toInt()) {
+                repeat(minOf(directMethods + virtualMethods, (size - pos) / 3L + 1)
+                    .toInt().coerceAtLeast(0)) {
+                    if (pos >= size) return@repeat
                     val (diff, q1) = uleb(pos); pos = q1
                     val (_, q2) = uleb(pos); pos = q2
                     val (codeOff, q3) = uleb(pos); pos = q3
                     methodIdx += diff
-                    methods += methodRef(methodIdx.toInt()) +
+                    methods += (if (methodIdx in 0..Int.MAX_VALUE.toLong())
+                        methodRef(methodIdx.toInt()) else "?") +
                         if (codeOff > 0) " @0x${codeOff.toString(16)}" else " (abstract/native)"
                 }
             }
@@ -170,8 +201,9 @@ class DexFile(private val buf: java.nio.ByteBuffer) {
     /** Smali-ish opcode listing for one method code offset. */
     fun disassemble(codeOff: Int, maxInsns: Int = 400): List<String> {
         if (codeOff <= 0 || codeOff + 16 > size) return listOf("(no code)")
-        val insnsSize = le.u32(codeOff + 12).toInt()
         val start = codeOff + 16
+        val insnsSize = minOf(le.u32(codeOff + 12), ((size - start) / 2).toLong())
+            .toInt().coerceAtLeast(0)
         val lines = mutableListOf<String>()
         var i = 0
         while (i < insnsSize && lines.size < maxInsns) {
@@ -179,10 +211,11 @@ class DexFile(private val buf: java.nio.ByteBuffer) {
             val op = unit and 0xFF
             val name = OPCODES[op] ?: "op_%02x".format(op)
             val len = insnLength(op, unit)
-            val operands = (1 until len).joinToString(" ") {
-                "%04x".format(le.u16(start + (i + it) * 2))
-            }
-            val ref = when (op) {
+            val operands = (1 until len).filter { i + it < insnsSize }
+                .joinToString(" ") {
+                    "%04x".format(le.u16(start + (i + it) * 2))
+                }
+            val ref = if (i + 1 >= insnsSize) null else when (op) {
                 0x1A, 0x1B -> string(le.u16(start + (i + 1) * 2))
                 0x1C, 0x1F, 0x20, 0x22 -> type(le.u16(start + (i + 1) * 2))
                 in 0x52..0x6D -> fieldRef(le.u16(start + (i + 1) * 2))

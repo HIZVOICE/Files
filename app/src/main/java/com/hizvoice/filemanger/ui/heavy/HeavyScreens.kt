@@ -692,7 +692,7 @@ fun DexScreen(file: File, onBack: () -> Unit) {
                                     val off = method.substringAfter("@0x", "")
                                         .toIntOrNull(16)
                                     disasm = if (off != null) {
-                                        d.disassemble(off)
+                                        runCatching { d.disassemble(off) }.getOrElse { listOf("(disassembly failed: ${it.message})") }
                                     } else {
                                         listOf("(abstract/native — no code)")
                                     }
@@ -730,7 +730,7 @@ fun DexScreen(file: File, onBack: () -> Unit) {
                 Spacer(Modifier.height(8.dp))
                 if (tab == "Classes") {
                     val classes = remember(d, query) {
-                        d.classes().filter {
+                        runCatching { d.classes() }.getOrDefault(emptyList()).filter {
                             query.isBlank() ||
                                 it.descriptor.contains(query, ignoreCase = true)
                         }
@@ -751,7 +751,7 @@ fun DexScreen(file: File, onBack: () -> Unit) {
                     }
                 } else {
                     val strings = remember(d, query) {
-                        d.allStrings().filter {
+                        runCatching { d.allStrings() }.getOrDefault(emptyList()).filter {
                             query.isBlank() || it.contains(query, ignoreCase = true)
                         }
                     }

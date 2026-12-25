@@ -179,7 +179,7 @@ jobs:
           Files ${VERSION} — open-source Android file manager by Hizvoice.
 
           ## What's new in ${VERSION}
-          - Seekbar values fixed: current, remaining and total now read the live playback position/duration and always add up (current + remaining = total) on audio, video, Vault and Dual Pane playback; no more stale previous-track total or run-ahead during buffering.
+          - DEX viewer crash fixed: a truncated/corrupt DEX whose header offsets point past end-of-file no longer crashes Files — out-of-range reads show as unknown instead.
           ## Credits and licences
           - Video/audio playback uses LibVLC 3.6.5 by the VideoLAN team (videolan.org), licensed under the GNU Lesser General Public License v2.1 (LGPL-2.1). LibVLC source: code.videolan.org/videolan/vlc
           - Bundled adb (platform-tools 34, arm64) via termux-adb-fastboot, Apache License 2.0.
