@@ -100,6 +100,6 @@ class V1535Test {
         for (label in listOf("\"Default", "\"Dark", "\"AMOLED"))
             assertTrue(ui.contains(label))
         assertFalse(ui.contains("ThemeMode.DUAL_PANE"))
-        assertTrue(ui.contains("Files 1.5.38"))
+        assertTrue(ui.contains("Files 1.5.39"))
     }
 }

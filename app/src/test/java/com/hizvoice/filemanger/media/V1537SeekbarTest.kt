@@ -62,7 +62,7 @@ class V1537SeekbarTest {
         assertTrue(recent.contains("SeekbarTime.formatDuration"))
         assertTrue(
             File(base, "ui/settings/SettingsScreen.kt").readText()
-                .contains("Files 1.5.38")
+                .contains("Files 1.5.39")
         )
     }
 }

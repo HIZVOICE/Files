@@ -88,7 +88,15 @@ object FilesDownloads {
          *  resume/retry after a restart sends them too; cleared
          *  when the item finishes or is cancelled. Never logged,
          *  never shown in the UI. */
-        var headers: DownloadHeaders = DownloadHeaders()
+        var headers: DownloadHeaders = DownloadHeaders(),
+        /** V1.5.39 adaptive pair: audio stream to mux into the
+         *  video [requestUrl]. Persisted so pause/resume/retry and
+         *  process restart keep both parts. */
+        var companionUrl: String? = null,
+        var mainTotal: Long = -1L,
+        var companionTotal: Long = -1L,
+        /** Mux finished: .part holds the merged file, finalize only. */
+        var muxed: Boolean = false
     ) {
         @Volatile var pauseRequested = false
         @Volatile var cancelRequested = false
@@ -137,7 +145,8 @@ object FilesDownloads {
      * the UI can show what happened.
      */
     fun enqueue(context: Context, url: String, suggestedName: String? = null,
-                headers: DownloadHeaders = DownloadHeaders()): String {
+                headers: DownloadHeaders = DownloadHeaders(),
+                companionUrl: String? = null): String {
         init(context)
         val id = UUID.randomUUID().toString()
         val stripped = stripUserInfo(url.trim())
@@ -166,7 +175,8 @@ object FilesDownloads {
                 // extracted streams keep their captured headers.
                 headers = if (headers.isEmpty()) {
                     DownloadHeaders.directDefaults(originReferer(stripped.url))
-                } else headers
+                } else headers,
+                companionUrl = companionUrl?.let { stripUserInfo(it.trim()).url }
             )
             records[id] = record
         }
@@ -227,7 +237,7 @@ object FilesDownloads {
     fun cancel(id: String) {
         var future: Future<*>? = null
         var connection: HttpURLConnection? = null
-        var partToDelete: File? = null
+        var partsToDelete: List<File> = emptyList()
         synchronized(lock) {
             val record = records[id] ?: return
             when (record.item.state) {
@@ -239,7 +249,8 @@ object FilesDownloads {
                     )
                     future = record.future
                     record.headers = DownloadHeaders()
-                    partToDelete = partFile(record.item)
+                    partsToDelete = listOf(partFile(record.item),
+                        companionPartFile(record.item), muxPartFile(record.item))
                 }
                 DownloadState.RUNNING -> {
                     // The loop deletes the .part and finalises CANCELLED.
@@ -252,7 +263,7 @@ object FilesDownloads {
         }
         future?.cancel(false)
         connection?.disconnect()
-        partToDelete?.let { try { it.delete() } catch (_: Exception) { } }
+        partsToDelete.forEach { try { it.delete() } catch (_: Exception) { } }
         changed()
     }
 
@@ -330,12 +341,11 @@ object FilesDownloads {
 
     private fun persist() {
         val context = appContext ?: return
-        val snapshot = synchronized(lock) {
-            records.values.map { it.item to it.headers }
-        }
+        val snapshot = synchronized(lock) { records.values.toList() }
         try {
             val array = JSONArray()
-            for ((item, headers) in snapshot) {
+            for (record in snapshot) {
+                val item = record.item; val headers = record.headers
                 array.put(
                     JSONObject()
                         .put("id", item.id)
@@ -348,6 +358,10 @@ object FilesDownloads {
                         .put("error", item.error ?: JSONObject.NULL)
                         .put("sha256", item.sha256 ?: JSONObject.NULL)
                         .put("headers", JSONObject(headers.toMap()))
+                        .put("companionUrl", record.companionUrl ?: JSONObject.NULL)
+                        .put("mainTotal", record.mainTotal)
+                        .put("companionTotal", record.companionTotal)
+                        .put("muxed", record.muxed)
                 )
             }
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -385,11 +399,14 @@ object FilesDownloads {
                 ) DownloadState.PAUSED else storedState
                 val dest = File(destPath)
                 val part = File("$destPath.part")
+                val companionPart = File("$destPath.part.audio")
+                val muxed = obj.optBoolean("muxed", false)
                 val doneBytes = when (state) {
                     DownloadState.DONE ->
                         if (dest.isFile) dest.length() else obj.optLong("doneBytes", 0L)
                     DownloadState.CANCELLED -> 0L
-                    else -> if (part.isFile) part.length() else 0L
+                    else -> (if (part.isFile) part.length() else 0L) +
+                        if (muxed) 0L else if (companionPart.isFile) companionPart.length() else 0L
                 }
                 val totalBytes = if (state == DownloadState.DONE) doneBytes
                 else obj.optLong("totalBytes", -1L)
@@ -413,7 +430,11 @@ object FilesDownloads {
                         else DownloadHeaders.fromMap(
                             h.keys().asSequence().associateWith { h.optString(it) }
                         )
-                    }
+                    },
+                    companionUrl = obj.optString("companionUrl").ifBlank { null },
+                    mainTotal = obj.optLong("mainTotal", -1L),
+                    companionTotal = obj.optLong("companionTotal", -1L),
+                    muxed = muxed
                 )
             }
         } catch (_: Exception) {
@@ -460,7 +481,7 @@ object FilesDownloads {
                         it.copy(
                             state = DownloadState.FAILED,
                             error = humanError(e),
-                            doneBytes = partLength(it)
+                            doneBytes = recordPartLength(record)
                         )
                     }
                 }
@@ -478,29 +499,199 @@ object FilesDownloads {
     }
 
     private fun doDownload(record: Record, generation: Int) {
+        if (record.muxed) { finalizeDownload(record, generation); return }
+        val companion = record.companionUrl
+        if (companion == null) {
+            if (downloadOne(record, generation, record.requestUrl,
+                    partFile(record.item), allowRename = true,
+                    progressBase = 0L, otherTotal = -1L, isCompanion = false)) {
+                finalizeDownload(record, generation)
+            }
+            return
+        }
+        // V1.5.39 adaptive pair: video part + audio part, then mux.
+        // Either part already complete (known total == length) is
+        // skipped, so pause/resume/retry never re-downloads it; a
+        // failure keeps both .parts for resume.
+        if (record.companionTotal < 0) probeTotal(record, generation, companion)
+            ?.let { record.companionTotal = it; changed() }
+        val mainPart = partFile(record.item)
+        if (!(record.mainTotal > 0 && mainPart.isFile && mainPart.length() == record.mainTotal)) {
+            if (!downloadOne(record, generation, record.requestUrl, mainPart,
+                    allowRename = false,
+                    progressBase = companionPartLength(record),
+                    otherTotal = record.companionTotal, isCompanion = false)) return
+        }
+        val audioPart = companionPartFile(record.item)
+        if (!(record.companionTotal > 0 && audioPart.isFile && audioPart.length() == record.companionTotal)) {
+            if (!downloadOne(record, generation, companion, audioPart,
+                    allowRename = false,
+                    progressBase = if (mainPart.isFile) mainPart.length() else 0L,
+                    otherTotal = record.mainTotal, isCompanion = true)) return
+        }
+        if (record.cancelRequested || record.pauseRequested) {
+            abort(record, generation, cancelled = record.cancelRequested); return
+        }
+        if (muxParts(record, generation)) finalizeDownload(record, generation)
+    }
+
+    /** Size probe (Range 0-0) so paired progress has a real total. */
+    private fun probeTotal(record: Record, generation: Int, url: String): Long? {
+        return try {
+            var current = url; var redirects = 0
+            while (true) {
+                val conn = URL(current).openConnection() as HttpURLConnection
+                synchronized(lock) { if (record.generation == generation) record.connection = conn }
+                conn.connectTimeout = 15_000; conn.readTimeout = 30_000
+                conn.instanceFollowRedirects = false; conn.requestMethod = "GET"
+                if (record.headers.isEmpty())
+                    DownloadHeaders.directDefaults(originReferer(current)).applyTo(conn)
+                else record.headers.applyTo(conn)
+                conn.setRequestProperty("Accept-Encoding", "identity")
+                conn.setRequestProperty("Range", "bytes=0-0")
+                val code = conn.responseCode
+                if (code in intArrayOf(301, 302, 303, 307, 308)) {
+                    val loc = conn.getHeaderField("Location"); conn.disconnect()
+                    if (loc.isNullOrBlank() || ++redirects > 5) return null
+                    current = URL(URL(current), loc).toString(); continue
+                }
+                val total = parseContentRange(conn.getHeaderField("Content-Range"))?.third
+                    ?: conn.contentLengthLong.takeIf { code == 200 && it >= 0 }
+                conn.disconnect()
+                return total
+            }
+            @Suppress("UNREACHABLE_CODE") null
+        } catch (_: Exception) { null }
+    }
+
+    /**
+     * Merge video+audio parts into .part via MediaMuxer (AVC+AAC
+     * MP4, no re-encode). Pause/cancel deletes only the mux temp;
+     * failure keeps both parts so Resume retries the merge.
+     */
+    private fun muxParts(record: Record, generation: Int): Boolean {
+        val videoPart = partFile(record.item)
+        val audioPart = companionPartFile(record.item)
+        val muxTemp = muxPartFile(record.item)
+        try { muxTemp.delete() } catch (_: Exception) { }
+        var videoEx: android.media.MediaExtractor? = null
+        var audioEx: android.media.MediaExtractor? = null
+        var muxer: android.media.MediaMuxer? = null
+        try {
+            videoEx = android.media.MediaExtractor().apply { setDataSource(videoPart.path) }
+            audioEx = android.media.MediaExtractor().apply { setDataSource(audioPart.path) }
+            fun pick(ex: android.media.MediaExtractor, prefix: String): Int {
+                for (i in 0 until ex.trackCount) {
+                    val mime = ex.getTrackFormat(i).getString(android.media.MediaFormat.KEY_MIME) ?: ""
+                    if (mime.startsWith(prefix)) { ex.selectTrack(i); return i }
+                }
+                return -1
+            }
+            val vTrack = pick(videoEx, "video/")
+            val aTrack = pick(audioEx, "audio/")
+            if (vTrack < 0 || aTrack < 0) {
+                fail(record, generation,
+                    "Could not merge video and audio (unsupported stream) — parts kept, resume to retry")
+                return false
+            }
+            muxer = android.media.MediaMuxer(muxTemp.path,
+                android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val vOut = muxer.addTrack(videoEx.getTrackFormat(vTrack))
+            val aOut = muxer.addTrack(audioEx.getTrackFormat(aTrack))
+            muxer.start()
+            val buffer = java.nio.ByteBuffer.allocate(1024 * 1024)
+            val info = android.media.MediaCodec.BufferInfo()
+            var vDone = false; var aDone = false
+            while (!vDone || !aDone) {
+                if (record.cancelRequested || record.pauseRequested) {
+                    runCatching { muxer.stop() }
+                    try { muxTemp.delete() } catch (_: Exception) { }
+                    abort(record, generation, cancelled = record.cancelRequested)
+                    return false
+                }
+                val vTime = if (vDone) Long.MAX_VALUE else videoEx.sampleTime
+                val aTime = if (aDone) Long.MAX_VALUE else audioEx.sampleTime
+                if (vTime < 0) { vDone = true; continue }
+                if (aTime < 0) { aDone = true; continue }
+                val (ex, out) = if (vTime <= aTime) videoEx to vOut else audioEx to aOut
+                buffer.clear()
+                val size = ex.readSampleData(buffer, 0)
+                if (size < 0) {
+                    if (ex === videoEx) vDone = true else aDone = true
+                    continue
+                }
+                info.offset = 0; info.size = size
+                info.presentationTimeUs = ex.sampleTime
+                info.flags = if (ex.sampleFlags and
+                    android.media.MediaExtractor.SAMPLE_FLAG_SYNC != 0)
+                    android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                muxer.writeSampleData(out, buffer, info)
+                ex.advance()
+            }
+            muxer.stop(); muxer.release(); muxer = null
+        } catch (e: Exception) {
+            Log.w(TAG, "Mux failed (${e.javaClass.simpleName})")
+            try { muxTemp.delete() } catch (_: Exception) { }
+            if (record.cancelRequested || record.pauseRequested) {
+                abort(record, generation, cancelled = record.cancelRequested)
+            } else {
+                fail(record, generation,
+                    "Could not merge video and audio — parts kept, resume to retry")
+            }
+            return false
+        } finally {
+            runCatching { muxer?.release() }
+            runCatching { videoEx?.release() }
+            runCatching { audioEx?.release() }
+        }
+        // Merged file becomes .part; muxed flag persists so a
+        // restart finalizes instead of re-downloading.
+        try { videoPart.delete() } catch (_: Exception) { }
+        try { audioPart.delete() } catch (_: Exception) { }
+        if (!muxTemp.renameTo(videoPart)) {
+            fail(record, generation, "Could not save the merged download — resume to retry")
+            return false
+        }
+        record.muxed = true
+        changed()
+        return true
+    }
+
+    /**
+     * Download one stream to [part] with Range resume. Returns
+     * true when the part is complete; false after setting a
+     * terminal PAUSED/CANCELLED/FAILED state. Progress reported
+     * is [progressBase] (the other part's bytes) + this part.
+     */
+    private fun downloadOne(
+        record: Record, generation: Int, requestUrl: String, partIn: File,
+        allowRename: Boolean, progressBase: Long, otherTotal: Long,
+        isCompanion: Boolean
+    ): Boolean {
+        var part = partIn
         var retriedFreshAfter416 = false
         var retriedRefused = false
         while (true) {
-            val part = partFile(record.item)
             var existing = if (part.isFile) part.length() else 0L
-            transition(record, generation) { it.copy(doneBytes = existing) }
+            transition(record, generation) {
+                it.copy(doneBytes = progressBase + existing)
+            }
 
-            val opened = openConnection(record, generation, existing)
-                ?: return // terminal state already set (redirect failure)
+            val opened = openConnection(record, generation, existing, requestUrl)
+                ?: return false // terminal state already set (redirect failure)
             val (connection, code) = opened
 
             if (code == 416) {
-                // Range start beyond the end. If the .part already
-                // holds the whole file, finish it; otherwise the
-                // .part is stale — drop it and retry once from zero.
                 val total = parseContentRangeTotal(
                     connection.getHeaderField("Content-Range")
                 )
                 connection.disconnect()
                 when {
                     existing > 0 && total != null && total == existing -> {
-                        finalizeDownload(record, generation)
-                        return
+                        if (isCompanion) record.companionTotal = total
+                        else record.mainTotal = total
+                        changed()
+                        return true
                     }
                     existing > 0 && !retriedFreshAfter416 -> {
                         retriedFreshAfter416 = true
@@ -509,17 +700,12 @@ object FilesDownloads {
                     }
                     else -> {
                         fail(record, generation, "Server rejected the resume point (HTTP 416)")
-                        return
+                        return false
                     }
                 }
             }
             if (code != 200 && code != 206) {
                 connection.disconnect()
-                // V1.5.29: one variant retry on 400/403 — swap
-                // mobile<->desktop UA, ensure an origin Referer,
-                // keep cookies/Range exactly. Covers resume and
-                // retry too (same loop); a second refusal is
-                // reported honestly, never looped.
                 if ((code == 400 || code == 403) && !retriedRefused &&
                     !record.cancelRequested && !record.pauseRequested
                 ) {
@@ -532,19 +718,18 @@ object FilesDownloads {
                             else DownloadHeaders.DESKTOP_UA)
                         .with("Referer",
                             record.headers.get("Referer")
-                                ?: originReferer(record.requestUrl))
+                                ?: originReferer(requestUrl))
                         .with("Accept", "*/*")
                     changed()
                     continue
                 }
                 fail(record, generation, httpError(code, record))
-                return
+                return false
             }
 
-            // Fresh download: the final URL / Content-Disposition may
-            // carry a better filename than the one typed in.
-            if (existing == 0L) {
+            if (existing == 0L && allowRename) {
                 maybeRenameFromHeaders(record, generation, connection)
+                part = partFile(record.item) // rename may move dest
             }
 
             var append = false
@@ -559,7 +744,7 @@ object FilesDownloads {
                     range != null -> {
                         connection.disconnect()
                         fail(record, generation, "Server sent the wrong part of the file")
-                        return
+                        return false
                     }
                     else -> append = existing > 0
                 }
@@ -567,22 +752,28 @@ object FilesDownloads {
                 total = range?.third
                     ?: if (contentLength >= 0) existing + contentLength else -1L
             } else {
-                // 200 to a Range request = range ignored, start over.
                 existing = 0L
                 val contentLength = connection.contentLengthLong
                 total = if (contentLength >= 0) contentLength else -1L
             }
-            val knownTotal = total
+            if (total >= 0) {
+                if (isCompanion) record.companionTotal = total
+                else record.mainTotal = total
+            }
+            val combinedTotal = when {
+                total >= 0 && otherTotal >= 0 -> total + otherTotal
+                total >= 0 -> progressBase + total
+                else -> -1L
+            }
             val startDone = existing
             transition(record, generation) {
-                it.copy(totalBytes = knownTotal, doneBytes = startDone)
+                it.copy(totalBytes = combinedTotal, doneBytes = progressBase + startDone)
             }
 
             var done = existing
-            val currentPart = partFile(record.item)
-            currentPart.parentFile?.mkdirs()
+            part.parentFile?.mkdirs()
             connection.inputStream.use { input ->
-                FileOutputStream(currentPart, append).use { output ->
+                FileOutputStream(part, append).use { output ->
                     val buffer = ByteArray(BUFFER_SIZE)
                     while (true) {
                         if (record.cancelRequested || record.pauseRequested) break
@@ -590,7 +781,7 @@ object FilesDownloads {
                         if (read < 0) break
                         output.write(buffer, 0, read)
                         done += read
-                        val snapshot = done
+                        val snapshot = progressBase + done
                         synchronized(lock) {
                             if (record.generation == generation) {
                                 record.item = record.item.copy(doneBytes = snapshot)
@@ -605,11 +796,11 @@ object FilesDownloads {
 
             if (record.cancelRequested) {
                 abort(record, generation, cancelled = true)
-                return
+                return false
             }
             if (record.pauseRequested) {
                 abort(record, generation, cancelled = false)
-                return
+                return false
             }
             if (total >= 0 && done < total) {
                 fail(
@@ -618,10 +809,9 @@ object FilesDownloads {
                         "(${NetworkPaths.humanBytes(done)} of " +
                         "${NetworkPaths.humanBytes(total)}) — resume to continue"
                 )
-                return
+                return false
             }
-            finalizeDownload(record, generation)
-            return
+            return true
         }
     }
 
@@ -631,9 +821,10 @@ object FilesDownloads {
      * null after setting a terminal FAILED state.
      */
     private fun openConnection(
-        record: Record, generation: Int, existing: Long
+        record: Record, generation: Int, existing: Long,
+        startUrl: String = record.requestUrl
     ): Pair<HttpURLConnection, Int>? {
-        var requestUrl = record.requestUrl
+        var requestUrl = startUrl
         var authorization = record.authorization
         var redirects = 0
         while (true) {
@@ -809,7 +1000,10 @@ object FilesDownloads {
     private fun abort(record: Record, generation: Int, cancelled: Boolean) {
         if (cancelled) {
             record.headers = DownloadHeaders()
-            try { partFile(record.item).delete() } catch (_: Exception) { }
+            listOf(partFile(record.item), companionPartFile(record.item),
+                muxPartFile(record.item)).forEach {
+                try { it.delete() } catch (_: Exception) { }
+            }
             transition(record, generation) {
                 it.copy(
                     state = DownloadState.CANCELLED, doneBytes = 0L, error = null
@@ -817,7 +1011,8 @@ object FilesDownloads {
             }
         } else {
             transition(record, generation) {
-                it.copy(state = DownloadState.PAUSED, doneBytes = partLength(it))
+                it.copy(state = DownloadState.PAUSED,
+                    doneBytes = recordPartLength(record))
             }
         }
     }
@@ -827,7 +1022,7 @@ object FilesDownloads {
             it.copy(
                 state = DownloadState.FAILED,
                 error = message,
-                doneBytes = partLength(it)
+                doneBytes = recordPartLength(record)
             )
         }
     }
@@ -851,9 +1046,23 @@ object FilesDownloads {
 
     private fun partFile(item: DownloadItem): File = File(item.destPath + ".part")
 
-    private fun partLength(item: DownloadItem): Long {
-        val part = partFile(item)
+    private fun companionPartFile(item: DownloadItem): File =
+        File(item.destPath + ".part.audio")
+
+    private fun muxPartFile(item: DownloadItem): File =
+        File(item.destPath + ".mux.part")
+
+    private fun companionPartLength(record: Record): Long {
+        val part = companionPartFile(record.item)
         return if (part.isFile) part.length() else 0L
+    }
+
+    /** Bytes on disk for this item: both parts, or merged .part. */
+    private fun recordPartLength(record: Record): Long {
+        val part = partFile(record.item)
+        val main = if (part.isFile) part.length() else 0L
+        return if (record.muxed || record.companionUrl == null) main
+        else main + companionPartLength(record)
     }
 
     private fun downloadsDir(context: Context): File {
@@ -1052,8 +1261,13 @@ object FilesDownloads {
         }
         // Exception text can embed the request URL; strip any
         // userinfo before it reaches the UI or the persisted queue.
-        return message
+        val cleaned = message
             .replace(Regex("""(https?://)[^/@\s]+@"""), "$1")
-            .take(160)
+            .trim()
+        // V1.5.39: an exception message that is just a URL (the
+        // YouTube player endpoint) tells the user nothing.
+        return if (cleaned.startsWith("http://") || cleaned.startsWith("https://"))
+            "The server refused the request — try again later"
+        else cleaned.take(160)
     }
 }

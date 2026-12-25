@@ -413,7 +413,10 @@ fun NetworkScreen(
                 try {
                     extractResult = withContext(Dispatchers.IO) { LinkExtractor.extract(url) }
                 } catch (e: Exception) {
-                    downloadError = e.message ?: "Could not extract that page link"
+                    downloadError = e.message?.takeIf {
+                        it.isNotBlank() && !it.startsWith("http://") &&
+                            !it.startsWith("https://")
+                    } ?: "Could not extract that page link"
                 }
                 extracting = false
             }
@@ -1055,7 +1058,7 @@ fun NetworkScreen(
                                         withContext(Dispatchers.IO) {
                                             FilesDownloads.enqueue(context, opt.url,
                                                 DownloadNaming.fileName(result.title, opt.ext),
-                                                opt.headers)
+                                                opt.headers, opt.companionUrl)
                                         }
                                         refreshDownloads()
                                     }

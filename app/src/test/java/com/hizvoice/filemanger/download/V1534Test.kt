@@ -83,7 +83,7 @@ class V1534Test {
         assertTrue(ui.contains("SettingsSectionHeader"))
         assertTrue(ui.contains("SettingsIconChip"))
         assertTrue(ui.contains("surfaceContainerLow"))
-        assertTrue(ui.contains("Files 1.5.38"))
+        assertTrue(ui.contains("Files 1.5.39"))
         // No setting lost in the makeover.
         for (label in listOf(
             "Dynamic colour", "Show hidden files", "Category order",
