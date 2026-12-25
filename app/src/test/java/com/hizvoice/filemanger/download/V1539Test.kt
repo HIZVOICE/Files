@@ -13,9 +13,11 @@ class V1539Test {
         if (!base.isDirectory) return
         val s = read("download/LinkExtractor.kt")
         assertFalse(s.contains("19.09.37"))
-        assertTrue(s.contains("\"ANDROID\", \"20.10.38\""))
-        assertTrue(s.contains("\"IOS\", \"20.10.4\""))
-        assertTrue(s.contains("\"ANDROID_VR\", \"1.65.10\""))
+        // V1.5.40 chain: producer first, ANDROID_VR dropped.
+        assertTrue(s.contains("\"IOS_PRODUCER\", \"0.147.945\""))
+        assertTrue(s.contains("\"ANDROID\", \"21.26.364\""))
+        assertTrue(s.contains("\"IOS\", \"21.26.4\""))
+        assertFalse(s.contains("\"ANDROID_VR\", \""))
         // Plain errors, never a bare URL.
         assertTrue(s.contains("sign-in / bot check"))
         assertTrue(s.contains("conn.responseCode"))
@@ -55,6 +57,6 @@ class V1539Test {
 
     @Test fun version() {
         if (!base.isDirectory) return
-        assertTrue(read("ui/settings/SettingsScreen.kt").contains("Files 1.5.39"))
+        assertTrue(read("ui/settings/SettingsScreen.kt").contains("Files 1.5.40"))
     }
 }

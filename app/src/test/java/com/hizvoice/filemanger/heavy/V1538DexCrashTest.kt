@@ -52,7 +52,7 @@ class V1538DexCrashTest {
         val base = File("src/main/java/com/hizvoice/filemanger")
         if (!base.isDirectory) return
         assertTrue(File(base, "ui/settings/SettingsScreen.kt").readText()
-            .contains("Files 1.5.39"))
+            .contains("Files 1.5.40"))
         assertTrue(File(base, "heavy/HeavyTools.kt").readText()
             .contains("o < 0 || o >= size"))
         // Download: no bottom tab, one Dev tile entry.

@@ -50,6 +50,6 @@ class V1536Test {
 
     @Test fun version() {
         if (!base.isDirectory) return
-        assertTrue(read("ui/settings/SettingsScreen.kt").contains("Files 1.5.39"))
+        assertTrue(read("ui/settings/SettingsScreen.kt").contains("Files 1.5.40"))
     }
 }

@@ -69,6 +69,25 @@ data class DownloadItem(
  * download resumes without credentials and will likely fail auth —
  * re-adding it restores them. Nothing here logs a URL.
  */
+/**
+ * V1.5.40: googlevideo (YouTube) streams are downloaded in
+ * sequential ranged chunks. A plain no-range GET is heavily
+ * throttled by googlevideo (measured 86 s vs 3.3 s for the same
+ * audio) and PO-token-capped clients 403 past the first 1 MiB;
+ * bounded Range chunks are the proven full-speed path and each
+ * chunk boundary is a clean resume point.
+ */
+internal object GoogleVideoChunks {
+    const val CHUNK_BYTES = 4L * 1024 * 1024
+    fun isGoogleVideo(url: String): Boolean {
+        val host = runCatching { URL(url).host.lowercase() }.getOrNull()
+            ?: return false
+        return host == "googlevideo.com" || host.endsWith(".googlevideo.com")
+    }
+    fun rangeEnd(start: Long): Long = start + CHUNK_BYTES - 1
+    fun rangeHeader(start: Long): String = "bytes=$start-${rangeEnd(start)}"
+}
+
 object FilesDownloads {
 
     private const val TAG = "FilesDownloads"
@@ -671,13 +690,19 @@ object FilesDownloads {
         var part = partIn
         var retriedFreshAfter416 = false
         var retriedRefused = false
+        // V1.5.40: googlevideo streams go in sequential 4 MiB
+        // Range chunks (see GoogleVideoChunks); every other host
+        // keeps the single-GET / unbounded-resume path unchanged.
+        val chunked = GoogleVideoChunks.isGoogleVideo(requestUrl)
+        var firstChunk = true
         while (true) {
             var existing = if (part.isFile) part.length() else 0L
             transition(record, generation) {
                 it.copy(doneBytes = progressBase + existing)
             }
 
-            val opened = openConnection(record, generation, existing, requestUrl)
+            val opened = openConnection(record, generation, existing, requestUrl,
+                rangeEnd = if (chunked) GoogleVideoChunks.rangeEnd(existing) else null)
                 ?: return false // terminal state already set (redirect failure)
             val (connection, code) = opened
 
@@ -706,7 +731,11 @@ object FilesDownloads {
             }
             if (code != 200 && code != 206) {
                 connection.disconnect()
-                if ((code == 400 || code == 403) && !retriedRefused &&
+                // V1.5.40: never UA-swap a googlevideo refusal —
+                // the producer identity in the headers is what
+                // makes the stream serve past 1 MiB; swapping it
+                // away guarantees another 403. Fail plain instead.
+                if ((code == 400 || code == 403) && !chunked && !retriedRefused &&
                     !record.cancelRequested && !record.pauseRequested
                 ) {
                     retriedRefused = true
@@ -723,11 +752,14 @@ object FilesDownloads {
                     changed()
                     continue
                 }
-                fail(record, generation, httpError(code, record))
+                fail(record, generation,
+                    if (chunked && (code == 400 || code == 403))
+                        "YouTube stream refused/expired (HTTP $code) — remove this download and re-add the YouTube link"
+                    else httpError(code, record))
                 return false
             }
 
-            if (existing == 0L && allowRename) {
+            if (existing == 0L && allowRename && firstChunk) {
                 maybeRenameFromHeaders(record, generation, connection)
                 part = partFile(record.item) // rename may move dest
             }
@@ -803,6 +835,17 @@ object FilesDownloads {
                 return false
             }
             if (total >= 0 && done < total) {
+                // V1.5.40 chunk loop: a 206 chunk that made
+                // progress continues with the next Range chunk
+                // until done == total (pause/cancel already
+                // returned above). A 200 answer ignored the
+                // Range and restarted from 0 — never loop that;
+                // a chunk with zero progress fails plain instead
+                // of spinning.
+                if (chunked && code == 206 && done > startDone) {
+                    firstChunk = false
+                    continue
+                }
                 fail(
                     record, generation,
                     "Connection closed early " +
@@ -810,6 +853,14 @@ object FilesDownloads {
                         "${NetworkPaths.humanBytes(total)}) — resume to continue"
                 )
                 return false
+            }
+            // Total unknown but a full chunk arrived: probe the
+            // next chunk; at true EOF the next request answers
+            // 416 with total == existing, which completes above.
+            if (chunked && code == 206 && total < 0 &&
+                done - startDone >= GoogleVideoChunks.CHUNK_BYTES) {
+                firstChunk = false
+                continue
             }
             return true
         }
@@ -822,7 +873,8 @@ object FilesDownloads {
      */
     private fun openConnection(
         record: Record, generation: Int, existing: Long,
-        startUrl: String = record.requestUrl
+        startUrl: String = record.requestUrl,
+        rangeEnd: Long? = null
     ): Pair<HttpURLConnection, Int>? {
         var requestUrl = startUrl
         var authorization = record.authorization
@@ -853,7 +905,11 @@ object FilesDownloads {
             if (authorization != null) {
                 connection.setRequestProperty("Authorization", authorization)
             }
-            if (existing > 0) {
+            if (rangeEnd != null) {
+                // Bounded chunk, sent even from byte 0: a
+                // no-range googlevideo GET is throttled hard.
+                connection.setRequestProperty("Range", "bytes=$existing-$rangeEnd")
+            } else if (existing > 0) {
                 connection.setRequestProperty("Range", "bytes=$existing-")
             }
             val code = connection.responseCode

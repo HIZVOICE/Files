@@ -50,26 +50,47 @@ object LinkExtractor {
         val host = URL(url).host.lowercase()
         return if (host.contains("youtube") || host.contains("youtu.be")) youtube(url) else generic(url)
     }
-    // V1.5.39: the pinned old ANDROID client was retired by
-    // YouTube (InnerTube answers HTTP 400, and the raw exception
-    // message — the bare player URL — was shown in the UI). Try a
-    // chain of current clients; a client that errors, is bot-
-    // checked, or returns no usable streams falls through to the
-    // next, and the final error is plain words, never a bare URL.
+    // V1.5.40: GVS PO-token enforcement caps the ANDROID / IOS /
+    // ANDROID_VR stream URLs at the first 1 MiB (proven on-device
+    // 2026-12-25: range 0-1048575 answers 206, any range starting
+    // at/after 1048576 and plain full GETs answer 403 — downloads
+    // died at ~24%). IOS_PRODUCER URLs serve the full file (also
+    // proven: complete audio + 720p video via ranged chunks), so
+    // it leads the chain. VISIONOS and TVHTML5 are yt-dlp's
+    // no-PO-token defaults (bot-checked from some networks, hence
+    // fallbacks, not leaders); current ANDROID/IOS stay last as
+    // 1 MiB-capped last resorts. ANDROID_VR is dropped: all its
+    // formats 403 under PO-token enforcement. A client that
+    // errors, is bot-checked, or returns no usable streams falls
+    // through to the next; the final error is plain words, never
+    // a bare URL.
     private class YtClient(val name: String, val version: String, val ua: String,
-        val extra: Map<String, Any> = emptyMap())
+        val clientNameId: String, val extra: Map<String, Any> = emptyMap())
     private val ytClients = listOf(
-        YtClient("ANDROID", "20.10.38",
-            "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip",
-            mapOf("androidSdkVersion" to 30)),
-        YtClient("IOS", "20.10.4",
-            "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)",
+        YtClient("IOS_PRODUCER", "0.147.945",
+            "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            "92",
             mapOf("deviceMake" to "Apple", "deviceModel" to "iPhone16,2",
-                "osName" to "iPhone OS", "osVersion" to "18.3.2.22D82")),
-        YtClient("ANDROID_VR", "1.65.10",
-            "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; Quest 3) gzip",
-            mapOf("androidSdkVersion" to 32, "deviceMake" to "Oculus",
-                "deviceModel" to "Quest 3", "osName" to "Android", "osVersion" to "12L"))
+                "osName" to "iPhone", "osVersion" to "18.3.2.22D82")),
+        YtClient("VISIONOS", "1.02",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+            "101",
+            mapOf("deviceMake" to "Apple", "deviceModel" to "RealityDevice17,1",
+                "osName" to "visionOS", "osVersion" to "26.5.23O471")),
+        YtClient("TVHTML5", "5.20260707",
+            "Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1",
+            "7",
+            mapOf("deviceMake" to "Samsung", "deviceModel" to "UKS9800",
+                "osName" to "Tizen", "osVersion" to "2.4.0")),
+        YtClient("ANDROID", "21.26.364",
+            "com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip",
+            "3",
+            mapOf("androidSdkVersion" to 30)),
+        YtClient("IOS", "21.26.4",
+            "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)",
+            "5",
+            mapOf("deviceMake" to "Apple", "deviceModel" to "iPhone16,2",
+                "osName" to "iPhone OS", "osVersion" to "18.3.2.22D82"))
     )
 
     private fun youtube(url: String): ExtractResult {
@@ -99,8 +120,7 @@ object LinkExtractor {
             requestMethod = "POST"; doOutput = true; connectTimeout = 15000; readTimeout = 20000
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("User-Agent", client.ua)
-            setRequestProperty("X-YouTube-Client-Name", when (client.name) {
-                "IOS" -> "5"; "ANDROID_VR" -> "28"; else -> "3" })
+            setRequestProperty("X-YouTube-Client-Name", client.clientNameId)
             setRequestProperty("X-YouTube-Client-Version", client.version)
         }
         conn.outputStream.use { it.write(body.toString().toByteArray()) }
