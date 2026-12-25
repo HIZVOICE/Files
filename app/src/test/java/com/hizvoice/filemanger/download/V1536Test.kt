@@ -22,7 +22,7 @@ class V1536Test {
     @Test fun downloadOwnTabNetworkDeduped() {
         if (!base.isDirectory) return
         val app = read("ui/FilesApp.kt")
-        assertTrue(app.contains("DOWNLOAD(\"Download\""))
+        assertFalse(app.contains("DOWNLOAD(\"Download\""))
         assertTrue(app.contains("downloadsOnly = true"))
         val net = read("ui/network/NetworkScreen.kt")
         assertTrue(net.contains("if (!downloadsOnly)"))

@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FolderShared
 import androidx.compose.material.icons.filled.Terminal
@@ -50,6 +51,7 @@ private data class ToolTile(
 fun ToolsScreen(
     onOpenSystem: (String) -> Unit,
     onOpenNetwork: () -> Unit,
+    onOpenDownload: () -> Unit,
     onBrowseRequest: (String) -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -72,6 +74,9 @@ fun ToolsScreen(
         },
         ToolTile("Module creator", "Magisk/KernelSU module zip", Icons.Filled.Extension) {
             onOpenSystem("module")
+        },
+        ToolTile("Download", "Extractor, torrent, downloads", Icons.Filled.Download) {
+            onOpenDownload()
         },
         ToolTile("Network", "SMB, SFTP, WebDAV, share", Icons.Filled.Wifi) {
             onOpenNetwork()

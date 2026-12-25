@@ -179,6 +179,7 @@ jobs:
           Files ${VERSION} — open-source Android file manager by Hizvoice.
 
           ## What's new in ${VERSION}
+          - Download moved: no Download bottom tab any more — its one entry is now the Download tile in Dev.
           - DEX viewer crash fixed: a truncated/corrupt DEX whose header offsets point past end-of-file no longer crashes Files — out-of-range reads show as unknown instead.
           ## Credits and licences
           - Video/audio playback uses LibVLC 3.6.5 by the VideoLAN team (videolan.org), licensed under the GNU Lesser General Public License v2.1 (LGPL-2.1). LibVLC source: code.videolan.org/videolan/vlc

@@ -22,7 +22,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CleaningServices
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Build
@@ -102,7 +101,6 @@ private enum class Tab(val label: String, val icon: ImageVector) {
     DUAL("Dual", Icons.Filled.SwapHoriz),
     BROWSE("Browse", Icons.Filled.Folder),
     CLEAN("Clean", Icons.Filled.CleaningServices),
-    DOWNLOAD("Download", Icons.Filled.Download),
     // V1.5.1: Root joins the bottom bar only while root mode is
     // on (Settings.rootEnabled); content is BrowseScreen rooted
     // at "/". TOOLS keeps its internal name; the label is Dev.
@@ -348,6 +346,9 @@ fun FilesApp(
     // connections, WiFi share, FTP, downloads) instead of the old
     // FTP-only screen. Callback name onOpenFtp kept in BrowseScreen.
     var showNetwork by remember { mutableStateOf(false) }
+    // V1.5.38: Download left the bottom bar; its one entry is
+    // the Dev tile, opening this overlay (downloadsOnly).
+    var showDownloads by remember { mutableStateOf(false) }
     // V1.4.1: Dev tab -> Browse request (legacy "root"; V1.5.1
     // root browsing is the Root tab, so nothing sends it now —
     // the wiring stays as a harmless fallback).
@@ -376,7 +377,7 @@ fun FilesApp(
     LaunchedEffect(openDownloadsRequest) {
         if (openDownloadsRequest == null) return@LaunchedEffect
         systemPage = null; showSettings = false; showTools = false; openConnection = null
-        showNetwork = false; tab = Tab.DOWNLOAD; barVisible = true
+        showNetwork = false; showDownloads = true; barVisible = true
         onOpenDownloadsConsumed()
     }
 
@@ -498,7 +499,7 @@ fun FilesApp(
         openDevFile != null || openDexFile != null ||
         openApkEditFile != null || openOfficeFile != null ||
         systemPage != null || showSettings || openConnection != null ||
-        showNetwork || showTools || vaultMoveFiles != null
+        showNetwork || showDownloads || showTools || vaultMoveFiles != null
 
     // V1.5.6 Undo (player/photo Delete + Vault move): a small
     // round Undo ICON bottom-center in the player's/photo
@@ -564,7 +565,6 @@ fun FilesApp(
                                 Tab.CMD -> Unit // keep session
                                 Tab.DUAL -> Unit
                                 Tab.CLEAN -> cleanResetNonce++
-                                Tab.DOWNLOAD -> Unit
                                 Tab.TOOLS -> Unit
                             }
                             barVisible = true
@@ -665,14 +665,10 @@ fun FilesApp(
                         }
                     )
                 }
-                Tab.DOWNLOAD -> NetworkScreen(
-                    onBack = { tab = Tab.BROWSE; barVisible = true },
-                    onConnect = { openConnection = it },
-                    downloadsOnly = true
-                )
                 Tab.TOOLS -> com.hizvoice.filemanger.ui.tools.ToolsScreen(
                     onOpenSystem = { systemPage = it },
                     onOpenNetwork = { showNetwork = true },
+                    onOpenDownload = { showDownloads = true },
                     onBrowseRequest = { request ->
                         showTools = false
                         tab = Tab.BROWSE
@@ -1068,6 +1064,17 @@ fun FilesApp(
         )
     }
 
+    // V1.5.38 Download (from Dev tile / notification): sits
+    // above Dev, so Back returns to Dev. Only entry point.
+    else if (showDownloads) {
+        BackHandler { showDownloads = false }
+        NetworkScreen(
+            onBack = { showDownloads = false },
+            onConnect = { openConnection = it },
+            downloadsOnly = true
+        )
+    }
+
     // Unpinned Dev route: sits below system/Network/Settings
     // above, so leaving those returns here; Back returns to
     // Browse (the tab it was opened from).
@@ -1076,6 +1083,7 @@ fun FilesApp(
         com.hizvoice.filemanger.ui.tools.ToolsScreen(
             onOpenSystem = { systemPage = it },
             onOpenNetwork = { showNetwork = true },
+            onOpenDownload = { showDownloads = true },
             onBrowseRequest = { request ->
                 showTools = false
                 tab = Tab.BROWSE
@@ -1207,7 +1215,7 @@ private fun SlimTabBar(
             // V1.5.1: Root only joins while root mode is on.
             // V1.5.27: chosen left tab first, Browse middle,
             // Clean, then Root (if on and not already left), Dev.
-            (listOf(leftTab, Tab.BROWSE, Tab.CLEAN, Tab.DOWNLOAD) +
+            (listOf(leftTab, Tab.BROWSE, Tab.CLEAN) +
                 listOfNotNull(
                     Tab.ROOT.takeIf { rootEnabled && leftTab != Tab.ROOT },
                     Tab.TOOLS.takeIf { toolsTabPinned }

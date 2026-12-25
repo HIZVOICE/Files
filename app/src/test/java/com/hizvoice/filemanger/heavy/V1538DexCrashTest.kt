@@ -55,5 +55,11 @@ class V1538DexCrashTest {
             .contains("Files 1.5.38"))
         assertTrue(File(base, "heavy/HeavyTools.kt").readText()
             .contains("o < 0 || o >= size"))
+        // Download: no bottom tab, one Dev tile entry.
+        val app = File(base, "ui/FilesApp.kt").readText()
+        assertTrue(!app.contains("Tab.DOWNLOAD"))
+        assertTrue(app.contains("showDownloads"))
+        val dev = File(base, "ui/tools/ToolsScreen.kt").readText()
+        assertEquals(1, dev.split("ToolTile(\"Download\"").size - 1)
     }
 }
