@@ -50,7 +50,7 @@ object LinkExtractor {
         val host = URL(url).host.lowercase()
         return if (host.contains("youtube") || host.contains("youtu.be")) youtube(url) else generic(url)
     }
-    // V1.5.39: the pinned ANDROID 19.09.37 client was retired by
+    // V1.5.39: the pinned old ANDROID client was retired by
     // YouTube (InnerTube answers HTTP 400, and the raw exception
     // message — the bare player URL — was shown in the UI). Try a
     // chain of current clients; a client that errors, is bot-
