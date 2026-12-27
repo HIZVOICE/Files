@@ -179,8 +179,7 @@ jobs:
           Files ${VERSION} — open-source Android file manager by Hizvoice.
 
           ## What's new in ${VERSION}
-          - YouTube downloads no longer die part-way with HTTP 403: streams now come through a client YouTube serves in full (the old clients were capped at the first 1 MiB) and download in ranged chunks at full speed.
-          - Old failed YouTube downloads cannot resume their expired stream: remove them and re-add the YouTube link.
+          - Seekbar reset fixed: on picture videos where the audio plays and advances but the seekbar looped 0:00-0:02, position now follows a monotonic clock anchored to LibVLC time/position events (the VLC for Android model) instead of raw engine time polls, so the seekbar, notification and resume position advance with the audio and never snap back mid-track. Seeks and track changes still move instantly.
           ## Credits and licences
           - Video/audio playback uses LibVLC 3.6.5 by the VideoLAN team (videolan.org), licensed under the GNU Lesser General Public License v2.1 (LGPL-2.1). LibVLC source: code.videolan.org/videolan/vlc
           - Bundled adb (platform-tools 34, arm64) via termux-adb-fastboot, Apache License 2.0.

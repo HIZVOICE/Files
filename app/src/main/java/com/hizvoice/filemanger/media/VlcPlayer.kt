@@ -59,6 +59,11 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
     private var surfaceView: SurfaceView? = null
     private var released = false
     private var cachedPositionMs = 0L
+    // V1.5.41: monotonic seekbar clock (see SeekbarClock).
+    // Engine time reports anchor it; backward mid-track
+    // resets are rejected while audio keeps playing.
+    private var clock = SeekbarClock.State()
+    private fun nowMs() = System.currentTimeMillis()
     // V1.5.37: durations learned per media id survive a
     // queue reset, so reopening never flashes 0:00 total.
     private val durationById = mutableMapOf<String, Long>()
@@ -86,10 +91,21 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
      *  extrapolation). -1 when nothing is loaded. */
     fun livePositionMs(): Long {
         if (released || loadedIndex != currentIndex) return -1L
-        return try {
-            vlc.time.takeIf { it >= 0L }?.also { cachedPositionMs = it }
-                ?: -1L
-        } catch (_: Exception) { -1L }
+        // Anchor from a getTime() poll as well as events;
+        // SeekbarClock rejects backward mid-track resets.
+        try {
+            val t = vlc.time
+            if (t >= 0L) {
+                clock = SeekbarClock.anchor(
+                    clock, t, nowMs(), liveDurationMs()
+                )
+            }
+        } catch (_: Exception) { }
+        val pos = SeekbarClock.positionAt(
+            clock, nowMs(), liveDurationMs()
+        )
+        cachedPositionMs = pos
+        return pos
     }
 
     /** Live LibVLC duration, or the learned duration for
@@ -141,6 +157,15 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
                     startAnchor()
                     if (pendingPositionMs > 1500) {
                         vlc.time = pendingPositionMs
+                        clock = SeekbarClock.reset(
+                            pendingPositionMs, nowMs(),
+                            playWhenReadyState, rateValue
+                        )
+                    } else {
+                        clock = SeekbarClock.setPlaying(
+                            clock, playWhenReadyState,
+                            nowMs(), liveDurationMs()
+                        )
                     }
                     pendingPositionMs = 0L
                     applyVideoScale()
@@ -149,6 +174,9 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
                     callback?.onPlayingChanged(true)
                 }
                 MediaPlayer.Event.Paused -> {
+                    clock = SeekbarClock.setPlaying(
+                        clock, false, nowMs(), liveDurationMs()
+                    )
                     stopAnchor()
                     playbackStateValue = Player.STATE_READY
                     invalidateState()
@@ -162,6 +190,25 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
                     loadedIndex = -1
                     invalidateState()
                     callback?.onPlayingChanged(false)
+                }
+                MediaPlayer.Event.TimeChanged -> {
+                    // VLC Android model: event-driven progress,
+                    // never a raw getTime() poll for display.
+                    clock = SeekbarClock.anchor(
+                        clock, event.timeChanged,
+                        nowMs(), liveDurationMs()
+                    )
+                }
+                MediaPlayer.Event.PositionChanged -> {
+                    val dur = liveDurationMs()
+                    if (dur > 0L && event.positionChanged >= 0f) {
+                        clock = SeekbarClock.anchor(
+                            clock,
+                            (event.positionChanged.toDouble() *
+                                dur.toDouble()).toLong(),
+                            nowMs(), dur
+                        )
+                    }
                 }
                 MediaPlayer.Event.LengthChanged -> {
                     val len = vlc.length
@@ -200,6 +247,9 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
     fun setSpeed(rate: Float) {
         if (released) return
         rateValue = rate.coerceIn(0.25f, 4f)
+        clock = SeekbarClock.setRate(
+            clock, rateValue, nowMs(), liveDurationMs()
+        )
         try { vlc.setRate(rateValue) } catch (_: Exception) { }
         invalidateState()
     }
@@ -386,6 +436,9 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
         loadedIndex = index
         pendingPositionMs = positionMs.coerceAtLeast(0L)
         cachedPositionMs = pendingPositionMs
+        clock = SeekbarClock.reset(
+            pendingPositionMs, nowMs(), autoplay, rateValue
+        )
         playerErrorValue = null
         playbackStateValue = Player.STATE_BUFFERING
         val path = items[index].mediaId
@@ -517,23 +570,25 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
                 // cached position once released.
                 when {
                     released -> cachedPositionMs
-                    loadedIndex == currentIndex -> try {
-                        // vlc.time is -1 before the first frame;
-                        // serving -1 anchored the controller
-                        // seekbar at a wrong value.
-                        vlc.time.takeIf { it >= 0L }
-                            ?.also { cachedPositionMs = it }
-                            ?: pendingPositionMs.takeIf { it > 0L }
-                            ?: cachedPositionMs
-                    } catch (_: Exception) { cachedPositionMs }
+                    loadedIndex == currentIndex ->
+                        // V1.5.41: serve the monotonic clock,
+                        // not raw vlc.time (which cycled
+                        // 0:00-0:02 on the phone video while
+                        // audio advanced). Notification,
+                        // session and resume saving all read
+                        // this, so all stay correct.
+                        SeekbarClock.positionAt(
+                            clock, nowMs(), liveDurationMs()
+                        ).also { cachedPositionMs = it }
                     pendingPositionMs > 0 -> pendingPositionMs
                     else -> cachedPositionMs
                 }
             }
             .setContentBufferedPositionMs {
                 if (!released && loadedIndex == currentIndex) {
-                    try { vlc.time.coerceAtLeast(0L) }
-                    catch (_: Exception) { cachedPositionMs }
+                    SeekbarClock.positionAt(
+                        clock, nowMs(), liveDurationMs()
+                    )
                 } else cachedPositionMs
             }
             .setPlaybackState(playbackStateValue)
@@ -554,6 +609,9 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
     ): ListenableFuture<*> {
         if (released) return Futures.immediateVoidFuture()
         playWhenReadyState = playWhenReady
+        clock = SeekbarClock.setPlaying(
+            clock, playWhenReady, nowMs(), liveDurationMs()
+        )
         if (playWhenReady) {
             if (loadedIndex != currentIndex && items.isNotEmpty()) {
                 load(currentIndex, pendingPositionMs, autoplay = true)
@@ -581,6 +639,8 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
         if (released) return Futures.immediateVoidFuture()
         playWhenReadyState = false
         pendingPositionMs = 0L
+        cachedPositionMs = 0L
+        clock = SeekbarClock.reset(0L, nowMs(), false, rateValue)
         loadedIndex = -1
         playbackStateValue = Player.STATE_IDLE
         try { vlc.stop() } catch (_: Exception) { }
@@ -710,6 +770,10 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
         val target = mediaItemIndex.coerceIn(items.indices)
         if (target == currentIndex && loadedIndex == target) {
             pendingPositionMs = 0L
+            clock = SeekbarClock.reset(
+                positionMs.coerceAtLeast(0L), nowMs(),
+                playWhenReadyState, rateValue
+            )
             vlc.time = positionMs.coerceAtLeast(0L)
             invalidateState()
         } else {
