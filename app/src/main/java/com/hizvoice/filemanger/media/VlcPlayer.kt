@@ -63,6 +63,15 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
     // Engine time reports anchor it; backward mid-track
     // resets are rejected while audio keeps playing.
     private var clock = SeekbarClock.State()
+    // V1.5.42 fresh-start guard: a load does not start the
+    // clock extrapolating until its Playing event, and
+    // events from the previous media (stale Stopped from
+    // handleSetMediaItems' vlc.stop()) must not unload the
+    // new load. loadGeneration increments on every load /
+    // stop / queue reset; awaitingPlaying is true only
+    // between load() and that load's Playing event.
+    private var loadGeneration = 0
+    private var awaitingPlaying = false
     private fun nowMs() = System.currentTimeMillis()
     // V1.5.37: durations learned per media id survive a
     // queue reset, so reopening never flashes 0:00 total.
@@ -146,6 +155,11 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
             if (released) return@setEventListener
             when (event.type) {
                 MediaPlayer.Event.Opening, MediaPlayer.Event.Buffering -> {
+                    // Stale Opening from previous media after
+                    // this load already reached Playing: ignore.
+                    if (!awaitingPlaying &&
+                        playbackStateValue == Player.STATE_READY
+                    ) return@setEventListener
                     if (playbackStateValue != Player.STATE_READY) {
                         playbackStateValue = Player.STATE_BUFFERING
                         invalidateState()
@@ -155,8 +169,18 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
                     playbackStateValue = Player.STATE_READY
                     playerErrorValue = null
                     startAnchor()
-                    if (pendingPositionMs > 1500) {
-                        vlc.time = pendingPositionMs
+                    if (awaitingPlaying) {
+                        // V1.5.42: anchor fresh starts AND
+                        // resumes here, when the engine really
+                        // starts — not at load() time. Fresh
+                        // start (pending <= 1500) previously
+                        // fell into setPlaying(), a no-op that
+                        // left the clock extrapolating ahead
+                        // of the engine from load time.
+                        awaitingPlaying = false
+                        if (pendingPositionMs > 1500) {
+                            vlc.time = pendingPositionMs
+                        }
                         clock = SeekbarClock.reset(
                             pendingPositionMs, nowMs(),
                             playWhenReadyState, rateValue
@@ -183,6 +207,21 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
                     callback?.onPlayingChanged(false)
                 }
                 MediaPlayer.Event.Stopped -> {
+                    // V1.5.42 stale-stop guard: a Stopped from
+                    // the previous media landing after a new
+                    // load() (awaiting its Playing, or already
+                    // playing) must not unload the new load —
+                    // that invited a reload-from-zero loop on
+                    // fresh starts. Intentional stops clear
+                    // awaitingPlaying first (handleStop /
+                    // handleSetMediaItems / remove).
+                    if (awaitingPlaying) return@setEventListener
+                    try {
+                        if (vlc.isPlaying &&
+                            loadedIndex == currentIndex &&
+                            playbackStateValue == Player.STATE_READY
+                        ) return@setEventListener
+                    } catch (_: Exception) { }
                     stopAnchor()
                     if (playbackStateValue != Player.STATE_ENDED) {
                         playbackStateValue = Player.STATE_IDLE
@@ -384,6 +423,7 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
         if (minutes <= 0) return
         val runnable = Runnable {
             playWhenReadyState = false
+            awaitingPlaying = false
             try { vlc.stop() } catch (_: Exception) { }
             playbackStateValue = Player.STATE_IDLE
             stopEndsAtMs = 0L
@@ -434,10 +474,14 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
         if (index !in items.indices || released) return
         currentIndex = index
         loadedIndex = index
+        loadGeneration++
+        awaitingPlaying = true
         pendingPositionMs = positionMs.coerceAtLeast(0L)
         cachedPositionMs = pendingPositionMs
+        // V1.5.42: do not extrapolate from load time; the
+        // Playing event anchors the clock (fresh + resume).
         clock = SeekbarClock.reset(
-            pendingPositionMs, nowMs(), autoplay, rateValue
+            pendingPositionMs, nowMs(), false, rateValue
         )
         playerErrorValue = null
         playbackStateValue = Player.STATE_BUFFERING
@@ -609,9 +653,14 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
     ): ListenableFuture<*> {
         if (released) return Futures.immediateVoidFuture()
         playWhenReadyState = playWhenReady
-        clock = SeekbarClock.setPlaying(
-            clock, playWhenReady, nowMs(), liveDurationMs()
-        )
+        // While a load awaits its Playing event the clock
+        // stays parked at the pending position; Playing
+        // anchors it. Otherwise pause/resume as before.
+        if (!awaitingPlaying) {
+            clock = SeekbarClock.setPlaying(
+                clock, playWhenReady, nowMs(), liveDurationMs()
+            )
+        }
         if (playWhenReady) {
             if (loadedIndex != currentIndex && items.isNotEmpty()) {
                 load(currentIndex, pendingPositionMs, autoplay = true)
@@ -640,6 +689,8 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
         playWhenReadyState = false
         pendingPositionMs = 0L
         cachedPositionMs = 0L
+        loadGeneration++
+        awaitingPlaying = false
         clock = SeekbarClock.reset(0L, nowMs(), false, rateValue)
         loadedIndex = -1
         playbackStateValue = Player.STATE_IDLE
@@ -683,6 +734,8 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
             else startIndex.coerceIn(mediaItems.indices)
         pendingPositionMs = startPositionMs.coerceAtLeast(0L)
         loadedIndex = -1
+        loadGeneration++
+        awaitingPlaying = false
         playerErrorValue = null
         playbackStateValue = Player.STATE_IDLE
         try { vlc.stop() } catch (_: Exception) { }
@@ -721,6 +774,7 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
             items.isEmpty() -> {
                 currentIndex = 0
                 loadedIndex = -1
+                awaitingPlaying = false
                 playWhenReadyState = false
                 playbackStateValue = Player.STATE_IDLE
                 try { vlc.stop() } catch (_: Exception) { }
@@ -728,6 +782,7 @@ class VlcPlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
             removedCurrent -> {
                 currentIndex = from.coerceAtMost(items.lastIndex)
                 loadedIndex = -1
+                awaitingPlaying = false
                 pendingPositionMs = 0L
                 try { vlc.stop() } catch (_: Exception) { }
             }

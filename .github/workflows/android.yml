@@ -179,7 +179,7 @@ jobs:
           Files ${VERSION} — open-source Android file manager by Hizvoice.
 
           ## What's new in ${VERSION}
-          - Seekbar reset fixed: on picture videos where the audio plays and advances but the seekbar looped 0:00-0:02, position now follows a monotonic clock anchored to LibVLC time/position events (the VLC for Android model) instead of raw engine time polls, so the seekbar, notification and resume position advance with the audio and never snap back mid-track. Seeks and track changes still move instantly.
+          - Fresh-start seekbar loop fixed: a video started from scratch could loop the seekbar back to 0:00 while a resumed video was clean. The seekbar clock now starts only when playback really starts (fresh start and resume alike), a stale stop event from the previous video can no longer unload the new one and restart it from zero, and the shown position never moves backward while playing except on your own seek or repeat. Seekbar, notification and resume position all share the fix.
           ## Credits and licences
           - Video/audio playback uses LibVLC 3.6.5 by the VideoLAN team (videolan.org), licensed under the GNU Lesser General Public License v2.1 (LGPL-2.1). LibVLC source: code.videolan.org/videolan/vlc
           - Bundled adb (platform-tools 34, arm64) via termux-adb-fastboot, Apache License 2.0.

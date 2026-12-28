@@ -31,9 +31,10 @@ class V1541Test {
         clock = SeekbarClock.anchor(clock, 5_100L, 5_000L, dur)
         assertEquals(5_100L, SeekbarClock.positionAt(clock, 5_000L, dur))
         assertEquals(6_100L, SeekbarClock.positionAt(clock, 6_000L, dur))
-        // Small jitter backwards within tolerance anchors.
+        // V1.5.42: even small backward jitter is rejected
+        // while playing (strictly monotonic shown position).
         clock = SeekbarClock.anchor(clock, 5_900L, 6_000L, dur)
-        assertEquals(5_900L, SeekbarClock.positionAt(clock, 6_000L, dur))
+        assertEquals(6_100L, SeekbarClock.positionAt(clock, 6_000L, dur))
     }
 
     @Test fun seekAndRepeatResetWin() {
@@ -71,10 +72,10 @@ class V1541Test {
         assertTrue(!vlc.contains("recoverOrStop"))
         assertTrue(
             File(base, "ui/settings/SettingsScreen.kt").readText()
-                .contains("Files 1.5.41")
+                .contains("Files 1.5.42")
         )
         val gradle = File("build.gradle.kts").readText()
-        assertTrue(gradle.contains("versionCode = 66"))
-        assertTrue(gradle.contains("versionName = \"1.5.41\""))
+        assertTrue(gradle.contains("versionCode = 67"))
+        assertTrue(gradle.contains("versionName = \"1.5.42\""))
     }
 }

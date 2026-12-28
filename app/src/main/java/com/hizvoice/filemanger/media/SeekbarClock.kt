@@ -20,7 +20,15 @@ package com.hizvoice.filemanger.media
  * transitions reset the anchor explicitly, so legitimate
  * backward movement still shows instantly.
  *
- * Pure state + decisions, unit-tested (V1541Test). Every
+ * V1.5.42: fresh-start loop remained (resumed video was
+ * clean). load() started extrapolating before the engine
+ * Playing event, and a stale Stopped event could unload
+ * the new load and invite a reload-from-zero cycle.
+ * VlcPlayer now starts the clock only on Playing, guards
+ * stale events by load generation, and anchor() below is
+ * strictly monotonic while playing.
+ *
+ * Pure state + decisions, unit-tested (V1541/V1542Test). Every
  * surface reads through VlcPlayer (PlayerScreen seekbar,
  * MediaSession/notification, resume-position saving), so
  * fixing the clock fixes all of them at once.
@@ -80,11 +88,14 @@ object SeekbarClock {
     ): State {
         if (engineMs < 0L) return state
         val shown = positionAt(state, wallMs, durationMs)
-        val backwardReset =
-            engineMs < shown - BACKWARD_TOLERANCE_MS
         val nearEnd = durationMs > 0L &&
             shown >= durationMs - 5_000L
-        if (state.playing && backwardReset && !nearEnd) {
+        // V1.5.42 strictly monotonic while playing: shown
+        // position never moves backward on an engine report
+        // (explicit seek/load/repeat use reset(), repeat at
+        // the real end is the nearEnd exception). A cycling
+        // engine report can therefore never loop the bar.
+        if (state.playing && engineMs < shown && !nearEnd) {
             return state // keep extrapolating; audio is truth
         }
         return state.copy(
