@@ -9,9 +9,9 @@ import java.io.File
  * directly — unpack/repack/sign/convert in background —
  * never just opens the Kitchen tab.
  *
- * Flash to partition is deliberately NOT here: Files
- * bundles adb only, no fastboot route, so flashing is
- * deferred honestly rather than half-wired.
+ * Flash to partition is deliberately NOT here; flashing
+ * runs through the V1.5.46 .sh runner (ScriptRunner),
+ * where the whole script is previewed first.
  */
 object KitchenActions {
 

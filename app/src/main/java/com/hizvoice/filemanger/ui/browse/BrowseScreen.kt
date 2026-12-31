@@ -158,6 +158,8 @@ import com.hizvoice.filemanger.data.ViewMode
 import com.hizvoice.filemanger.archive.ArchiveSupport
 import com.hizvoice.filemanger.heavy.KitchenActions
 import com.hizvoice.filemanger.ui.heavy.KitchenActionSheet
+import com.hizvoice.filemanger.heavy.ScriptRunner
+import com.hizvoice.filemanger.ui.heavy.ScriptRunSheet
 // TASK-C: AXML magic detection + home-screen shortcuts.
 import com.hizvoice.filemanger.archive.Axml
 import com.hizvoice.filemanger.system.HomeShortcuts
@@ -447,6 +449,7 @@ fun BrowseScreen(
     var permissionTarget by remember { mutableStateOf<File?>(null) }
     var showSelectionTools by remember { mutableStateOf(false) }
     var selectionKitchenFile by remember { mutableStateOf<File?>(null) }
+    var selectionScriptFile by remember { mutableStateOf<File?>(null) }
     // A paste reattached on tab return stays hidden (the user
     // already hid it); the notification is its progress display.
     var pasteHidden by remember { mutableStateOf(pasteTaskId != null) }
@@ -2580,6 +2583,12 @@ fun BrowseScreen(
                                 showSelectionTools = false
                             }) { Text("Kitchen") }
                         }
+                        if (ScriptRunner.isScript(selected.first())) {
+                            TextButton(onClick = {
+                                selectionScriptFile = selected.first()
+                                showSelectionTools = false
+                            }) { Text("Run script") }
+                        }
                         TextButton(onClick = {
                             checksumTarget = selected.first()
                             showSelectionTools = false
@@ -2603,6 +2612,18 @@ fun BrowseScreen(
         KitchenActionSheet(
             file = file,
             onDismiss = { selectionKitchenFile = null }
+        )
+    }
+    selectionScriptFile?.let { file ->
+        ScriptRunSheet(
+            file = file,
+            onDismiss = { selectionScriptFile = null },
+            onView = {
+                selectionScriptFile = null; handlers.onText(file)
+            },
+            onEdit = {
+                selectionScriptFile = null; handlers.onText(file)
+            }
         )
     }
 
@@ -3190,7 +3211,9 @@ data class OpenHandlers(
     val onDex: (File) -> Unit = {},
     val onOffice: (File) -> Unit = {},
     // TASK-C: Android binary XML viewer.
-    val onAxml: (File) -> Unit = {}
+    val onAxml: (File) -> Unit = {},
+    // V1.5.46: .sh flashing runner preview (never auto-runs).
+    val onScript: (File) -> Unit = {}
 )
 
 /**
@@ -3255,13 +3278,16 @@ internal fun openFile(
             onInfo("${entry.name} — legacy binary Office format; use ⋮ → Open with.")
         entry.extension in setOf("json", "xml") ->
             handlers.onStructured(entry.file)
+        // V1.5.46: .sh tap -> script preview/run sheet,
+        // never auto-run; View/Edit inside open the editor.
+        entry.extension == "sh" -> handlers.onScript(entry.file)
         // V1.5.1: text-like extensions open the code editor
         // (.bat/.cmd/.ps1 scripts, more source languages,
         // subtitles, systemd units, …), plus the common
         // extensionless/dotfile names. .xml stays structured
         // above; .log/.conf were already here.
         entry.extension in setOf(
-            "txt", "md", "log", "sh", "prop", "ini",
+            "txt", "md", "log", "prop", "ini",
             "cfg", "conf", "csv", "yml", "yaml", "toml", "kt", "java",
             "c", "h", "cpp", "py", "js", "html", "css", "rc", "fstab",
             "bat", "cmd", "ps1", "psm1", "fish", "zsh", "bash",
@@ -3298,10 +3324,19 @@ internal fun FileRow(
 ) {
     var showActions by remember { mutableStateOf(false) }
     var showKitchen by remember { mutableStateOf(false) }
+    var showScript by remember { mutableStateOf(false) }
     if (showKitchen) {
         KitchenActionSheet(
             file = entry.file,
             onDismiss = { showKitchen = false }
+        )
+    }
+    if (showScript) {
+        ScriptRunSheet(
+            file = entry.file,
+            onDismiss = { showScript = false },
+            onView = { showScript = false; actions.onEdit() },
+            onEdit = { showScript = false; actions.onEdit() }
         )
     }
     Card(
@@ -3405,6 +3440,13 @@ internal fun FileRow(
                     ) {
                         ActionChip("Kitchen") {
                             showActions = false; showKitchen = true
+                        }
+                    }
+                    if (!entry.isDirectory &&
+                        ScriptRunner.isScript(entry.file)
+                    ) {
+                        ActionChip("Run script") {
+                            showActions = false; showScript = true
                         }
                     }
                     ActionChip("Copy") {
@@ -3523,6 +3565,15 @@ internal fun PillMenuOverlay(
     kitchenFile?.let { file ->
         KitchenActionSheet(file = file, onDismiss = { kitchenFile = null })
     }
+    var scriptFile by remember { mutableStateOf<File?>(null) }
+    scriptFile?.let { file ->
+        ScriptRunSheet(
+            file = file,
+            onDismiss = { scriptFile = null },
+            onView = { scriptFile = null; actions.onEdit() },
+            onEdit = { scriptFile = null; actions.onEdit() }
+        )
+    }
     Box(modifier = modifier.fillMaxSize()) {
         if (pillEntry != null) {
             // Outside-tap dismiss layer. It sits above the list but
@@ -3610,6 +3661,14 @@ internal fun PillMenuOverlay(
                                 onDismiss()
                             }
                         }
+                        if (!entry.isDirectory &&
+                            ScriptRunner.isScript(entry.file)
+                        ) {
+                            PillItem("Run script", horizontalPadding = 10.dp) {
+                                scriptFile = entry.file
+                                onDismiss()
+                            }
+                        }
                     }
                     // More is pinned OUTSIDE the scroll area:
                     // always fully visible, never clipped.
@@ -3647,6 +3706,17 @@ internal fun ActionChipSheet(
             onDismiss = { showKitchen = false }
         )
     }
+    var showScript by remember(entry.file.absolutePath) {
+        mutableStateOf(false)
+    }
+    if (showScript) {
+        ScriptRunSheet(
+            file = entry.file,
+            onDismiss = { showScript = false },
+            onView = { showScript = false; onDismiss(); actions.onEdit() },
+            onEdit = { showScript = false; onDismiss(); actions.onEdit() }
+        )
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(),
@@ -3677,6 +3747,11 @@ internal fun ActionChipSheet(
                 }
                 if (isKitchen) {
                     ActionChip("Kitchen") { showKitchen = true }
+                }
+                if (!entry.isDirectory &&
+                    ScriptRunner.isScript(entry.file)
+                ) {
+                    ActionChip("Run script") { showScript = true }
                 }
                 ActionChip("Copy") { onDismiss(); actions.onCopy() }
                 ActionChip("Move") { onDismiss(); actions.onMove() }

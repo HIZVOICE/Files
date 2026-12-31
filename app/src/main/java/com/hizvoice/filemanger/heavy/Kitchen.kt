@@ -36,7 +36,10 @@ object KitchenNative {
         "lpunpack" to "liblpunpack.so",
         "magiskboot" to "libmagiskboot.so",
         "dtc" to "libdtc.so",
-        "e2fsdroid" to "libe2fsdroid.so"
+        "e2fsdroid" to "libe2fsdroid.so",
+        // V1.5.46: .sh flashing runner (static arm64 AOSP
+        // fastboot, same pinned lzhiyong zip as e2fsdroid).
+        "fastboot" to "libfastboot.so"
         // sparse <-> raw is own Kotlin (DevFormats), no binary.
     )
 

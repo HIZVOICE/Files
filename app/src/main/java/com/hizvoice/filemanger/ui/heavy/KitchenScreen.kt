@@ -321,6 +321,8 @@ fun KitchenScreen(onBack: () -> Unit) {
                     "with the AOSP test key (built-in avbtool); " +
                     "vbmeta repack patches flags to 3. Super " +
                     "unpack/repack uses bundled lpunpack/lpmake. " +
+                    "ROM flashing: tap a flash-all.sh for the " +
+                    ".sh runner (preview, then run over USB OTG). " +
                     "A missing tool fails by name, never silently.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant

@@ -142,7 +142,7 @@ root browser, permission/SELinux editing, remount and the root terminal.
   from the image on unpack when present); repack uses arm64 native
   tools built/fetched in CI from upstream sources (mkfs.erofs,
   extract.erofs, mke2fs, e2fsck, e2fsdroid, dtc, magiskboot, lpmake,
-  lpunpack). ext4 repack is mke2fs + e2fsdroid applying fs_config +
+  lpunpack, fastboot). ext4 repack is mke2fs + e2fsdroid applying fs_config +
   SELinux contexts; EROFS repack passes --file-contexts and
   --fs-config-file to mkfs.erofs; boot repack re-signs AVB with
   Files' own Kotlin avbtool subset and the public AOSP test key
@@ -155,6 +155,13 @@ root browser, permission/SELinux editing, remount and the root terminal.
   verification, payload extract, sparse ↔ raw — acting on that file
   directly. Honest limits are shown in-app (payload repack, vbmeta
   descriptor editing and flash-to-partition not wired yet)
+- **.sh flashing runner** (V1.5.46): tap a ROM `flash-all.sh` (or ⋮ →
+  Run script) for a command preview with flashing/destructive lines
+  highlighted and a fastboot/adb device check, then confirm to run
+  it like Linux — bundled fastboot/adb + Kitchen tools in PATH,
+  working folder = the script's folder, live terminal log, stops on
+  first error, Stop button. The target phone connects by USB OTG in
+  fastboot/adb mode; Files cannot flash the phone it runs on
 - Kernel module viewer/creator, XAPK/APKS/APKM install with OBB copy
 
 ### Network
@@ -223,7 +230,7 @@ by others, credited here and in the app's About screen:
 - **erofs-tools** by sekaiacg (GPL-2.0), **e2fsprogs** (GPL-2.0),
   **dtc** (GPL-2.0), **MagiskBoot** by topjohnwu (GPL-3.0),
   **lpmake/lpunpack** from AOSP partition_tools (Apache-2.0),
-  **e2fsdroid** from AOSP e2fsprogs (static arm64 build by
+  **e2fsdroid** and **fastboot** from AOSP (static arm64 builds by
   lzhiyong/android-sdk-tools, Apache-2.0) — Kitchen native repack
   tools, built/fetched in CI (`scripts/build-kitchen.sh`); AVB
   signing is Files' own Kotlin avbtool subset using the public AOSP

@@ -20,20 +20,31 @@ object AdbManager {
     fun adbPath(context: Context): String =
         File(context.applicationInfo.nativeLibraryDir, "libadb.so").absolutePath
 
-    /** filesDir/bin/adb symlink so plain `adb` works in PATH. */
+    /**
+     * filesDir/bin symlinks so plain `adb`, `fastboot` and the
+     * Kitchen tools work in PATH (terminal + V1.5.46 .sh
+     * flashing runner).
+     */
     fun binDir(context: Context): File {
         val dir = File(context.filesDir, "bin").apply { mkdirs() }
-        val link = File(dir, "adb")
-        val target = adbPath(context)
-        try {
-            val existing = try {
-                android.system.Os.readlink(link.absolutePath)
-            } catch (_: Exception) { null }
-            if (existing != target) {
-                link.delete()
-                android.system.Os.symlink(target, link.absolutePath)
-            }
-        } catch (_: Exception) { }
+        val nativeDir = context.applicationInfo.nativeLibraryDir
+        for ((name, lib) in
+            com.hizvoice.filemanger.heavy.ScriptRunner.PATH_TOOLS) {
+            val target = File(nativeDir, lib)
+            if (!target.exists()) continue
+            val link = File(dir, name)
+            try {
+                val existing = try {
+                    android.system.Os.readlink(link.absolutePath)
+                } catch (_: Exception) { null }
+                if (existing != target.absolutePath) {
+                    link.delete()
+                    android.system.Os.symlink(
+                        target.absolutePath, link.absolutePath
+                    )
+                }
+            } catch (_: Exception) { }
+        }
         return dir
     }
 

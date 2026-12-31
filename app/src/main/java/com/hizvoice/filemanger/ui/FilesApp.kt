@@ -316,6 +316,7 @@ fun FilesApp(
     var openApkEditFile by remember { mutableStateOf<File?>(null) }
     var openOfficeFile by remember { mutableStateOf<File?>(null) }
     var openAxmlFile by remember { mutableStateOf<File?>(null) }
+    var openScriptFile by remember { mutableStateOf<File?>(null) }
     var systemPage by remember { mutableStateOf<String?>(null) }
 
     val handlers = OpenHandlers(
@@ -338,7 +339,8 @@ fun FilesApp(
         onDev = { openDevFile = it },
         onDex = { openDexFile = it },
         onOffice = { openOfficeFile = it },
-        onAxml = { openAxmlFile = it }
+        onAxml = { openAxmlFile = it },
+        onScript = { openScriptFile = it }
     )
     var barVisible by remember { mutableStateOf(true) }
     var showSettings by remember { mutableStateOf(false) }
@@ -725,6 +727,19 @@ fun FilesApp(
                 indication = null
             ) { }
     ) {
+    openScriptFile?.let { scriptFile ->
+        com.hizvoice.filemanger.ui.heavy.ScriptRunSheet(
+            file = scriptFile,
+            onDismiss = { openScriptFile = null },
+            onView = {
+                openScriptFile = null; openTextFile = scriptFile
+            },
+            onEdit = {
+                openScriptFile = null; openTextFile = scriptFile
+            }
+        )
+    }
+
     if (openAxmlFile != null) {
         val axmlFile = openAxmlFile!!
         BackHandler { openAxmlFile = null }

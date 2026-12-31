@@ -799,8 +799,8 @@ fun SettingsScreen(
                         "MagiskBoot by topjohnwu (GPL-3.0), " +
                     "lpmake/lpunpack from AOSP partition_tools " +
                     "(Apache-2.0, via itsNileshHere/android-lptools), " +
-                    "e2fsdroid from AOSP e2fsprogs (static arm64 " +
-                    "build by lzhiyong/android-sdk-tools, Apache-2.0). " +
+                    "e2fsdroid and fastboot from AOSP (static arm64 " +
+                    "builds by lzhiyong/android-sdk-tools, Apache-2.0). " +
                     "AVB signing is Files' own Kotlin avbtool " +
                     "subset using the public AOSP test key " +
                     "(external/avb, Apache-2.0).",

@@ -12,6 +12,9 @@
 #   magiskboot                  Magisk release APK lib (GPL-3.0)
 #   lpmake / lpunpack           AOSP partition_tools (Apache-2.0)
 #                               via itsNileshHere/android-lptools
+#   fastboot                    AOSP platform-tools (Apache-2.0),
+#                               static arm64 lzhiyong build,
+#                               .sh flashing runner (V1.5.46)
 #   e2fsdroid                   AOSP e2fsprogs contrib/android
 #                               (GPL-2.0/Apache-2.0), static arm64
 #                               build by lzhiyong/android-sdk-tools
@@ -188,6 +191,33 @@ report lpunpack liblpunpack.so
 ) || echo "e2fsdroid fetch failed"
 report e2fsdroid libe2fsdroid.so
 
+# ---------------------------------------------- fastboot
+# Same pinned lzhiyong static aarch64 zip as e2fsdroid;
+# zip + binary SHA-256 pinned, mismatch fails the build.
+# Smoke-tested under qemu below (--version must run).
+(
+  set -e
+  FASTBOOT_TAG="37.0.0"
+  FASTBOOT_ZIP_SHA256="f6a4783f86e4edb164df6e5444681f817039f5a75f626299e55904e82795e234"
+  FASTBOOT_BIN_SHA256="94b9c0eff5aa7f8ff6abab0a61dac0f37ed6edd9c69b23a2609966482047aaf9"
+  curl -fsSL -o "$WORK/ast-fb.zip" \
+    "https://github.com/lzhiyong/android-sdk-tools/releases/download/$FASTBOOT_TAG/android-sdk-tools-static-aarch64.zip"
+  echo "$FASTBOOT_ZIP_SHA256  $WORK/ast-fb.zip" | sha256sum -c -
+  cd "$WORK" && unzip -o -q ast-fb.zip "platform-tools/fastboot"
+  echo "$FASTBOOT_BIN_SHA256  $WORK/platform-tools/fastboot" | sha256sum -c -
+  install_tool "$WORK/platform-tools/fastboot" libfastboot.so
+) || echo "fastboot fetch failed"
+report fastboot libfastboot.so
+
+if [ -f "$DEST/libfastboot.so" ]; then
+  (
+    set -e
+    sudo apt-get install -y -qq qemu-user-static >/dev/null
+    qemu-aarch64-static "$DEST/libfastboot.so" --version
+    echo "KITCHEN_SMOKE fastboot OK (--version ran under qemu)"
+  ) || { echo "::error::fastboot qemu smoke test FAILED" >&2; exit 1; }
+fi
+
 # e2fsdroid smoke test: run the arm64 binary under qemu on
 # a real ext4 image and verify it populates + labels.
 if [ -f "$DEST/libe2fsdroid.so" ]; then
@@ -235,7 +265,8 @@ for pair in \
   "lpunpack liblpunpack.so" \
   "magiskboot libmagiskboot.so" \
   "dtc libdtc.so" \
-  "e2fsdroid libe2fsdroid.so"; do
+  "e2fsdroid libe2fsdroid.so" \
+  "fastboot libfastboot.so"; do
   set -- $pair
   if [ ! -f "$DEST/$2" ]; then
     echo "::error::Kitchen tool $1 ($2) MISSING — refusing to ship" >&2
@@ -251,4 +282,4 @@ for pair in \
   echo "KITCHEN_GATE $1 OK arm64 $(stat -c%s "$DEST/$2") bytes"
 done
 [ "$fail" -eq 0 ] || exit 1
-echo "Kitchen native tools done (all 9 bundled, arm64 verified)"
+echo "Kitchen native tools done (all 10 bundled, arm64 verified)"

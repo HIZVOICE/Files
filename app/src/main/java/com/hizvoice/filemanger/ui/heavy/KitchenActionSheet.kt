@@ -48,8 +48,8 @@ import java.io.File
  * Bookmarks and Dual Pane via PillMenuOverlay +
  * ActionChipSheet, plus Browse selection Dev.
  *
- * Flash to partition is not offered: no fastboot route is
- * bundled, so it stays deferred rather than half-wired.
+ * Flash to partition is not offered here; flashing runs
+ * through the V1.5.46 .sh runner with full preview.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
