@@ -3,6 +3,13 @@ package com.hizvoice.filemanger.heavy
 import java.io.File
 
 /**
+ * V1.5.47 Kitchen safety: projects are keyed by full source
+ * identity (canonical path + size + mtime in kitchen.txt),
+ * never basename alone — a same-named image from another
+ * folder/ROM never silently reuses an old project. Outputs
+ * are written to a temp file and renamed only on success,
+ * so a failed/cancelled job leaves no partial final file.
+ *
  * V1.5.46 output home: every Kitchen/script output goes to
  * a dedicated folder in internal storage, never Download
  * root (Hizvoice: Download is messy, can't tell what
@@ -87,10 +94,46 @@ object KitchenOutputs {
         )
 
     /**
-     * Most recent existing project for [image] (new home
-     * first, legacy Download/FilesKitchen second), or null.
+     * Full source identity for project keying: canonical
+     * path + size + mtime. Two same-named images from
+     * different folders (or a replaced file) differ.
      */
-    fun latestProjectFor(storage: File, image: File): File? {
+    fun sourceIdentity(image: File): String {
+        val canon = runCatching { image.canonicalPath }
+            .getOrDefault(image.absolutePath)
+        return "$canon|${image.length()}|${image.lastModified()}"
+    }
+
+    /** Manifest lines recording [sourceIdentity]. */
+    fun identityManifestLines(image: File): List<String> {
+        val canon = runCatching { image.canonicalPath }
+            .getOrDefault(image.absolutePath)
+        return listOf(
+            "source_path=$canon",
+            "source_size=${image.length()}",
+            "source_mtime=${image.lastModified()}",
+            "source_identity=${sourceIdentity(image)}"
+        )
+    }
+
+    /** True only when [projectDir]'s manifest identity
+     *  exactly matches [image]. Legacy projects without an
+     *  identity never match (no silent stale reuse). */
+    fun projectMatchesSource(projectDir: File, image: File): Boolean {
+        val manifest = File(projectDir, "kitchen.txt")
+        if (!manifest.isFile) return false
+        val map = manifest.readLines().mapNotNull { line ->
+            val eq = line.indexOf('=')
+            if (eq > 0) line.substring(0, eq).trim() to
+                line.substring(eq + 1).trim() else null
+        }.toMap()
+        val recorded = map["source_identity"] ?: return false
+        return recorded == sourceIdentity(image)
+    }
+
+    private fun basenameProjects(
+        storage: File, image: File
+    ): List<File> {
         val base = sanitize(image.nameWithoutExtension) + "-kitchen"
         val candidates = mutableListOf<File>()
         listOf(
@@ -101,14 +144,69 @@ object KitchenOutputs {
                 it.isDirectory &&
                     (it.name == base ||
                         it.name.matches(
-                            Regex(
-                                Regex.escape(base) + "-\\d+"
-                            )
+                            Regex(Regex.escape(base) + "-\\d+")
                         )) &&
                     File(it, "kitchen.txt").isFile
             }?.let { candidates += it }
         }
-        return candidates.maxByOrNull { it.lastModified() }
+        return candidates
+    }
+
+    /**
+     * Most recent existing project for this exact source
+     * (identity match), or null. Same-basename projects for
+     * a different source are NOT returned.
+     */
+    fun latestProjectFor(storage: File, image: File): File? =
+        basenameProjects(storage, image)
+            .filter { projectMatchesSource(it, image) }
+            .maxByOrNull { it.lastModified() }
+
+    /**
+     * Warning when same-basename projects exist but none
+     * matches this source identity, else null. Shown in
+     * the result so a fresh unpack is never a silent swap.
+     */
+    fun projectMismatchWarning(
+        storage: File, image: File
+    ): String? {
+        val all = basenameProjects(storage, image)
+        if (all.isEmpty()) return null
+        if (all.any { projectMatchesSource(it, image) }) return null
+        return "WARNING: ${all.size} existing project(s) named " +
+            "for ${image.name} belong to a different source " +
+            "(path/size/mtime mismatch) and were NOT reused; " +
+            "a fresh project was unpacked from " +
+            "${image.absolutePath} (${image.length()} bytes)."
+    }
+
+    /**
+     * Write via temp file in the same folder, rename to
+     * [dest] only on success. On failure/cancel the temp
+     * is deleted and no partial file carries the final
+     * name. [dest] must not already exist (unique names).
+     */
+    fun <T> writeAtomically(dest: File, block: (File) -> T): T {
+        dest.parentFile?.mkdirs()
+        require(!dest.exists()) {
+            "output already exists: ${dest.name}"
+        }
+        val tmp = File(
+            dest.parentFile,
+            "." + dest.name + ".tmp-" +
+                System.nanoTime().toString(36)
+        )
+        try {
+            val result = block(tmp)
+            check(tmp.isFile) { "no output was produced" }
+            check(tmp.renameTo(dest)) {
+                "could not move finished output into place"
+            }
+            return result
+        } catch (e: Throwable) {
+            tmp.delete()
+            throw e
+        }
     }
 
     /** Unique output file Out/<base>/<name>. */

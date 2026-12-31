@@ -152,7 +152,12 @@ GH9shdR+sW3Ew97xef02KAH4VlNANEmBV4sQNqWWvsYrcFm2rOdL
      * longer matches after patching — that is the point:
      * verification is disabled, not forged.
      */
-    fun patchVbmetaFlags(src: File, dest: File): Pair<Long, Long> {
+    fun patchVbmetaFlags(src: File, dest: File): Pair<Long, Long> =
+        KitchenOutputs.writeAtomically(dest) { tmp ->
+            patchVbmetaFlagsTo(src, tmp)
+        }
+
+    private fun patchVbmetaFlagsTo(src: File, dest: File): Pair<Long, Long> {
         val head = readAt(src, 0, 256)
         val before = parseHeader(head).flags
         val after = before or FLAG_HASHTREE_DISABLED or
@@ -180,7 +185,12 @@ GH9shdR+sW3Ew97xef02KAH4VlNANEmBV4sQNqWWvsYrcFm2rOdL
     }
 
     /** avbtool make_vbmeta_image --flags 3 --padding_size 4096 */
-    fun makeDisabledVbmeta(dest: File, paddingSize: Long = 4096) {
+    fun makeDisabledVbmeta(dest: File, paddingSize: Long = 4096) =
+        KitchenOutputs.writeAtomically(dest) { tmp ->
+            makeDisabledVbmetaTo(tmp, paddingSize)
+        }
+
+    private fun makeDisabledVbmetaTo(dest: File, paddingSize: Long = 4096) {
         val blob = generateVbmetaBlob(
             algorithm = ALGO_NONE, descriptors = ByteArray(0),
             flags = FLAG_HASHTREE_DISABLED or FLAG_VERIFICATION_DISABLED,
@@ -205,6 +215,17 @@ GH9shdR+sW3Ew97xef02KAH4VlNANEmBV4sQNqWWvsYrcFm2rOdL
      * [salt] injectable for tests; null = random 32 bytes.
      */
     fun addHashFooter(
+        src: File,
+        dest: File,
+        partitionName: String,
+        partitionSize: Long,
+        salt: ByteArray? = null,
+        rollbackIndex: Long = 0
+    ): Footer = KitchenOutputs.writeAtomically(dest) { tmp ->
+        addHashFooterTo(src, tmp, partitionName, partitionSize, salt, rollbackIndex)
+    }
+
+    private fun addHashFooterTo(
         src: File,
         dest: File,
         partitionName: String,
@@ -279,7 +300,24 @@ GH9shdR+sW3Ew97xef02KAH4VlNANEmBV4sQNqWWvsYrcFm2rOdL
      * hash descriptor digest matches salt+data. Returns a
      * human summary; throws on mismatch.
      */
-    fun verifyHashFooter(file: File): String {
+    fun verifyHashFooter(
+        file: File, expectedPartitionSize: Long? = null
+    ): String {
+        // Footer placement: it must sit in the last 64 bytes
+        // of the partition-sized file, where the bootloader
+        // looks — not merely somewhere parseable.
+        if (expectedPartitionSize != null) {
+            require(file.length() == expectedPartitionSize) {
+                "AVB footer placement wrong: file is " +
+                    "${file.length()} bytes, partition size is " +
+                    "$expectedPartitionSize — footer is not at " +
+                    "the end of the partition"
+            }
+        }
+        require(file.length() % BLOCK == 0L) {
+            "signed image size ${file.length()} is not a " +
+                "multiple of $BLOCK; footer placement unverified"
+        }
         val footer = parseFooter(file)
             ?: throw IllegalStateException("no AVB footer in ${file.name}")
         val blob = readAt(
@@ -348,7 +386,128 @@ GH9shdR+sW3Ew97xef02KAH4VlNANEmBV4sQNqWWvsYrcFm2rOdL
             "hash descriptor digest mismatch for $name"
         }
         return "AVB hash footer verified: partition $name, " +
-            "image $imageSize bytes, SHA256_RSA2048 test-key signature valid"
+            "image $imageSize bytes, footer at end of " +
+            "${file.length()}-byte partition image, " +
+            "SHA256_RSA2048 test-key signature valid"
+    }
+
+
+    /** Resolved AVB partition size + how it was known. */
+    data class PartitionSize(
+        val size: Long,
+        val source: String,
+        val warning: String?
+    )
+
+    /**
+     * V1.5.47: never silently use file size as partition
+     * size. Order: (1) explicit confirmed size (manifest
+     * partition_size=, user/device confirmed); (2) original
+     * signed image whose footer sits at the end of a
+     * MiB-aligned file — treated as a partition dump and
+     * stated as such; (3) unknown: explicit default =
+     * needed size rounded up to the next power-of-two MiB,
+     * with a plain warning that the footer will be at
+     * that size and may not match the real partition.
+     * (The AVB footer itself carries no partition_size
+     * field; original_image_size is the data size.)
+     */
+    fun resolvePartitionSize(
+        original: File?,
+        confirmedSize: Long?,
+        neededSize: Long
+    ): PartitionSize {
+        val minNeeded = roundUp(
+            neededSize + MAX_VBMETA_SIZE + MAX_FOOTER_SIZE, BLOCK
+        )
+        if (confirmedSize != null && confirmedSize > 0) {
+            val size = roundUp(maxOf(confirmedSize, minNeeded), BLOCK)
+            return PartitionSize(
+                size,
+                "confirmed partition size $confirmedSize" +
+                    if (size != confirmedSize)
+                        " (grown to $size to fit image+AVB)"
+                    else "",
+                if (size != confirmedSize)
+                    "WARNING: image+AVB does not fit the " +
+                        "confirmed partition size; output " +
+                        "grown to $size bytes."
+                else null
+            )
+        }
+        if (original != null && original.isFile) {
+            val footer = parseFooter(original)
+            val len = original.length()
+            if (footer != null && len % (1024L * 1024) == 0L &&
+                len >= minNeeded &&
+                footer.vbmetaOffset + footer.vbmetaSize <=
+                    len - BLOCK
+            ) {
+                return PartitionSize(
+                    len,
+                    "original signed image length $len " +
+                        "(AVB footer at end, MiB-aligned; " +
+                        "treated as partition dump)",
+                    null
+                )
+            }
+        }
+        var mib = 16L
+        while (mib * 1024 * 1024 < minNeeded) mib *= 2
+        val size = mib * 1024 * 1024
+        return PartitionSize(
+            size,
+            "explicit default $size bytes (next " +
+                "power-of-two MiB above image+AVB)",
+            "WARNING: real partition size is unknown " +
+                "(no confirmed size, original was not a " +
+                "MiB-aligned signed partition dump). Footer " +
+                "placed at $size bytes; if the real " +
+                "partition differs the bootloader will not " +
+                "find it. Set partition_size=<bytes> in " +
+                "kitchen.txt to confirm the real size."
+        )
+    }
+
+    /**
+     * Descriptor partition name from image type, not an
+     * arbitrary filename: boot/init_boot/vendor_boot/dtbo
+     * (recovery for a boot-type recovery image). Returns
+     * name to warning (warning when filename disagreed or
+     * type is unknown).
+     */
+    fun descriptorName(kind: String, file: File): Pair<String, String?> {
+        val base = file.nameWithoutExtension.lowercase()
+            .removeSuffix("_a").removeSuffix("_b")
+        val known = setOf(
+            "boot", "init_boot", "vendor_boot", "dtbo",
+            "recovery", "vbmeta", "vbmeta_system",
+            "vbmeta_vendor"
+        )
+        val byKind = when (kind) {
+            "boot" -> when (base) {
+                "init_boot" -> "init_boot"
+                "recovery" -> "recovery"
+                else -> "boot"
+            }
+            "vendor_boot" -> "vendor_boot"
+            "dtbo" -> "dtbo"
+            "vbmeta" -> "vbmeta"
+            else -> null
+        }
+        if (byKind != null) {
+            val warn = if (base != byKind && base !in known)
+                "WARNING: descriptor name '$byKind' taken " +
+                    "from image type, not filename " +
+                    "'${file.name}'."
+            else null
+            return byKind to warn
+        }
+        if (base in known) return base to null
+        return base.ifBlank { "boot" } to
+            "WARNING: image type unknown; descriptor name " +
+                "'$base' guessed from filename — verify it " +
+                "matches the real partition name."
     }
 
     private fun copyRangeDigest(
@@ -437,7 +596,7 @@ GH9shdR+sW3Ew97xef02KAH4VlNANEmBV4sQNqWWvsYrcFm2rOdL
         putBeU64(header, 112, rollbackIndex)
         putBeU32(header, 120, flags)
         putBeU32(header, 124, 0) // rollback index location
-        "Files Kitchen avbtool 1.5.45"
+        "Files Kitchen avbtool 1.5.47"
             .toByteArray(Charsets.US_ASCII).copyInto(header, 128)
 
         val aux = ByteArray(auxSize.toInt())

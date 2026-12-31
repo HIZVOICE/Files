@@ -42,9 +42,9 @@ class V1543KitchenTest {
     fun versionGates() {
         val gradle = listOf(File("app/build.gradle.kts"), File("build.gradle.kts"))
             .first { it.isFile }.readText()
-        assertTrue(gradle.contains("versionCode = 71"))
-        assertTrue(gradle.contains("versionName = \"1.5.46\""))
-        assertTrue(read("ui/settings/SettingsScreen.kt").contains("Files 1.5.46"))
+        assertTrue(gradle.contains("versionCode = 72"))
+        assertTrue(gradle.contains("versionName = \"1.5.47\""))
+        assertTrue(read("ui/settings/SettingsScreen.kt").contains("Files 1.5.47"))
         assertTrue(read("ui/settings/SettingsScreen.kt").contains("ColdWindScholar"))
     }
 
@@ -90,10 +90,14 @@ class V1543KitchenTest {
         assertTrue(fs.contains("/bin/tool 0 0 0755"))
         assertTrue(fs.contains("/build.prop 0 0 0644"))
         assertTrue(ctx.contains("u:object_r:system_file:s0"))
-        // Hand-fixed config survives regeneration call.
+        // V1.5.47: hand-fixed entries survive; missing
+        // entries for tree files are appended (scan at
+        // repack), never silently overwriting hand edits.
         File(project, "fs_config.txt").writeText("custom\n")
         Kitchen.writeFsConfigAndContexts(project, tree)
-        assertEquals("custom\n", File(project, "fs_config.txt").readText())
+        val merged = File(project, "fs_config.txt").readText()
+        assertTrue(merged.startsWith("custom\n"))
+        assertTrue(merged.contains("/bin/tool 0 0 0755"))
     }
 
     @Test

@@ -211,7 +211,8 @@ object Kitchen {
         sb.appendLine("# Files Kitchen project — edit parts/tree, then Repack")
         sb.appendLine("kind=$kind")
         sb.appendLine("source=${source.name}")
-        sb.appendLine("source_size=${source.length()}")
+        KitchenOutputs.identityManifestLines(source)
+            .forEach { sb.appendLine(it) }
         extra.forEach { (k, v) -> sb.appendLine("$k=$v") }
         File(dir, "kitchen.txt").writeText(sb.toString())
     }
@@ -251,6 +252,12 @@ object Kitchen {
         require(kind != "unknown") {
             "Kitchen does not know this image yet (${src.name})"
         }
+        // V1.5.47 re-unpack into an existing project folder
+        // cleans parts/tree first — no ghost files or
+        // partitions merge into the new unpack. Hand-edited
+        // fs_config/file_contexts are preserved aside with
+        // a warning, never silently overwritten or reused.
+        val cleanWarning = cleanProjectDir(destDir)
         destDir.mkdirs()
         val partsDir = File(destDir, "parts").apply { mkdirs() }
         fun checkCancel() {
@@ -266,16 +273,35 @@ object Kitchen {
                     onProgress("Unpacking ${part.name}", part.size, src.length())
                     copyRange(src, part.offset, part.size, File(partsDir, part.name + ".img"))
                 }
-                writeManifest(destDir, kind, src, mapOf(
+                val (partName, nameWarn) =
+                    AvbTool.descriptorName(kind, src)
+                val resolved = AvbTool.resolvePartitionSize(
+                    src, null, info.avbOriginalSize
+                        .takeIf { it > 0 } ?: src.length()
+                )
+                val extra = mutableMapOf(
                     "header_version" to info.headerVersion.toString(),
                     "page_size" to info.pageSize.toString(),
                     "cmdline" to info.cmdline.replace("\n", " "),
                     "avb_footer" to info.avbFooter.toString(),
-                    "partition_size" to src.length().toString(),
-                    "partition_name" to partitionNameOf(src)
-                ))
+                    "partition_name" to partName,
+                    "partition_size_source" to resolved.source
+                )
+                // Only a footer-at-end MiB-aligned dump is
+                // recorded as a known partition size; an
+                // unknown size stays unknown in the manifest
+                // (edit partition_size= to confirm it).
+                if (resolved.warning == null) {
+                    extra["partition_size"] = resolved.size.toString()
+                } else {
+                    extra["partition_size_unknown"] = "true"
+                }
+                writeManifest(destDir, kind, src, extra)
                 "Boot unpacked: ${info.parts.joinToString { it.name }}. " +
-                    "Edit parts/kernel.img or parts/ramdisk.img, then Repack."
+                    "Edit parts/kernel.img or parts/ramdisk.img, then Repack. " +
+                    "AVB partition $partName, size: ${resolved.source}." +
+                    listOfNotNull(nameWarn, resolved.warning)
+                        .joinToString(" ", prefix = " ")
             }
             "vendor_boot" -> {
                 val (_, parts) = vendorBootInfo(src)
@@ -285,21 +311,75 @@ object Kitchen {
                     onProgress("Unpacking ${part.name}", part.size, src.length())
                     copyRange(src, part.offset, part.size, File(partsDir, part.name + ".img"))
                 }
-                writeManifest(destDir, kind, src)
+                val vbFooter = AvbTool.parseFooter(src)
+                val vbResolved = AvbTool.resolvePartitionSize(
+                    src, null,
+                    vbFooter?.originalImageSize ?: src.length()
+                )
+                val vbExtra = mutableMapOf(
+                    "avb_footer" to (vbFooter != null).toString(),
+                    "partition_name" to "vendor_boot",
+                    "partition_size_source" to vbResolved.source
+                )
+                if (vbResolved.warning == null) {
+                    vbExtra["partition_size"] =
+                        vbResolved.size.toString()
+                } else {
+                    vbExtra["partition_size_unknown"] = "true"
+                }
+                writeManifest(destDir, kind, src, vbExtra)
                 "vendor_boot unpacked: ${parts.joinToString { it.name }}. " +
-                    "Repack rebuilds header sizes from parts/."
+                    "Repack rebuilds header sizes from parts/." +
+                    if (vbFooter != null)
+                        " AVB footer present; repack re-signs it " +
+                            "(partition size: ${vbResolved.source})." +
+                            (vbResolved.warning?.let { " $it" } ?: "")
+                    else " No AVB footer in original; none added."
             }
             "dtbo" -> {
                 val (_, parts) = dtboInfo(src)
+                src.copyTo(
+                    File(partsDir, "original.img"), overwrite = true
+                )
                 parts.forEachIndexed { i, part ->
                     checkCancel()
                     copyRange(src, part.offset, part.size, File(partsDir, "dtbo_$i.dtb"))
                 }
-                writeManifest(destDir, kind, src, mapOf(
-                    "entries" to parts.size.toString()
-                ))
-                "DTBO unpacked: ${parts.size} entries as dtbo_N.dtb. " +
-                    "Replace/add/remove entries, then Repack."
+                val metas = dtboEntryMetas(src)
+                val (pageSize, version, _) = dtboHeaderFields(src)
+                File(destDir, "dtbo-entries.txt").writeText(
+                    metas.mapIndexed { i, m ->
+                        "$i id=${m.id} rev=${m.rev} " +
+                            "custom=${m.custom.joinToString(",")}"
+                    }.joinToString("\n") + "\n"
+                )
+                val dtboFooter = AvbTool.parseFooter(src)
+                val dtboResolved = AvbTool.resolvePartitionSize(
+                    src, null,
+                    dtboFooter?.originalImageSize ?: src.length()
+                )
+                val dtboExtra = mutableMapOf(
+                    "entries" to parts.size.toString(),
+                    "page_size" to pageSize.toString(),
+                    "dtbo_version" to version.toString(),
+                    "avb_footer" to (dtboFooter != null).toString(),
+                    "partition_name" to "dtbo",
+                    "partition_size_source" to dtboResolved.source
+                )
+                if (dtboResolved.warning == null) {
+                    dtboExtra["partition_size"] =
+                        dtboResolved.size.toString()
+                } else {
+                    dtboExtra["partition_size_unknown"] = "true"
+                }
+                writeManifest(destDir, kind, src, dtboExtra)
+                "DTBO unpacked: ${parts.size} entries as dtbo_N.dtb " +
+                    "(entry id/rev/custom saved in dtbo-entries.txt). " +
+                    "Replace/add/remove entries, then Repack." +
+                    if (dtboFooter != null)
+                        " AVB footer present; repack re-signs it." +
+                            (dtboResolved.warning?.let { " $it" } ?: "")
+                    else " No AVB footer in original; none added."
             }
             "dtb" -> {
                 src.copyTo(File(partsDir, "dtb.dtb"), overwrite = true)
@@ -307,330 +387,417 @@ object Kitchen {
                 "DTB copied to parts/dtb.dtb. Use dtc (if bundled) via Terminal to decompile."
             }
             "super" -> {
-                val info = parseSuper(src)
-                // Bundled lpunpack (AOSP) is the primary super
-                // extractor; own parser is the fallback and
-                // still supplies group metadata for repack.
-                var viaLpunpack = false
-                if (KitchenNative.available("lpunpack")) {
-                    val r = KitchenNative.run(
-                        "lpunpack",
-                        listOf(src.absolutePath, partsDir.absolutePath),
-                        isCancelled = isCancelled
-                    ) { line -> onProgress(line.take(60), 0, src.length()) }
-                    viaLpunpack = r.exitCode == 0 &&
-                        (partsDir.listFiles()?.any {
-                            it.isFile && it.extension == "img" && it.length() > 0
-                        } == true)
-                    if (!viaLpunpack) {
-                        partsDir.listFiles()?.forEach { it.delete() }
-                    }
-                }
-                if (!viaLpunpack) {
-                    info.partitions.forEach { part ->
-                        checkCancel()
-                        onProgress("Extracting ${part.name}", part.sizeBytes, src.length())
-                        extractSuperPartition(src, part, File(partsDir, part.name + ".img"))
-                    }
-                }
-                writeManifest(destDir, kind, src, mapOf(
-                    "partitions" to info.partitions.joinToString(",") { it.name },
-                    "groups" to info.partitions.map { it.group }.distinct().joinToString(",")
-                ))
-                "Super unpacked: ${info.partitions.joinToString { it.name }}. " +
-                    "Repack uses bundled lpmake."
+                val imgs = partsDir.listFiles()
+                    ?.filter { it.extension == "img" }
+                    ?.sortedBy { it.name } ?: emptyList()
+                require(imgs.isNotEmpty()) { "no partition .img files in parts/" }
+                val geo = File(projectDir, "super-geometry.txt")
+                    .takeIf { it.isFile }
+                    ?.let { decodeSuperGeometry(it.readText()) }
+                val superArgs = superLpmakeArgs(imgs, geo, dest)
+                onProgress("Repacking super (lpmake)", 0, dest.length())
+                KitchenNative.runChecked(
+                    "lpmake", superArgs.args,
+                    isCancelled = isCancelled
+                ) { onProgress(it.take(60), 0, 0) }
+                "Super repacked with lpmake: " +
+                    "${imgs.joinToString { it.nameWithoutExtension }}, " +
+                    "${dest.length()} bytes. " +
+                    if (superArgs.preserved && geo != null)
+                        "Original geometry preserved: device " +
+                            geo.devices.joinToString {
+                                "${it.name}:${it.size}"
+                            } + ", metadata slots " +
+                            "${geo.metadataSlots}, groups " +
+                            geo.groups.joinToString {
+                                "${it.name}:${it.maximumSize}"
+                            } + ", partition attributes/sizes " +
+                            "from original metadata. "
+                    else
+                        "Geometry NOT preserved. ") +
+                    superArgs.warnings.joinToString(" ")
             }
-            "sparse" -> {
-                onProgress("Expanding sparse", 0, src.length())
-                sparseToRaw(src, File(partsDir, "raw.img"))
-                writeManifest(destDir, kind, src)
-                "Sparse expanded to parts/raw.img. Repack re-sparsifies it."
-            }
-            "ext4", "erofs" -> {
-                val tree = File(destDir, "tree").apply { mkdirs() }
-                val count = extractTree(src, kind, tree, isCancelled, onProgress)
-                // Real SELinux contexts from the image beat
-                // generated guesses: plat/vendor file_contexts
-                // saved as the project file_contexts.txt.
-                val contextsSource = saveRealFileContexts(destDir, tree)
-                writeFsConfigAndContexts(destDir, tree)
-                writeManifest(destDir, kind, src, mapOf(
-                    "files" to count.toString(),
-                    "mount_point" to mountPointOf(src, tree),
-                    "contexts_source" to (contextsSource ?: "generated")
-                ))
-                "$kind tree extracted: $count files into tree/, " +
-                    "fs_config.txt generated, file_contexts.txt " +
-                    (if (contextsSource != null)
-                        "saved from $contextsSource in the image. "
-                    else "generated. ") +
-                    "Edit tree/, fix the two txt files if needed, then Repack."
-            }
-            "payload" -> {
-                val info = PayloadBin.parse(src)
-                    ?: throw IllegalStateException("payload.bin manifest not readable")
-                var done = 0
-                val skipped = mutableListOf<String>()
-                info.partitions.forEach { part ->
-                    checkCancel()
-                    if (!part.isExtractable) {
-                        skipped += part.name
-                        return@forEach
-                    }
-                    onProgress("Extracting ${part.name}", part.sizeBytes, info.totalPartitionBytes)
-                    PayloadExtractor.extract(
-                        src, info, part, File(partsDir, part.name + ".img"),
-                        isCancelled = isCancelled
-                    )
-                    done++
-                }
-                writeManifest(destDir, kind, src, mapOf(
-                    "partitions" to info.partitions.joinToString(",") { it.name }
-                ))
-                "payload.bin unpacked: $done partitions" +
-                    if (skipped.isEmpty()) "."
-                    else ", skipped delta partitions: ${skipped.joinToString()}."
-            }
-            "vbmeta" -> {
-                src.copyTo(File(partsDir, "vbmeta.img"), overwrite = true)
-                val flags = runCatching { AvbTool.vbmetaFlags(src) }
-                    .getOrDefault(-1)
-                writeManifest(destDir, kind, src, mapOf(
-                    "flags" to flags.toString()
-                ))
-                "vbmeta copied to parts/ (flags $flags). Repack patches " +
-                    "flags to 3 (hashtree + verification disabled, " +
-                    "byte 0x7B). Descriptor editing is not wired."
-            }
-            "logo" -> {
-                src.copyTo(File(partsDir, "logo.img"), overwrite = true)
-                writeManifest(destDir, kind, src)
-                "Logo image kept raw in parts/logo.img. Replace it with a same-format logo, then Repack."
-            }
-            else -> throw IllegalStateException("Kitchen cannot unpack kind=$kind yet")
-        }
-        onProgress("Done", src.length(), src.length())
-        return summary
-    }
-
-    /** Partition name guess: boot.img -> boot, boot_a.img -> boot. */
-    fun partitionNameOf(src: File): String {
-        val base = src.nameWithoutExtension.lowercase()
-        return base.removeSuffix("_a").removeSuffix("_b")
-            .ifBlank { "boot" }
-    }
-
-    /**
-     * Mount point for ext4/EROFS repack contexts: from the
-     * image name (system/vendor/product/odm/...), or "/"
-     * for system-as-root trees containing system/.
-     */
-    fun mountPointOf(src: File, tree: File): String {
-        if (File(tree, "system").isDirectory &&
-            File(tree, "system/build.prop").isFile
-        ) return "/"
-        val base = src.nameWithoutExtension.lowercase()
-            .removeSuffix("_a").removeSuffix("_b")
-        return when (base) {
-            "system", "vendor", "product", "odm", "system_ext",
-            "vendor_dlkm", "odm_dlkm", "system_dlkm" -> "/$base"
-            else -> "/system"
-        }
-    }
-
-    /**
-     * Copy real plat/vendor file_contexts out of an extracted
-     * tree into the project as file_contexts.txt. Returns the
-     * source path inside the tree, or null if none found.
-     * Existing project file_contexts.txt is never overwritten.
-     */
-    fun saveRealFileContexts(projectDir: File, tree: File): String? {
-        val dest = File(projectDir, "file_contexts.txt")
-        if (dest.isFile) return "existing file_contexts.txt"
-        val candidates = listOf(
-            "etc/selinux/plat_file_contexts",
-            "etc/selinux/vendor_file_contexts",
-            "system/etc/selinux/plat_file_contexts",
-            "system/etc/selinux/vendor_file_contexts",
-            "etc/selinux/plat_file_contexts.cil",
-            "etc/selinux/vendor_file_contexts.cil"
-        )
-        for (rel in candidates) {
-            val f = File(tree, rel)
-            if (f.isFile && f.length() > 0) {
-                f.copyTo(dest, overwrite = false)
-                return rel
-            }
-        }
-        return null
-    }
-
-    /**
-     * Derive mount-prefixed fs_config / file_contexts for
-     * e2fsdroid + mkfs.erofs: their lookups use full paths
-     * including the mount point (/system/bin/...), while
-     * Kitchen's generated files are tree-relative (/bin/...).
-     * Real plat/vendor contexts already carry full paths and
-     * are passed unchanged ([prefixContexts] false).
-     */
-    fun mountPrefixedConfig(
-        lines: List<String>, mountPoint: String, isContexts: Boolean
-    ): List<String> {
-        if (mountPoint == "/") return lines
-        return lines.map { line ->
-            val t = line.trim()
-            if (t.isEmpty() || t.startsWith("#")) return@map line
-            val sp = t.indexOfFirst { it.isWhitespace() }
-            if (sp < 0) return@map line
-            val path = t.substring(0, sp)
-            val rest = t.substring(sp)
-            when {
-                path == mountPoint || path.startsWith("$mountPoint/") -> line
-                path == "/" -> mountPoint + rest
-                path.startsWith("/") -> mountPoint + path + rest
-                else -> "$mountPoint/$path$rest"
-            }
-        }
-    }
-
-    private fun extractTree(
-        src: File, kind: String, tree: File,
-        isCancelled: () -> Boolean,
-        onProgress: (String, Long, Long) -> Unit
-    ): Int {
-        var count = 0
-        // Native extract.erofs preserves modes/xattrs better when
-        // bundled; fall back to the Kotlin parser otherwise.
-        if (kind == "erofs" && KitchenNative.available("extract.erofs")) {
-            val r = KitchenNative.run(
-                "extract.erofs",
-                listOf("-i", src.absolutePath, "-o", tree.absolutePath, "-x", "-f", "-s"),
-                isCancelled = isCancelled
-            ) { line -> onProgress(line.take(60), 0, 0) }
-            if (r.exitCode == 0) {
-                return tree.walkTopDown().count { it.isFile }
-            }
-            // fall through to parser on failure
-        }
-        fun walkExt4(img: Ext4Image, inode: Long, dir: File) {
-            img.listDir(inode).forEach { entry ->
-                if (isCancelled()) throw IllegalStateException("cancelled")
-                val dest = File(dir, entry.name)
-                if (entry.isDir) {
-                    dest.mkdirs()
-                    walkExt4(img, entry.inode, dest)
-                } else {
-                    onProgress("Extracting ${entry.name}", entry.size, src.length())
-                    img.extract(entry.inode, dest)
-                    count++
-                }
-            }
-        }
-        fun walkErofs(img: ErofsImage, nid: Long, dir: File) {
-            img.listDir(nid).forEach { entry ->
-                if (isCancelled()) throw IllegalStateException("cancelled")
-                val dest = File(dir, entry.name)
-                if (entry.isDir) {
-                    dest.mkdirs()
-                    walkErofs(img, entry.inode, dest)
-                } else {
-                    onProgress("Extracting ${entry.name}", entry.size, src.length())
-                    img.extract(entry.inode, dest)
-                    count++
-                }
-            }
-        }
-        when (kind) {
             "ext4" -> {
                 val img = Ext4Image(src)
-                img.listDir().forEach { entry ->
-                    if (isCancelled()) throw IllegalStateException("cancelled")
-                    val dest = File(tree, entry.name)
-                    if (entry.isDir) {
-                        dest.mkdirs()
-                        walkExt4(img, entry.inode, dest)
-                    } else {
-                        onProgress("Extracting ${entry.name}", entry.size, src.length())
-                        img.extract(entry.inode, dest)
-                        count++
-                    }
-                }
+                img.listDir().forEach { handleExt4(img, it, tree, it.name) }
             }
             "erofs" -> {
                 val img = ErofsImage(src)
-                // root nid is private; listDir() default is root,
-                // so seed the walk from the default listing.
-                img.listDir().forEach { entry ->
-                    if (isCancelled()) throw IllegalStateException("cancelled")
-                    val dest = File(tree, entry.name)
-                    if (entry.isDir) {
-                        dest.mkdirs()
-                        walkErofs(img, entry.inode, dest)
-                    } else {
-                        img.extract(entry.inode, dest)
-                        count++
-                    }
-                }
+                img.listDir().forEach { handleErofs(img, it, tree, it.name) }
             }
         }
-        return count
+        return ExtractResult(count, symlinks, metadata)
+    }
+
+    data class TreeItem(
+        val file: File, val rel: String,
+        val isDirectory: Boolean, val isSymlink: Boolean
+    )
+
+    /** Scan tree without following symlinked dirs. */
+    fun scanTree(tree: File): List<TreeItem> {
+        val out = mutableListOf<TreeItem>()
+        fun walk(dir: File, prefix: String) {
+            dir.listFiles()?.sortedBy { it.name }?.forEach { f ->
+                val rel = if (prefix.isEmpty()) f.name
+                    else "$prefix/${f.name}"
+                val link = java.nio.file.Files
+                    .isSymbolicLink(f.toPath())
+                val isDir = !link && f.isDirectory
+                out += TreeItem(f, rel, isDir, link)
+                if (isDir) walk(f, rel)
+            }
+        }
+        if (tree.isDirectory) walk(tree, "")
+        return out
+    }
+
+    data class FsConfigReport(
+        val addedFsEntries: Int,
+        val addedContextEntries: Int,
+        val fromImageMetadata: Int,
+        val generatedEntries: Int,
+        val symlinks: Int
+    ) {
+        fun describe(contextsSource: String): String =
+            "fs_config: $fromImageMetadata entr(ies) from " +
+                "image uid/gid/mode metadata, " +
+                "$generatedEntries generated/guessed, " +
+                "$addedFsEntries added for files added " +
+                "after unpack; contexts: $contextsSource" +
+                if (addedContextEntries > 0)
+                    " (+$addedContextEntries generated " +
+                        "entr(ies) for new files)"
+                else ""
     }
 
     /**
-     * Generate fs_config.txt + file_contexts.txt for a tree.
-     * Existing files are preserved (never overwritten) so a
-     * hand-fixed config survives re-unpack; delete to regenerate.
-     * Modes: dirs 0755, bin/xbin executables 0755, files 0644.
-     * Contexts: Android system/vendor/product style defaults by
-     * top folder name, system_file fallback. This is a starting
-     * point like MIO's auto-fix, not a proof of correct labels.
+     * Generate/refresh fs_config.txt + file_contexts.txt
+     * by scanning the tree (V1.5.47): entries for files
+     * added after unpack are generated at repack, existing
+     * hand-edited entries are preserved (never overwritten,
+     * only missing paths appended), image uid/gid/mode
+     * metadata (tree-metadata.txt) beats guesses, and
+     * symlinks get symlink entries. Returns an honest
+     * report of what was real vs generated.
      */
-    fun writeFsConfigAndContexts(projectDir: File, tree: File) {
+    fun refreshFsConfigAndContexts(
+        projectDir: File, tree: File
+    ): FsConfigReport {
         val fsConfig = File(projectDir, "fs_config.txt")
         val contexts = File(projectDir, "file_contexts.txt")
-        if (fsConfig.isFile && contexts.isFile) return
+        val metadata = mutableMapOf<String, Triple<Long, Long, String>>()
+        File(projectDir, "tree-metadata.txt")
+            .takeIf { it.isFile }?.readLines()?.forEach { line ->
+                val parts = line.trim().split(Regex("\\s+"))
+                if (parts.size >= 4) {
+                    metadata[parts[0]] = Triple(
+                        parts[1].toLongOrNull() ?: 0,
+                        parts[2].toLongOrNull() ?: 0,
+                        parts[3]
+                    )
+                }
+            }
         val top = projectDir.name.lowercase()
         val baseContext = when {
             top.contains("vendor") -> "u:object_r:vendor_file:s0"
             top.contains("product") -> "u:object_r:product_file:s0"
             top.contains("odm") -> "u:object_r:vendor_file:s0"
-            top.contains("system_ext") -> "u:object_r:system_file:s0"
             else -> "u:object_r:system_file:s0"
         }
-        val fsLines = mutableListOf<String>()
-        val ctxLines = mutableListOf<String>()
-        fun rel(f: File): String =
-            f.relativeTo(tree).path.replace(File.separatorChar, '/')
-        fsLines += "/ 0 0 0755"
-        ctxLines += "/ $baseContext"
-        tree.walkTopDown().sortedBy { it.path }.forEach { f ->
-            if (f == tree) return@forEach
-            val r = rel(f)
-            val mode = when {
-                f.isDirectory -> "0755"
-                r.contains("/bin/") || r.startsWith("bin/") ||
-                    r.contains("/xbin/") || r.endsWith(".sh") -> "0755"
-                else -> "0644"
-            }
-            fsLines += "/$r 0 0 $mode"
-            val ctx = when {
-                r.startsWith("bin/") || r.contains("/bin/") ->
-                    "u:object_r:system_file:s0"
-                r.startsWith("lib") && r.endsWith(".so") ->
-                    "u:object_r:system_lib_file:s0"
-                r.startsWith("etc/") -> "u:object_r:system_file:s0"
-                r.startsWith("app/") || r.startsWith("priv-app/") ->
-                    "u:object_r:system_file:s0"
-                else -> baseContext
-            }
-            ctxLines += "/${Regex.escape(r)} $ctx"
+        fun guessedMode(item: TreeItem): String = when {
+            item.isSymlink -> "0777"
+            item.isDirectory -> "0755"
+            item.rel.contains("/bin/") ||
+                item.rel.startsWith("bin/") ||
+                item.rel.contains("/xbin/") ||
+                item.rel.endsWith(".sh") -> "0755"
+            else -> "0644"
         }
-        if (!fsConfig.isFile) fsConfig.writeText(fsLines.joinToString("\n") + "\n")
-        if (!contexts.isFile) contexts.writeText(ctxLines.joinToString("\n") + "\n")
+        fun guessedContext(rel: String): String = when {
+            rel.startsWith("bin/") || rel.contains("/bin/") ->
+                "u:object_r:system_file:s0"
+            rel.startsWith("lib") && rel.endsWith(".so") ->
+                "u:object_r:system_lib_file:s0"
+            else -> baseContext
+        }
+        val items = scanTree(tree)
+        // Existing entries: first token is the path.
+        fun existingPaths(f: File): MutableSet<String> {
+            if (!f.isFile) return mutableSetOf()
+            return f.readLines().mapNotNull { line ->
+                val t = line.trim()
+                if (t.isEmpty() || t.startsWith("#")) null
+                else t.split(Regex("\\s+")).firstOrNull()
+            }.toMutableSet()
+        }
+        val fsExisting = existingPaths(fsConfig)
+        val ctxExisting = existingPaths(contexts)
+        val fsNew = mutableListOf<String>()
+        val ctxNew = mutableListOf<String>()
+        var fromMeta = 0
+        var generated = 0
+        fun consider(path: String, rel: String?, item: TreeItem?) {
+            if (path !in fsExisting) {
+                val meta = metadata[path]
+                if (meta != null) {
+                    fsNew += "$path ${meta.first} ${meta.second} ${meta.third}"
+                    fromMeta++
+                } else {
+                    val mode = item?.let { guessedMode(it) } ?: "0755"
+                    fsNew += "$path 0 0 $mode"
+                    generated++
+                }
+                fsExisting += path
+            } else if (metadata.containsKey(path)) {
+                fromMeta++
+            }
+            val ctxPath = if (rel == null) "/" else
+                "/" + Regex.escape(rel)
+            // Real plat/vendor contexts are regex patterns;
+            // appending guessed explicit entries could
+            // override them, so new files rely on the real
+            // patterns matching (stated in the report).
+            val realPatterns = contexts.isFile &&
+                contexts.readText().contains("(/.*)?")
+            if (!realPatterns && ctxPath !in ctxExisting &&
+                (rel == null || "/$rel" !in ctxExisting)
+            ) {
+                ctxNew += "$ctxPath " +
+                    guessedContext(rel ?: "")
+                ctxExisting += ctxPath
+            }
+        }
+        consider("/", null, null)
+        items.forEach { consider("/${it.rel}", it.rel, it) }
+        val fsExisted = fsConfig.isFile
+        val ctxExisted = contexts.isFile
+        if (fsNew.isNotEmpty() || !fsExisted) {
+            val prior = if (fsExisted) fsConfig.readText() else ""
+            fsConfig.writeText(
+                prior + (if (prior.isNotEmpty() &&
+                    !prior.endsWith("\n")) "\n" else "") +
+                    fsNew.joinToString("\n") +
+                    if (fsNew.isNotEmpty()) "\n" else ""
+            )
+        }
+        if (ctxNew.isNotEmpty() || !ctxExisted) {
+            val prior = if (ctxExisted) contexts.readText() else ""
+            contexts.writeText(
+                prior + (if (prior.isNotEmpty() &&
+                    !prior.endsWith("\n")) "\n" else "") +
+                    ctxNew.joinToString("\n") +
+                    if (ctxNew.isNotEmpty()) "\n" else ""
+            )
+        }
+        return FsConfigReport(
+            addedFsEntries = if (fsExisted) fsNew.size else 0,
+            addedContextEntries = if (ctxExisted) ctxNew.size else 0,
+            fromImageMetadata = fromMeta,
+            generatedEntries = generated,
+            symlinks = items.count { it.isSymlink }
+        )
     }
 
-    /** Repack a Kitchen project folder into [dest]. */
+    /** Compat wrapper (KitchenScreen regenerate). */
+    fun writeFsConfigAndContexts(projectDir: File, tree: File) {
+        refreshFsConfigAndContexts(projectDir, tree)
+    }
+
+    // ---- super geometry encode/decode/lpmake args ----
+
+    fun encodeSuperGeometry(geo: SuperGeometry): String {
+        val sb = StringBuilder()
+        sb.appendLine("# Files Kitchen super geometry — captured from original super metadata")
+        sb.appendLine("metadata_max_size=${geo.metadataMaxSize}")
+        sb.appendLine("metadata_slots=${geo.metadataSlots}")
+        sb.appendLine("logical_block_size=${geo.logicalBlockSize}")
+        geo.devices.forEach {
+            sb.appendLine(
+                "device=${it.name}:${it.size}:${it.firstSector}:" +
+                    "${it.alignment}:${it.alignmentOffset}:${it.flags}"
+            )
+        }
+        geo.groups.forEach {
+            sb.appendLine("group=${it.name}:${it.maximumSize}:${it.flags}")
+        }
+        geo.partitions.forEach {
+            sb.appendLine(
+                "partition=${it.name}:${it.sizeBytes}:${it.group}:" +
+                    "${it.attributes}"
+            )
+        }
+        return sb.toString()
+    }
+
+    fun decodeSuperGeometry(text: String): SuperGeometry? {
+        var maxSize = 65536L; var slots = 2L; var block = 4096L
+        val devices = mutableListOf<SuperDevice>()
+        val groups = mutableListOf<SuperGroup>()
+        val partitions = mutableListOf<SuperPartition>()
+        text.lineSequence().forEach { line ->
+            val t = line.trim()
+            when {
+                t.startsWith("metadata_max_size=") ->
+                    maxSize = t.substringAfter('=').toLongOrNull() ?: maxSize
+                t.startsWith("metadata_slots=") ->
+                    slots = t.substringAfter('=').toLongOrNull() ?: slots
+                t.startsWith("logical_block_size=") ->
+                    block = t.substringAfter('=').toLongOrNull() ?: block
+                t.startsWith("device=") -> {
+                    val f = t.substringAfter('=').split(":")
+                    if (f.size >= 2) devices += SuperDevice(
+                        f[0], f[1].toLongOrNull() ?: 0,
+                        f.getOrNull(2)?.toLongOrNull() ?: 0,
+                        f.getOrNull(3)?.toLongOrNull() ?: 0,
+                        f.getOrNull(4)?.toLongOrNull() ?: 0,
+                        f.getOrNull(5)?.toLongOrNull() ?: 0
+                    )
+                }
+                t.startsWith("group=") -> {
+                    val f = t.substringAfter('=').split(":")
+                    if (f.isNotEmpty()) groups += SuperGroup(
+                        f[0], f.getOrNull(1)?.toLongOrNull() ?: 0,
+                        f.getOrNull(2)?.toLongOrNull() ?: 0
+                    )
+                }
+                t.startsWith("partition=") -> {
+                    val f = t.substringAfter('=').split(":")
+                    if (f.size >= 3) partitions += SuperPartition(
+                        f[0], f[1].toLongOrNull() ?: 0,
+                        emptyList(), f[2],
+                        f.getOrNull(3)?.toLongOrNull() ?: 0
+                    )
+                }
+            }
+        }
+        if (devices.isEmpty() || groups.isEmpty()) return null
+        return SuperGeometry(
+            maxSize, slots, block, devices, groups, partitions
+        )
+    }
+
+    data class SuperArgs(
+        val args: List<String>,
+        val preserved: Boolean,
+        val warnings: List<String>
+    )
+
+    /**
+     * lpmake args. With captured [geo], device size,
+     * groups (incl. A/B), metadata slots and partition
+     * attributes/sizes are preserved; without it the
+     * geometry is invented and the warning says so plainly.
+     */
+    fun superLpmakeArgs(
+        imgs: List<File>, geo: SuperGeometry?, dest: File
+    ): SuperArgs {
+        val warnings = mutableListOf<String>()
+        if (geo == null) {
+            val total = imgs.sumOf { alignUp(it.length(), 1048576) }
+            val args = mutableListOf(
+                "--metadata-size", "65536",
+                "--metadata-slots", "2",
+                "--device", "super:$total",
+                "--group", "group_a:$total"
+            )
+            imgs.forEach { img ->
+                val name = img.nameWithoutExtension
+                args += listOf(
+                    "--partition",
+                    "$name:readonly:${img.length()}:group_a",
+                    "--image", "$name=${img.absolutePath}"
+                )
+            }
+            args += listOf("--output", dest.absolutePath)
+            warnings += "WARNING: original super geometry " +
+                "unavailable — device size, groups and " +
+                "metadata slots were INVENTED (sum of " +
+                "partitions, one group_a, 2 slots) and are " +
+                "UNVERIFIED against the real super partition. " +
+                "Re-unpack the original super.img with this " +
+                "version to capture its geometry."
+            return SuperArgs(args, false, warnings)
+        }
+        val device = geo.devices.first()
+        val args = mutableListOf(
+            "--metadata-size", geo.metadataMaxSize.toString(),
+            "--metadata-slots", geo.metadataSlots.toString(),
+            "--device", "${device.name}:${device.size}"
+        )
+        geo.groups.forEach { g ->
+            // lpmake needs a size; original 0 = no max,
+            // use device size and say so.
+            val size = if (g.maximumSize > 0) g.maximumSize
+                else device.size
+            if (g.maximumSize == 0L) warnings +=
+                "Group ${g.name} had no maximum size; " +
+                    "lpmake given device size $size."
+            args += listOf("--group", "${g.name}:$size")
+        }
+        val byName = geo.partitions.associateBy { it.name }
+        val present = imgs.map { it.nameWithoutExtension }.toSet()
+        geo.partitions.filter { it.name !in present }
+            .forEach {
+                warnings += "Partition ${it.name} from " +
+                    "original geometry has no image in " +
+                    "parts/ and was omitted."
+            }
+        var totalUsed = 0L
+        imgs.forEach { img ->
+            val name = img.nameWithoutExtension
+            val orig = byName[name]
+            val group = orig?.group?.takeIf { g ->
+                geo.groups.any { it.name == g }
+            } ?: geo.groups.first().name.also {
+                warnings += "Partition $name was not in " +
+                    "original geometry; assigned to group " +
+                    "$it (unverified)."
+            }
+            val size = if (orig != null &&
+                orig.sizeBytes >= img.length()
+            ) orig.sizeBytes else img.length().also {
+                if (orig != null) warnings +=
+                    "Partition $name image (${img.length()}) " +
+                        "is larger than original size " +
+                        "${orig.sizeBytes}; metadata size grown."
+            }
+            totalUsed += alignUp(size, geo.logicalBlockSize)
+            val attrs = if (orig?.readonly == true ||
+                orig == null
+            ) "readonly" else "none"
+            args += listOf(
+                "--partition", "$name:$attrs:$size:$group",
+                "--image", "$name=${img.absolutePath}"
+            )
+        }
+        if (totalUsed > device.size) {
+            warnings += "WARNING: partitions total " +
+                "$totalUsed exceeds original device size " +
+                "${device.size}; lpmake/flashing may refuse."
+        }
+        args += listOf("--output", dest.absolutePath)
+        return SuperArgs(args, true, warnings)
+    }
+
+    /**
+     * Repack a Kitchen project folder into [dest].
+     * V1.5.47: written to a temp file and renamed only on
+     * success — failed/cancelled repack leaves no partial
+     * file with the final name.
+     */
     fun repack(
+        projectDir: File,
+        dest: File,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (String, Long, Long) -> Unit = { _, _, _ -> }
+    ): String = KitchenOutputs.writeAtomically(dest) { tmp ->
+        repackTo(projectDir, tmp, isCancelled, onProgress)
+            .replace(tmp.absolutePath, dest.absolutePath)
+            .replace(tmp.name, dest.name)
+    }
+
+    private fun repackTo(
         projectDir: File,
         dest: File,
         isCancelled: () -> Boolean = { false },
@@ -650,43 +817,85 @@ object Kitchen {
                 val ramdisk = File(partsDir, "ramdisk.img").takeIf { it.isFile }
                 onProgress("Repacking boot", 0, original.length())
                 val tmp = File(projectDir, "boot-unsigned.img")
+                    .apply { delete() }
                 val (before, _) = repackBoot(original, tmp, kernel, ramdisk)
                 checkCancel()
                 // avbtool add_hash_footer, SHA256_RSA2048 with
                 // the AOSP test key, at the original partition
                 // size when the original carried a footer.
-                val partName = project.manifest["partition_name"]
-                    ?.ifBlank { null } ?: partitionNameOf(original)
-                val origPartSize = project.manifest["partition_size"]
-                    ?.toLongOrNull() ?: original.length()
-                val hadFooter = project.manifest["avb_footer"] == "true" ||
-                    AvbTool.parseFooter(original) != null
-                val minSize = alignUp(
-                    tmp.length() + AvbTool.MAX_VBMETA_SIZE +
-                        AvbTool.MAX_FOOTER_SIZE, AvbTool.BLOCK
+                val (partName, nameWarn) =
+                    AvbTool.descriptorName("boot", File(
+                        project.sourceName
+                    ))
+                val manifestName = project.manifest["partition_name"]
+                val useName = manifestName?.ifBlank { null }
+                    ?: partName
+                val confirmed = project.manifest["partition_size"]
+                    ?.toLongOrNull()
+                val resolved = AvbTool.resolvePartitionSize(
+                    original, confirmed, tmp.length()
                 )
-                val partSize = if (hadFooter) {
-                    alignUp(maxOf(origPartSize, minSize), AvbTool.BLOCK)
-                } else minSize
+                val partSize = resolved.size
                 onProgress("Signing boot (avbtool add_hash_footer)", 0, partSize)
                 val footer = AvbTool.addHashFooter(
-                    tmp, dest, partName, partSize
+                    tmp, dest, useName, partSize
                 )
                 tmp.delete()
                 val after = sha256Hex(dest)
-                val verify = AvbTool.verifyHashFooter(dest)
+                val verify = AvbTool.verifyHashFooter(dest, partSize)
                 "Boot repacked + AVB re-signed (${dest.length()} bytes, " +
-                    "partition $partName, original data " +
+                    "partition $useName, partition size " +
+                    "$partSize from ${resolved.source}, " +
+                    "original data " +
                     "${footer.originalImageSize} bytes). " +
                     "SHA-256 before ${before.take(12)}… after ${after.take(12)}…. " +
                     "$verify. " +
-                    "WARNING: signed with the AOSP test key — this only " +
+                    listOfNotNull(nameWarn, resolved.warning)
+                        .joinToString(" ") +
+                    " WARNING: signed with the AOSP test key — this only " +
                     "boots with vbmeta verification disabled (flags 3) " +
                     "or an unlocked bootloader. It is not an OEM signature."
             }
             "vendor_boot" -> {
-                repackVendorBoot(projectDir, dest)
-                "vendor_boot repacked (${dest.length()} bytes) from parts/."
+                val unsigned = File(projectDir, "vendor-unsigned.img")
+                    .apply { delete() }
+                repackVendorBoot(projectDir, unsigned)
+                val original = File(partsDir, "original.img")
+                val hadFooter =
+                    project.manifest["avb_footer"] == "true" ||
+                        AvbTool.parseFooter(original) != null
+                if (hadFooter) {
+                    val resolved = AvbTool.resolvePartitionSize(
+                        original,
+                        project.manifest["partition_size"]
+                            ?.toLongOrNull(),
+                        unsigned.length()
+                    )
+                    AvbTool.addHashFooter(
+                        unsigned, dest, "vendor_boot",
+                        resolved.size
+                    )
+                    unsigned.delete()
+                    val verify = AvbTool.verifyHashFooter(
+                        dest, resolved.size
+                    )
+                    "vendor_boot repacked + AVB re-signed " +
+                        "(${dest.length()} bytes, partition " +
+                        "vendor_boot, size ${resolved.size} " +
+                        "from ${resolved.source}). $verify. " +
+                        (resolved.warning?.plus(" ") ?: "") +
+                        "WARNING: AOSP test key — only boots " +
+                        "with vbmeta flags 3 or unlocked " +
+                        "bootloader."
+                } else {
+                    unsigned.copyTo(dest, overwrite = true)
+                    unsigned.delete()
+                    "vendor_boot repacked (${dest.length()} " +
+                        "bytes) from parts/. WARNING: " +
+                        "original had no AVB footer, so none " +
+                        "was added — if your device expects " +
+                        "one, this image is unsigned."
+                }
             }
             "dtbo" -> {
                 val entries = partsDir.listFiles()
@@ -696,8 +905,69 @@ object Kitchen {
                             .toIntOrNull() ?: 0
                     } ?: emptyList()
                 require(entries.isNotEmpty()) { "no dtbo_N.dtb entries in parts/" }
-                buildDtbo(entries, dest)
-                "DTBO repacked: ${entries.size} entries, ${dest.length()} bytes."
+                val savedMetas = readDtboEntryMetas(projectDir)
+                val metas = entries.map { entry ->
+                    val idx = entry.name.removePrefix("dtbo_")
+                        .removeSuffix(".dtb").toIntOrNull() ?: -1
+                    savedMetas[idx]
+                }
+                val addedCount = metas.count { it == null }
+                val pageSize = project.manifest["page_size"]
+                    ?.toLongOrNull()?.takeIf { it > 0 } ?: 4096
+                val version = project.manifest["dtbo_version"]
+                    ?.toLongOrNull() ?: 0
+                val unsigned = File(projectDir, "dtbo-unsigned.img")
+                    .apply { delete() }
+                buildDtbo(
+                    entries, unsigned, pageSize,
+                    metas.map {
+                        it ?: DtboEntryMeta(0, 0, listOf(0, 0, 0, 0))
+                    }, version
+                )
+                val original = File(partsDir, "original.img")
+                val hadFooter =
+                    project.manifest["avb_footer"] == "true" ||
+                        (original.isFile &&
+                            AvbTool.parseFooter(original) != null)
+                val metaNote = "Entry id/rev/custom preserved " +
+                    "for ${metas.size - addedCount} entr(ies)" +
+                    if (addedCount > 0)
+                        "; $addedCount added entr(ies) got " +
+                            "id/rev/custom 0 (edit " +
+                            "dtbo-entries.txt to set them)."
+                    else "."
+                if (hadFooter) {
+                    val resolved = AvbTool.resolvePartitionSize(
+                        original.takeIf { it.isFile },
+                        project.manifest["partition_size"]
+                            ?.toLongOrNull(),
+                        unsigned.length()
+                    )
+                    AvbTool.addHashFooter(
+                        unsigned, dest, "dtbo", resolved.size
+                    )
+                    unsigned.delete()
+                    val verify = AvbTool.verifyHashFooter(
+                        dest, resolved.size
+                    )
+                    "DTBO repacked + AVB re-signed: " +
+                        "${entries.size} entries, " +
+                        "${dest.length()} bytes, partition " +
+                        "dtbo size ${resolved.size} from " +
+                        "${resolved.source}. $metaNote $verify. " +
+                        (resolved.warning?.plus(" ") ?: "") +
+                        "WARNING: AOSP test key — only boots " +
+                        "with vbmeta flags 3 or unlocked " +
+                        "bootloader."
+                } else {
+                    unsigned.copyTo(dest, overwrite = true)
+                    unsigned.delete()
+                    "DTBO repacked: ${entries.size} entries, " +
+                        "${dest.length()} bytes. $metaNote " +
+                        "WARNING: original had no AVB footer, " +
+                        "so none was added — if your device " +
+                        "expects one, this image is unsigned."
+                }
             }
             "dtb" -> {
                 val dtb = File(partsDir, "dtb.dtb")
@@ -744,9 +1014,11 @@ object Kitchen {
             "ext4" -> {
                 val tree = File(projectDir, "tree")
                 require(tree.isDirectory) { "tree/ missing — re-unpack first" }
-                writeFsConfigAndContexts(projectDir, tree)
-                val treeBytes = tree.walkTopDown().filter { it.isFile }
-                    .sumOf { it.length() }
+                val fsReport =
+                    refreshFsConfigAndContexts(projectDir, tree)
+                val treeBytes = scanTree(tree)
+                    .filter { !it.isDirectory && !it.isSymlink }
+                    .sumOf { it.file.length() }
                 val origSize = project.manifest["source_size"]
                     ?.toLongOrNull() ?: 0L
                 val sizeBytes = maxOf(
@@ -813,15 +1085,21 @@ object Kitchen {
                     isCancelled = isCancelled
                 ) { onProgress(it.take(60), 0, sizeBytes) }
                 "ext4 repacked with mke2fs + e2fsdroid (${dest.length()} bytes, " +
-                    "label $label, mount $mount). SELinux contexts from " +
-                    (if (realContexts) "the image's own file_contexts"
-                    else "generated file_contexts.txt") +
-                    " and fs_config permissions applied by e2fsdroid."
+                    "label $label, mount $mount). " +
+                    fsReport.describe(
+                        if (realContexts)
+                            "real contexts from the image " +
+                                "(${project.manifest["contexts_source"]})"
+                        else "GENERATED/guessed contexts " +
+                            "(not real SELinux labels)"
+                    ) + ". ${fsReport.symlinks} symlink(s) " +
+                    "in tree kept as symlinks."
             }
             "erofs" -> {
                 val tree = File(projectDir, "tree")
                 require(tree.isDirectory) { "tree/ missing — re-unpack first" }
-                writeFsConfigAndContexts(projectDir, tree)
+                val fsReport =
+                    refreshFsConfigAndContexts(projectDir, tree)
                 val mount = project.manifest["mount_point"]
                     ?.ifBlank { null } ?: "/"
                 val realContexts =
@@ -855,7 +1133,15 @@ object Kitchen {
                     "mkfs.erofs", args, isCancelled = isCancelled
                 ) { onProgress(it.take(60), 0, 0) }
                 "EROFS repacked with mkfs.erofs (${dest.length()} bytes, " +
-                    "mount-point $useMount), fs_config + file_contexts applied."
+                    "mount-point $useMount). " +
+                    fsReport.describe(
+                        if (realContexts)
+                            "real contexts from the image " +
+                                "(${project.manifest["contexts_source"]})"
+                        else "GENERATED/guessed contexts " +
+                            "(not real SELinux labels)"
+                    ) + ". ${fsReport.symlinks} symlink(s) " +
+                    "in tree kept as symlinks."
             }
             "payload" -> throw IllegalStateException(
                 "payload.bin repack is not wired yet — unpack/edit the partition images, " +
@@ -943,8 +1229,46 @@ object Kitchen {
         }
     }
 
-    /** Build a dtbo image (AOSP mkdtboimg layout, big-endian). */
-    fun buildDtbo(entries: List<File>, dest: File, pageSize: Long = 4096) {
+    fun readDtboEntryMetas(
+        projectDir: File
+    ): Map<Int, DtboEntryMeta> {
+        val f = File(projectDir, "dtbo-entries.txt")
+        if (!f.isFile) return emptyMap()
+        return f.readLines().mapNotNull { line ->
+            val parts = line.trim().split(Regex("\\s+"))
+            val idx = parts.firstOrNull()?.toIntOrNull()
+                ?: return@mapNotNull null
+            fun field(name: String): String? = parts
+                .firstOrNull { it.startsWith("$name=") }
+                ?.substringAfter('=')
+            idx to DtboEntryMeta(
+                id = field("id")?.toLongOrNull() ?: 0,
+                rev = field("rev")?.toLongOrNull() ?: 0,
+                custom = field("custom")?.split(",")
+                    ?.map { it.toLongOrNull() ?: 0 }
+                    ?: listOf(0, 0, 0, 0)
+            )
+        }.toMap()
+    }
+
+    /**
+     * Build a dtbo image (AOSP mkdtboimg layout,
+     * big-endian), preserving entry id/rev/custom and
+     * header version when [metas]/[version] are given.
+     */
+    fun buildDtbo(
+        entries: List<File>, dest: File, pageSize: Long = 4096,
+        metas: List<DtboEntryMeta> = emptyList(),
+        version: Long = 0
+    ) = KitchenOutputs.writeAtomically(dest) { tmp ->
+        buildDtboTo(entries, tmp, pageSize, metas, version)
+    }
+
+    private fun buildDtboTo(
+        entries: List<File>, dest: File, pageSize: Long = 4096,
+        metas: List<DtboEntryMeta> = emptyList(),
+        version: Long = 0
+    ) {
         val headerSize = 32L
         val entrySize = 32L
         val entriesOff = headerSize
@@ -970,12 +1294,20 @@ object Kitchen {
             be32(header, 16, entries.size.toLong())
             be32(header, 20, entriesOff)
             be32(header, 24, pageSize)
-            be32(header, 28, 0)
+            be32(header, 28, version)
             entries.forEachIndexed { i, f ->
                 val e = (entriesOff + i * entrySize).toInt()
                 be32(header, e, f.length())
                 be32(header, e + 4, offsets[i])
-                // id/rev/custom left 0
+                val meta = metas.getOrNull(i)
+                be32(header, e + 8, meta?.id ?: 0)
+                be32(header, e + 12, meta?.rev ?: 0)
+                for (c in 0 until 4) {
+                    be32(
+                        header, e + 16 + c * 4,
+                        meta?.custom?.getOrNull(c) ?: 0
+                    )
+                }
             }
             out.write(header)
             var written = header.size.toLong()

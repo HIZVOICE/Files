@@ -635,6 +635,14 @@ private fun emptyPart() =
 fun repackBoot(
     src: File, dest: File,
     newKernel: File?, newRamdisk: File?
+): Pair<String, String> =
+    KitchenOutputs.writeAtomically(dest) { tmp ->
+        repackBootTo(src, tmp, newKernel, newRamdisk)
+    }
+
+private fun repackBootTo(
+    src: File, dest: File,
+    newKernel: File?, newRamdisk: File?
 ): Pair<String, String> {
     // V1.5.4: parts stream file→file / range→file; kernel and
     // ramdisk are never held as byte arrays (TWRP-size images).
@@ -804,6 +812,50 @@ fun vendorBootInfo(file: File): Pair<List<InfoLine>, List<BootPart>> {
 }
 
 // ----------------------------------------------------------------- dtbo
+
+/** One dtbo entry's preserved header fields (V1.5.47). */
+data class DtboEntryMeta(
+    val id: Long, val rev: Long, val custom: List<Long>
+)
+
+fun dtboEntryMetas(file: File): List<DtboEntryMeta> {
+    val head = readAt(file, 0, 4096)
+    fun be32(o: Int): Long =
+        ((head[o].toInt() and 0xFF).toLong() shl 24) or
+            ((head[o + 1].toInt() and 0xFF).toLong() shl 16) or
+            ((head[o + 2].toInt() and 0xFF).toLong() shl 8) or
+            (head[o + 3].toInt() and 0xFF).toLong()
+    val entrySize = be32(12); val count = be32(16).toInt()
+    val entriesOff = be32(20)
+    val table = readAt(
+        file, entriesOff,
+        (entrySize * count).toInt().coerceAtMost(1 shl 20)
+    )
+    fun tbe(o: Int): Long =
+        ((table[o].toInt() and 0xFF).toLong() shl 24) or
+            ((table[o + 1].toInt() and 0xFF).toLong() shl 16) or
+            ((table[o + 2].toInt() and 0xFF).toLong() shl 8) or
+            (table[o + 3].toInt() and 0xFF).toLong()
+    return (0 until count).mapNotNull { i ->
+        val e = (i * entrySize).toInt()
+        if (e + 32 > table.size) null
+        else DtboEntryMeta(
+            id = tbe(e + 8), rev = tbe(e + 12),
+            custom = (0 until 4).map { tbe(e + 16 + it * 4) }
+        )
+    }
+}
+
+fun dtboHeaderFields(file: File): Triple<Long, Long, Long> {
+    // pageSize, version, totalSize
+    val head = readAt(file, 0, 32)
+    fun be32(o: Int): Long =
+        ((head[o].toInt() and 0xFF).toLong() shl 24) or
+            ((head[o + 1].toInt() and 0xFF).toLong() shl 16) or
+            ((head[o + 2].toInt() and 0xFF).toLong() shl 8) or
+            (head[o + 3].toInt() and 0xFF).toLong()
+    return Triple(be32(24), be32(28), be32(4))
+}
 
 fun dtboInfo(file: File): Pair<List<InfoLine>, List<BootPart>> {
     val head = readAt(file, 0, 4096)
@@ -993,12 +1045,36 @@ fun vbmetaInfo(file: File): List<InfoLine> {
 data class SuperPartition(
     val name: String, val sizeBytes: Long,
     val extents: List<Pair<Long, Long>>, // sector offset, sectors
-    val group: String
+    val group: String,
+    val attributes: Long = 0
+) {
+    val readonly: Boolean get() = attributes and 1L != 0L
+}
+
+data class SuperGroup(
+    val name: String, val maximumSize: Long, val flags: Long = 0
+)
+
+data class SuperDevice(
+    val name: String, val size: Long,
+    val firstSector: Long = 0, val alignment: Long = 0,
+    val alignmentOffset: Long = 0, val flags: Long = 0
+)
+
+/** Original super geometry captured at unpack (V1.5.47). */
+data class SuperGeometry(
+    val metadataMaxSize: Long,
+    val metadataSlots: Long,
+    val logicalBlockSize: Long,
+    val devices: List<SuperDevice>,
+    val groups: List<SuperGroup>,
+    val partitions: List<SuperPartition>
 )
 
 data class SuperInfo(
     val lines: List<InfoLine>,
-    val partitions: List<SuperPartition>
+    val partitions: List<SuperPartition>,
+    val geometry: SuperGeometry? = null
 )
 
 fun parseSuper(file: File): SuperInfo {
@@ -1028,13 +1104,27 @@ fun parseSuper(file: File): SuperInfo {
         val e = extOff + i * extEntry
         Extent(tables.u64(e), tables.u32(e + 8), tables.u64(e + 12))
     }
-    val groups = (0 until grpNum).map { i ->
+    val groupObjs = (0 until grpNum).map { i ->
         val e = grpOff + i * grpEntry
-        tables.str(e, 36) to tables.u64(e + 40)
+        SuperGroup(
+            tables.str(e, 36), tables.u64(e + 40),
+            tables.u32(e + 36)
+        )
     }
-    val devices = (0 until devNum).map { i ->
+    val groups = groupObjs.map { it.name to it.maximumSize }
+    val deviceObjs = (0 until devNum).map { i ->
         val e = devOff + i * devEntry
-        Triple(tables.str(e + 24, 36), tables.u64(e + 16), tables.u64(e))
+        SuperDevice(
+            name = tables.str(e + 24, 36),
+            size = tables.u64(e + 16),
+            firstSector = tables.u64(e),
+            alignment = tables.u32(e + 8),
+            alignmentOffset = tables.u32(e + 12),
+            flags = if (devEntry >= 64) tables.u32(e + 60) else 0
+        )
+    }
+    val devices = deviceObjs.map {
+        Triple(it.name, it.size, it.firstSector)
     }
     val partitions = (0 until partNum).map { i ->
         val e = partOff + i * partEntry
@@ -1050,7 +1140,8 @@ fun parseSuper(file: File): SuperInfo {
             name = name,
             sizeBytes = exts.sumOf { it.second } * 512,
             extents = exts,
-            group = groups.getOrNull(groupIdx)?.first ?: "?"
+            group = groups.getOrNull(groupIdx)?.first ?: "?",
+            attributes = tables.u32(e + 36)
         )
     }
     val lines = mutableListOf(
@@ -1066,10 +1157,26 @@ fun parseSuper(file: File): SuperInfo {
     partitions.forEach {
         lines += InfoLine("Partition ${it.name}", "${it.sizeBytes} bytes, group ${it.group}")
     }
-    return SuperInfo(lines, partitions)
+    return SuperInfo(
+        lines, partitions,
+        SuperGeometry(
+            metadataMaxSize = metadataMax,
+            metadataSlots = slotCount,
+            logicalBlockSize = logicalBlock,
+            devices = deviceObjs,
+            groups = groupObjs,
+            partitions = partitions
+        )
+    )
 }
 
 fun extractSuperPartition(src: File, partition: SuperPartition, dest: File) {
+    KitchenOutputs.writeAtomically(dest) { tmp ->
+        extractSuperPartitionTo(src, partition, tmp)
+    }
+}
+
+private fun extractSuperPartitionTo(src: File, partition: SuperPartition, dest: File) {
     dest.parentFile?.mkdirs()
     dest.outputStream().use { out ->
         RandomAccessFile(src, "r").use { raf ->
@@ -1105,17 +1212,49 @@ fun sparseInfo(file: File): List<InfoLine> {
     )
 }
 
-fun sparseToRaw(src: File, dest: File) {
+data class SparseResult(
+    val expandedSize: Long,
+    val crcPresent: Boolean,
+    val crcVerified: Boolean
+)
+
+/**
+ * Sparse -> raw with size + CRC32 verification (V1.5.47):
+ * chunk blocks must sum to the header total, RAW chunk
+ * data must match its block count, expanded size must
+ * equal total_blocks*block_size, and a CRC32 chunk (or
+ * nonzero header checksum) must match the expanded data.
+ * Mismatch fails and leaves no partial output.
+ */
+fun sparseToRaw(src: File, dest: File): SparseResult =
+    KitchenOutputs.writeAtomically(dest) { tmp ->
+        sparseToRawTo(src, tmp)
+    }
+
+private fun sparseToRawTo(src: File, dest: File): SparseResult {
+    var crcPresent = false
+    var crcVerified = false
+    var expanded = 0L
     RandomAccessFile(src, "r").use { raf ->
         val head = ByteArray(28); raf.readFully(head)
         val le = Le(head)
         require(le.u32(0) == 0xED26FF3AL) { "not sparse" }
         val fileHdr = le.u16(8); val chunkHdr = le.u16(10)
-        val blk = le.u32(12); val totalChunks = le.u32(20)
+        val blk = le.u32(12); val totalBlocks = le.u32(16)
+        val totalChunks = le.u32(20)
+        val headerChecksum = le.u32(24)
         require(blk in 512..(1L shl 20)) { "implausible sparse block size $blk" }
+        require(chunkHdr >= 12) { "implausible sparse chunk header $chunkHdr" }
         raf.seek(fileHdr.toLong())
         dest.parentFile?.mkdirs()
+        val crc = java.util.zip.CRC32()
+        var blocksSeen = 0L
         dest.outputStream().use { out ->
+            fun writeChecked(bytes: ByteArray, off: Int, len: Int) {
+                out.write(bytes, off, len)
+                crc.update(bytes, off, len)
+                expanded += len
+            }
             val buf = ByteArray(1 shl 20)
             repeat(totalChunks.toInt()) {
                 val ch = ByteArray(chunkHdr); raf.readFully(ch)
@@ -1123,33 +1262,93 @@ fun sparseToRaw(src: File, dest: File) {
                 val type = cle.u16(0); val chunkBlks = cle.u32(4)
                 val totalSz = cle.u32(8)
                 val dataSize = totalSz - chunkHdr
+                require(dataSize >= 0) { "sparse chunk size underflow" }
                 when (type) {
                     0xCAC1 -> { // RAW
+                        require(dataSize == chunkBlks * blk) {
+                            "sparse RAW chunk data $dataSize != " +
+                                "${chunkBlks} blocks x $blk"
+                        }
                         var left = dataSize
                         while (left > 0) {
-                            val n = raf.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
-                            if (n < 0) break
-                            out.write(buf, 0, n); left -= n
+                            val n = raf.read(
+                                buf, 0,
+                                minOf(buf.size.toLong(), left).toInt()
+                            )
+                            require(n > 0) { "sparse RAW chunk truncated" }
+                            writeChecked(buf, 0, n); left -= n
                         }
+                        blocksSeen += chunkBlks
                     }
                     0xCAC2 -> { // FILL
+                        require(dataSize == 4L) {
+                            "sparse FILL chunk data $dataSize != 4"
+                        }
                         val fill = ByteArray(4); raf.readFully(fill)
                         val block = ByteArray(blk.toInt()) { fill[it % 4] }
-                        repeat(chunkBlks.toInt()) { out.write(block) }
+                        repeat(chunkBlks.toInt()) {
+                            writeChecked(block, 0, block.size)
+                        }
+                        blocksSeen += chunkBlks
                     }
                     0xCAC3 -> { // DONT_CARE -> zeros
+                        require(dataSize == 0L) {
+                            "sparse DONT_CARE chunk carries data"
+                        }
                         val zeros = ByteArray(blk.toInt())
-                        repeat(chunkBlks.toInt()) { out.write(zeros) }
+                        repeat(chunkBlks.toInt()) {
+                            writeChecked(zeros, 0, zeros.size)
+                        }
+                        blocksSeen += chunkBlks
                     }
-                    0xCAC4 -> raf.seek(raf.filePointer + dataSize) // CRC32
-                    else -> throw IllegalStateException("unknown sparse chunk 0x${type.toString(16)}")
+                    0xCAC4 -> { // CRC32 of expanded data so far
+                        require(dataSize == 4L) {
+                            "sparse CRC chunk data $dataSize != 4"
+                        }
+                        val raw = ByteArray(4); raf.readFully(raw)
+                        val stored = Le(raw).u32(0)
+                        crcPresent = true
+                        require(stored == crc.value) {
+                            "sparse CRC32 mismatch: stored " +
+                                "0x${stored.toString(16)}, expanded " +
+                                "data 0x${crc.value.toString(16)}"
+                        }
+                        crcVerified = true
+                    }
+                    else -> throw IllegalStateException(
+                        "unknown sparse chunk 0x${type.toString(16)}"
+                    )
                 }
             }
         }
+        require(blocksSeen == totalBlocks) {
+            "sparse chunk blocks $blocksSeen != header " +
+                "total blocks $totalBlocks"
+        }
+        require(expanded == totalBlocks * blk) {
+            "sparse expanded size $expanded != " +
+                "${totalBlocks} blocks x $blk"
+        }
+        if (headerChecksum != 0L) {
+            crcPresent = true
+            require(headerChecksum == crc.value) {
+                "sparse header checksum mismatch: stored " +
+                    "0x${headerChecksum.toString(16)}, expanded " +
+                    "0x${crc.value.toString(16)}"
+            }
+            crcVerified = true
+        }
     }
+    return SparseResult(expanded, crcPresent, crcVerified)
 }
 
 fun rawToSparse(src: File, dest: File, blockSize: Int = 4096) {
+    KitchenOutputs.writeAtomically(dest) { tmp ->
+        rawToSparseTo(src, tmp, blockSize)
+    }
+}
+
+private fun rawToSparseTo(src: File, dest: File, blockSize: Int = 4096) {
     val totalBlocks = alignUp(src.length(), blockSize.toLong()) / blockSize
     // First pass: classify blocks (zero -> DONT_CARE runs).
     data class Chunk(val type: Int, val blocks: Long, val startBlock: Long)
@@ -1209,7 +1408,15 @@ fun rawToSparse(src: File, dest: File, blockSize: Int = 4096) {
 
 // ----------------------------------------------------------------- ext4
 
-data class FsEntry(val name: String, val isDir: Boolean, val size: Long, val inode: Long)
+data class FsEntry(
+    val name: String, val isDir: Boolean, val size: Long,
+    val inode: Long,
+    val mode: Int = 0, val uid: Long = 0, val gid: Long = 0,
+    val symlinkTarget: String? = null
+) {
+    val isSymlink: Boolean
+        get() = symlinkTarget != null || (mode and 0xF000) == 0xA000
+}
 
 class Ext4Image(private val file: File) {
     private val sb = Le(readAt(file, 1024, 1024))
@@ -1365,7 +1572,32 @@ class Ext4Image(private val file: File) {
                     val isDir = type == 2 || (mode and 0xF000) == 0x4000
                     val size = cle.u32(4) or
                         ((if (inodeSize > 108) cle.u32(108) else 0) shl 32)
-                    result += FsEntry(name, isDir, if (isDir) 0 else size, ino)
+                    val uid = cle.u16(2).toLong() or
+                        (if (inodeSize > 122) cle.u16(120).toLong() shl 16 else 0)
+                    val gid = cle.u16(24).toLong() or
+                        (if (inodeSize > 122) cle.u16(122).toLong() shl 16 else 0)
+                    val linkTarget = if ((mode and 0xF000) == 0xA000) {
+                        // Fast symlink: target in i_block;
+                        // slow symlink: data blocks.
+                        val rawTarget = if (size < 60 &&
+                            cle.u32(32) and 0x80000 == 0L &&
+                            cle.u32(28) == 0L
+                        ) {
+                            childRaw.copyOfRange(
+                                40, 40 + size.toInt().coerceAtMost(60)
+                            )
+                        } else {
+                            inodeData(ino, size.coerceAtMost(4096))
+                        }
+                        String(rawTarget, Charsets.UTF_8)
+                            .trimEnd('\u0000')
+                    } else null
+                    result += FsEntry(
+                        name, isDir && linkTarget == null,
+                        if (isDir) 0 else size, ino,
+                        mode = mode, uid = uid, gid = gid,
+                        symlinkTarget = linkTarget
+                    )
                 }
             }
             pos += recLen
@@ -1400,7 +1632,8 @@ class ErofsImage(private val file: File) {
 
     private data class Inode(
         val mode: Int, val size: Long, val layout: Int,
-        val raw: ByteArray, val dataOffset: Long, val extended: Boolean
+        val raw: ByteArray, val dataOffset: Long, val extended: Boolean,
+        val uid: Long = 0, val gid: Long = 0
     )
 
     private fun inode(nid: Long): Inode {
@@ -1423,7 +1656,15 @@ class ErofsImage(private val file: File) {
         val xattrCount = le.u16(2)
         val headerSize = if (extended) 64 else 32
         val xattrSize = if (xattrCount > 0) 12 + (xattrCount - 1) * 4 else 0
-        return Inode(mode, size, layout, raw, offset + headerSize + xattrSize, extended)
+        // Compact inode: i_uid/i_gid u16 at 24/26.
+        // Extended: u32 uid/gid after i_ino (28/32 in the
+        // 64-byte form this parser already assumes).
+        val uid = if (extended) le.u32(28) else le.u16(24).toLong()
+        val gid = if (extended) le.u32(32) else le.u16(26).toLong()
+        return Inode(
+            mode, size, layout, raw,
+            offset + headerSize + xattrSize, extended, uid, gid
+        )
     }
 
     /** Capped in-memory read (directory listing); see [writeInodeData]. */
@@ -1484,9 +1725,24 @@ class ErofsImage(private val file: File) {
                 val name = String(data.b, nameStart, end - nameStart, Charsets.UTF_8)
                 if (name == "." || name == ".." || name.isEmpty()) continue
                 val child = inode(childNid)
+                val linkTarget =
+                    if ((child.mode and 0xF000) == 0xA000) {
+                        runCatching {
+                            String(
+                                inodeData(
+                                    childNid,
+                                    child.size.coerceAtMost(4096)
+                                ), Charsets.UTF_8
+                            ).trimEnd('\u0000')
+                        }.getOrNull()
+                    } else null
                 result += FsEntry(
-                    name, type == 2 || (child.mode and 0xF000) == 0x4000,
-                    if (type == 2) 0 else child.size, childNid
+                    name,
+                    (type == 2 || (child.mode and 0xF000) == 0x4000) &&
+                        linkTarget == null,
+                    if (type == 2) 0 else child.size, childNid,
+                    mode = child.mode, uid = child.uid,
+                    gid = child.gid, symlinkTarget = linkTarget
                 )
             }
             pos = blockStart + blockSize.toInt()

@@ -18,11 +18,11 @@ all from one app with its own word-and-pill interface.
 
 ## Download
 
-**Latest release: V1.5.45**
+**Latest release: V1.5.47**
 
-- Direct APK: https://github.com/HIZVOICE/Files/releases/download/v1.5.45/Files-V1.5.45.apk
+- Direct APK: https://github.com/HIZVOICE/Files/releases/download/v1.5.47/Files-V1.5.47.apk
 - All releases: https://github.com/HIZVOICE/Files/releases
-- SHA-256: see the V1.5.45 release notes
+- SHA-256: see the V1.5.47 release notes
 - Package: `com.hizvoice.filemanger`
 
 Download the APK, allow "install unknown apps" for your browser or file
@@ -157,7 +157,21 @@ root browser, permission/SELinux editing, remount and the root terminal.
   with contexts, boot repack + AVB test-key sign, vbmeta disable
   verification, payload extract, sparse ↔ raw — acting on that file
   directly. Honest limits are shown in-app (payload repack, vbmeta
-  descriptor editing and flash-to-partition not wired yet)
+  descriptor editing and flash-to-partition not wired yet).
+  V1.5.47 Kitchen safety: projects keyed by full source identity
+  (canonical path+size+mtime, no stale same-name reuse, re-unpack
+  cleans instead of merging), boot/vendor_boot/dtbo AVB footer at
+  the confirmed/captured partition size or a warned explicit
+  default (never silently file size) with descriptor name from
+  image type, super geometry captured at unpack and preserved at
+  repack (invented geometry warned plainly), ext4/EROFS
+  uid/gid/modes/symlinks saved and fs_config entries generated
+  for files added after unpack with real-vs-generated contexts
+  labelled in every result, unique outputs written
+  temp-then-rename (no partial final file on failure/cancel),
+  boot Repack+AVB sign uses edited project parts, dtbo entry
+  id/rev/custom preserved, sparse conversion verifies size+CRC32,
+  and the Recent selection Dev pill works
 - **.sh flashing runner** (V1.5.46): tap a ROM `flash-all.sh` (or ⋮ →
   Run script) for a command preview with flashing/destructive lines
   highlighted and a fastboot/adb device check, then confirm to run

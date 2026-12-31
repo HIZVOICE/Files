@@ -114,8 +114,14 @@ fun KitchenScreen(onBack: () -> Unit) {
         ) {
             Text(
                 "Unpack a ROM image, edit the folder, repack it. " +
-                    "Projects live in FilesKitchen/Projects, outputs in " +
-                    "FilesKitchen/Out/<image> — not Download. " +
+                    "Projects are keyed to the exact source " +
+                    "(path+size+mtime) — a same-named image " +
+                    "from another folder never reuses a stale " +
+                    "project. Projects live in " +
+                    "FilesKitchen/Projects, outputs in " +
+                    "FilesKitchen/Out/<image> — not Download, " +
+                    "written temp-then-rename so a failed job " +
+                    "leaves no partial output. " +
                     "Inspired by MIO-KITCHEN (ColdWindScholar); " +
                     "this is Files' own implementation.",
                 style = MaterialTheme.typography.bodySmall,
@@ -306,7 +312,7 @@ fun KitchenScreen(onBack: () -> Unit) {
                                         File(project, "fs_config.txt").delete()
                                         File(project, "file_contexts.txt").delete()
                                         Kitchen.writeFsConfigAndContexts(project, tree)
-                                        "fs_config.txt + file_contexts.txt regenerated from tree/."
+                                        "fs_config.txt + file_contexts.txt regenerated from tree/ (generated/guessed entries; hand edits deleted by this action)."
                                     }
                                 } catch (e: Exception) {
                                     "Regenerate failed: ${e.message}"
@@ -364,14 +370,28 @@ fun KitchenScreen(onBack: () -> Unit) {
             Text(
                 "Honest limits: payload.bin repack and vbmeta " +
                     "descriptor editing are not wired. ext4 repack " +
-                    "is mke2fs + e2fsdroid, applying fs_config + " +
-                    "SELinux contexts (real plat/vendor contexts " +
-                    "saved on unpack when present). EROFS repack " +
-                    "is mkfs.erofs with --file-contexts + " +
-                    "--fs-config-file. Boot repack re-signs AVB " +
-                    "with the AOSP test key (built-in avbtool); " +
-                    "vbmeta repack patches flags to 3. Super " +
-                    "unpack/repack uses bundled lpunpack/lpmake. " +
+                    "is mke2fs + e2fsdroid; EROFS repack is " +
+                    "mkfs.erofs with --file-contexts + " +
+                    "--fs-config-file. uid/gid/modes/symlinks " +
+                    "are saved from the image when the parser " +
+                    "reads them, files added after unpack get " +
+                    "generated fs_config entries at repack, " +
+                    "and contexts are real only when saved " +
+                    "from the image — generated/guessed " +
+                    "contexts are labelled as such in every " +
+                    "result. Boot/vendor_boot/dtbo repack " +
+                    "re-signs AVB with the AOSP test key " +
+                    "(built-in avbtool) at the confirmed/" +
+                    "captured partition size, or a warned " +
+                    "explicit default when unknown — never " +
+                    "silently the file size; descriptor name " +
+                    "comes from image type. vbmeta repack " +
+                    "patches flags to 3. Super geometry is " +
+                    "captured at unpack and preserved at " +
+                    "repack; old projects without it get a " +
+                    "plain invented/unverified warning. " +
+                    "dtbo entry id/rev/custom are preserved; " +
+                    "sparse conversion verifies size + CRC32. " +
                     "ROM flashing: tap a flash-all.sh for the " +
                     ".sh runner (preview, then run over USB OTG). " +
                     "A missing tool fails by name, never silently.",

@@ -110,6 +110,10 @@ import com.hizvoice.filemanger.tasks.rememberNotificationGate
 import com.hizvoice.filemanger.ui.share.copyPathToClipboard
 import com.hizvoice.filemanger.ui.tools.CreateArchiveDialog
 import com.hizvoice.filemanger.ui.share.shareFilesDirect
+import com.hizvoice.filemanger.heavy.KitchenActions
+import com.hizvoice.filemanger.heavy.ScriptRunner
+import com.hizvoice.filemanger.ui.heavy.KitchenActionSheet
+import com.hizvoice.filemanger.ui.heavy.ScriptRunSheet
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -200,6 +204,15 @@ fun RecentScreen(
     var extractTarget by remember { mutableStateOf<FileEntry?>(null) }
     var compressSources by remember { mutableStateOf<List<File>?>(null) }
     var compareFirst by remember { mutableStateOf<File?>(null) }
+    // V1.5.47: selection Dev pill was dead (onTools never
+    // passed); wire it like Browse selection Dev.
+    var showSelectionTools by remember { mutableStateOf(false) }
+    var selectionKitchenFile by remember {
+        mutableStateOf<File?>(null)
+    }
+    var selectionScriptFile by remember {
+        mutableStateOf<File?>(null)
+    }
 
     // State, not a plain val, so granting All Files Access in
     // system Settings drops the banner on return (ON_RESUME
@@ -768,6 +781,7 @@ fun RecentScreen(
                         selected.clear()
                         onMoveToVault(targets)
                     },
+                    onTools = { showSelectionTools = true },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .offset(y = selectionBarOffset)
@@ -784,6 +798,71 @@ fun RecentScreen(
                 modifier = Modifier.fillMaxSize()
             )
         }
+    }
+
+    // V1.5.47: Recent selection Dev (was a dead pill).
+    if (showSelectionTools) {
+        FilesAlertDialog(
+            onDismissRequest = { showSelectionTools = false },
+            title = { Text("Dev (${selected.size} selected)") },
+            text = {
+                Column {
+                    TextButton(onClick = {
+                        compressSources = selected.toList()
+                        showSelectionTools = false
+                    }) { Text("Compress") }
+                    if (selected.size == 1 &&
+                        selected.first().isFile
+                    ) {
+                        if (KitchenActions.isKitchenFile(
+                                selected.first()
+                            )
+                        ) {
+                            TextButton(onClick = {
+                                selectionKitchenFile =
+                                    selected.first()
+                                showSelectionTools = false
+                            }) { Text("Kitchen") }
+                        }
+                        if (ScriptRunner.isScript(
+                                selected.first()
+                            )
+                        ) {
+                            TextButton(onClick = {
+                                selectionScriptFile =
+                                    selected.first()
+                                showSelectionTools = false
+                            }) { Text("Run script") }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showSelectionTools = false
+                }) { Text("Close") }
+            }
+        )
+    }
+    selectionKitchenFile?.let { file ->
+        KitchenActionSheet(
+            file = file,
+            onDismiss = { selectionKitchenFile = null }
+        )
+    }
+    selectionScriptFile?.let { file ->
+        ScriptRunSheet(
+            file = file,
+            onDismiss = { selectionScriptFile = null },
+            onView = {
+                selectionScriptFile = null
+                handlers.onText(file)
+            },
+            onEdit = {
+                selectionScriptFile = null
+                handlers.onText(file)
+            }
+        )
     }
 
     // V1.0.9: Compare picker from Recent list.

@@ -69,15 +69,23 @@ object KitchenActions {
         val kind = kindOf(file)
         return when (kind) {
             "boot" -> "Boot image — unpack parts, or repack + " +
-                "AVB sign with the AOSP test key (only boots " +
-                "with vbmeta flags 3 or unlocked bootloader)."
-            "super" -> "Super image — lpunpack unpack, " +
-                "lpmake repack from the Kitchen project."
-            "ext4" -> "ext4 image — extract tree (real SELinux " +
-                "contexts saved), repack mke2fs + e2fsdroid " +
-                "with contexts."
+                "AVB sign with the AOSP test key (edited " +
+                "project parts are used when a matching " +
+                "project exists; only boots with vbmeta " +
+                "flags 3 or unlocked bootloader)."
+            "super" -> "Super image — lpunpack unpack " +
+                "(original geometry captured), lpmake " +
+                "repack preserving it; invented geometry " +
+                "is warned, never claimed preserved."
+            "ext4" -> "ext4 image — extract tree (uid/gid/" +
+                "modes/symlinks saved; real SELinux contexts " +
+                "saved when present in the image, otherwise " +
+                "generated and labelled), repack mke2fs + " +
+                "e2fsdroid."
             "erofs" -> "EROFS image — extract tree, repack " +
-                "mkfs.erofs with file_contexts + fs_config."
+                "mkfs.erofs with file_contexts + fs_config " +
+                "(real contexts when present, otherwise " +
+                "generated and labelled)."
             "vbmeta" -> {
                 val flags = runCatching { AvbTool.vbmetaFlags(file) }
                     .getOrDefault(-1)
@@ -93,12 +101,15 @@ object KitchenActions {
     }
 
     /**
-     * Run [action] on [file]. V1.5.46: projects and outputs
-     * live under FilesKitchen/ in internal storage
-     * (Projects/, Out/<image>/), never Download root, and
-     * never silently overwrite. Repack uses the latest
-     * existing project if present, otherwise unpacks first
-     * then repacks (round-trip).
+     * Run [action] on [file]. V1.5.47 safety: projects are
+     * keyed by full source identity (canonical path + size
+     * + mtime) — a same-named image from another folder
+     * never reuses a stale project, and the mismatch is
+     * warned in the result. Outputs are unique and written
+     * temp-then-rename, so failure/cancel leaves no partial
+     * final-name file. Boot Repack + AVB sign uses the
+     * edited project parts when a matching project exists
+     * and states which source was used.
      */
     fun run(
         action: Action,
@@ -110,83 +121,162 @@ object KitchenActions {
         val base = file.nameWithoutExtension
         fun out(name: String): File =
             KitchenOutputs.outputFile(storage, base, name)
+        val mismatch = KitchenOutputs
+            .projectMismatchWarning(storage, file)
         fun ensureProject(): File =
             KitchenOutputs.latestProjectFor(storage, file)
                 ?: KitchenOutputs.newProjectDir(storage, file)
-                    .also {
-                        Kitchen.unpack(
-                            file, it, isCancelled, onProgress
-                        )
+                    .also { dir ->
+                        try {
+                            Kitchen.unpack(
+                                file, dir, isCancelled, onProgress
+                            )
+                        } catch (e: Throwable) {
+                            dir.deleteRecursively()
+                            throw e
+                        }
                     }
+        fun withMismatch(text: String): String =
+            if (mismatch != null) "$text\n$mismatch" else text
         return when (action) {
             Action.UNPACK, Action.EXTRACT,
             Action.EXTRACT_PARTITIONS -> {
                 val projectDir =
                     KitchenOutputs.newProjectDir(storage, file)
-                val summary = Kitchen.unpack(
-                    file, projectDir, isCancelled, onProgress
+                val summary = try {
+                    Kitchen.unpack(
+                        file, projectDir, isCancelled, onProgress
+                    )
+                } catch (e: Throwable) {
+                    // No partial project left behind.
+                    projectDir.deleteRecursively()
+                    throw e
+                }
+                withMismatch(
+                    "$summary\nProject: ${projectDir.absolutePath}"
                 )
-                "$summary\nProject: ${projectDir.absolutePath}"
             }
             Action.REPACK_SIGN -> {
-                // Direct on the selected boot image: rebuild
-                // header, then avbtool add_hash_footer at the
-                // original partition size when it had a footer.
-                val tmp = out(file.nameWithoutExtension + "-unsigned.img")
-val dest = out(file.nameWithoutExtension + "-signed.img")
-                val (before, _) = repackBoot(file, tmp, null, null)
-                val hadFooter = AvbTool.parseFooter(file) != null
-                val minSize = alignUp(
-                    tmp.length() + AvbTool.MAX_VBMETA_SIZE +
-                        AvbTool.MAX_FOOTER_SIZE, AvbTool.BLOCK
+                val project =
+                    KitchenOutputs.latestProjectFor(storage, file)
+                val dest = out(
+                    file.nameWithoutExtension + "-signed.img"
                 )
-                val partSize = if (hadFooter) {
-                    alignUp(maxOf(file.length(), minSize), AvbTool.BLOCK)
-                } else minSize
-                val partName = Kitchen.partitionNameOf(file)
-                val footer = AvbTool.addHashFooter(
-                    tmp, dest, partName, partSize
-                )
-                tmp.delete()
-                val verify = AvbTool.verifyHashFooter(dest)
-                "Repacked + AVB signed ${dest.name} " +
-                    "(${dest.length()} bytes, partition $partName, " +
-                    "data ${footer.originalImageSize} bytes, " +
-                    "SHA-256 before ${before.take(12)}… " +
-                    "after ${sha256Hex(dest).take(12)}…). $verify. " +
-                    "WARNING: AOSP test key — only boots with " +
-                    "vbmeta flags 3 or unlocked bootloader.\n" +
-                    "Output: ${dest.absolutePath}"
+                if (project != null &&
+                    File(project, "parts/original.img").isFile
+                ) {
+                    // Edited project parts win over the
+                    // selected image (V1.5.47 fix).
+                    val summary = Kitchen.repack(
+                        project, dest, isCancelled, onProgress
+                    )
+                    withMismatch(
+                        "Source: edited Kitchen project " +
+                            "${project.absolutePath} " +
+                            "(parts/kernel.img + " +
+                            "parts/ramdisk.img) — selected " +
+                            "image used only for identity " +
+                            "match.\n$summary\n" +
+                            "Output: ${dest.absolutePath}"
+                    )
+                } else {
+                    val tmp = out(
+                        file.nameWithoutExtension + "-unsigned.img"
+                    )
+                    try {
+                        val (before, _) =
+                            repackBoot(file, tmp, null, null)
+                        val (partName, nameWarn) =
+                            AvbTool.descriptorName(
+                                Kitchen.kindOf(file), file
+                            )
+                        val resolved =
+                            AvbTool.resolvePartitionSize(
+                                file, null, tmp.length()
+                            )
+                        val footer = AvbTool.addHashFooter(
+                            tmp, dest, partName, resolved.size
+                        )
+                        val verify = AvbTool.verifyHashFooter(
+                            dest, resolved.size
+                        )
+                        withMismatch(
+                            "Source: selected image " +
+                                "${file.absolutePath} (no " +
+                                "matching edited project).\n" +
+                                "Repacked + AVB signed " +
+                                "${dest.name} " +
+                                "(${dest.length()} bytes, " +
+                                "partition $partName, " +
+                                "partition size " +
+                                "${resolved.size} from " +
+                                "${resolved.source}, data " +
+                                "${footer.originalImageSize} " +
+                                "bytes, SHA-256 before " +
+                                "${before.take(12)}… after " +
+                                "${sha256Hex(dest).take(12)}…). " +
+                                "$verify. " +
+                                listOfNotNull(
+                                    nameWarn, resolved.warning
+                                ).joinToString(" ") +
+                                " WARNING: AOSP test key — " +
+                                "only boots with vbmeta " +
+                                "flags 3 or unlocked " +
+                                "bootloader.\n" +
+                                "Output: ${dest.absolutePath}"
+                        )
+                    } finally {
+                        tmp.delete()
+                    }
+                }
             }
             Action.REPACK, Action.REPACK_CONTEXTS -> {
                 val project = ensureProject()
-val dest = out(file.nameWithoutExtension + "-repacked.img")
+                val dest = out(
+                    file.nameWithoutExtension + "-repacked.img"
+                )
                 val summary = Kitchen.repack(
                     project, dest, isCancelled, onProgress
                 )
-                "$summary\nOutput: ${dest.absolutePath}"
+                withMismatch(
+                    "Source project: ${project.absolutePath} " +
+                        "(identity-matched to " +
+                        "${file.absolutePath}).\n$summary\n" +
+                        "Output: ${dest.absolutePath}"
+                )
             }
             Action.DISABLE_VERIFICATION -> {
-val dest = out(file.nameWithoutExtension + "-disabled.img")
-                val (before, after) = AvbTool.patchVbmetaFlags(file, dest)
+                val dest = out(
+                    file.nameWithoutExtension + "-disabled.img"
+                )
+                val (before, after) =
+                    AvbTool.patchVbmetaFlags(file, dest)
                 "vbmeta verification disabled: flags $before -> $after " +
                     "(byte 0x7B = 0x03). Original kept unchanged.\n" +
                     "Output: ${dest.absolutePath}"
             }
             Action.SPARSE_TO_RAW -> {
-val dest = out(file.nameWithoutExtension + "-raw.img")
+                val dest = out(
+                    file.nameWithoutExtension + "-raw.img"
+                )
                 onProgress("Expanding sparse", 0, file.length())
-                sparseToRaw(file, dest)
+                val result = sparseToRaw(file, dest)
                 "Sparse converted to raw ${dest.name} " +
-                    "(${dest.length()} bytes).\n" +
+                    "(${dest.length()} bytes, size verified" +
+                    if (result.crcVerified)
+                        ", CRC32 verified).\n"
+                    else ", no CRC32 in image to verify).\n" +
                     "Output: ${dest.absolutePath}"
             }
             Action.RAW_TO_SPARSE -> {
-val dest = out(file.nameWithoutExtension + "-sparse.img")
+                val dest = out(
+                    file.nameWithoutExtension + "-sparse.img"
+                )
                 onProgress("Sparsifying", 0, file.length())
                 rawToSparse(file, dest)
                 "Raw converted to sparse ${dest.name} " +
-                    "(${dest.length()} bytes from ${file.length()} raw).\n" +
+                    "(${dest.length()} bytes from " +
+                    "${file.length()} raw).\n" +
                     "Output: ${dest.absolutePath}"
             }
         }

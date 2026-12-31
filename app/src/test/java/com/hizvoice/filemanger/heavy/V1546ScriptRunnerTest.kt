@@ -155,10 +155,18 @@ class V1546KitchenOutputsTest {
         val image = java.io.File(storage, "system.img")
             .apply { writeText("x") }
         val p1 = KitchenOutputs.newProjectDir(storage, image)
-        java.io.File(p1, "kitchen.txt").writeText("kind=ext4")
+        java.io.File(p1, "kitchen.txt").writeText(
+            "kind=ext4\n" + KitchenOutputs
+                .identityManifestLines(image)
+                .joinToString("\n")
+        )
         val p2 = KitchenOutputs.newProjectDir(storage, image)
         org.junit.Assert.assertTrue(p1.name != p2.name)
-        java.io.File(p2, "kitchen.txt").writeText("kind=ext4")
+        java.io.File(p2, "kitchen.txt").writeText(
+            "kind=ext4\n" + KitchenOutputs
+                .identityManifestLines(image)
+                .joinToString("\n")
+        )
         p2.setLastModified(p1.lastModified() + 10000)
         org.junit.Assert.assertEquals(
             p2, KitchenOutputs.latestProjectFor(storage, image)
