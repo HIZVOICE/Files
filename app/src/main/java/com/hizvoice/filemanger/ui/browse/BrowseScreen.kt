@@ -156,6 +156,8 @@ import com.hizvoice.filemanger.data.TrashRepository
 import com.hizvoice.filemanger.data.ViewContexts
 import com.hizvoice.filemanger.data.ViewMode
 import com.hizvoice.filemanger.archive.ArchiveSupport
+import com.hizvoice.filemanger.heavy.KitchenActions
+import com.hizvoice.filemanger.ui.heavy.KitchenActionSheet
 // TASK-C: AXML magic detection + home-screen shortcuts.
 import com.hizvoice.filemanger.archive.Axml
 import com.hizvoice.filemanger.system.HomeShortcuts
@@ -444,6 +446,7 @@ fun BrowseScreen(
     }
     var permissionTarget by remember { mutableStateOf<File?>(null) }
     var showSelectionTools by remember { mutableStateOf(false) }
+    var selectionKitchenFile by remember { mutableStateOf<File?>(null) }
     // A paste reattached on tab return stays hidden (the user
     // already hid it); the notification is its progress display.
     var pasteHidden by remember { mutableStateOf(pasteTaskId != null) }
@@ -2571,6 +2574,12 @@ fun BrowseScreen(
                         showSelectionTools = false
                     }) { Text("Batch rename") }
                     if (selected.size == 1 && selected.first().isFile) {
+                        if (KitchenActions.isKitchenFile(selected.first())) {
+                            TextButton(onClick = {
+                                selectionKitchenFile = selected.first()
+                                showSelectionTools = false
+                            }) { Text("Kitchen") }
+                        }
                         TextButton(onClick = {
                             checksumTarget = selected.first()
                             showSelectionTools = false
@@ -2587,6 +2596,13 @@ fun BrowseScreen(
                     Text("Close")
                 }
             }
+        )
+    }
+
+    selectionKitchenFile?.let { file ->
+        KitchenActionSheet(
+            file = file,
+            onDismiss = { selectionKitchenFile = null }
         )
     }
 
@@ -3281,6 +3297,13 @@ internal fun FileRow(
     highlighted: Boolean = false
 ) {
     var showActions by remember { mutableStateOf(false) }
+    var showKitchen by remember { mutableStateOf(false) }
+    if (showKitchen) {
+        KitchenActionSheet(
+            file = entry.file,
+            onDismiss = { showKitchen = false }
+        )
+    }
     Card(
         colors = if (highlighted) {
             androidx.compose.material3.CardDefaults.cardColors(
@@ -3375,6 +3398,13 @@ internal fun FileRow(
                     if (!entry.isDirectory && ArchiveSupport.isArchive(entry.file)) {
                         ActionChip("Extract") {
                             showActions = false; actions.onExtract()
+                        }
+                    }
+                    if (!entry.isDirectory &&
+                        KitchenActions.isKitchenFile(entry.file)
+                    ) {
+                        ActionChip("Kitchen") {
+                            showActions = false; showKitchen = true
                         }
                     }
                     ActionChip("Copy") {
@@ -3483,6 +3513,16 @@ internal fun PillMenuOverlay(
     val entry = pillEntry ?: lastEntry
     if (entry == null) return
     val actions = actionsFor(entry)
+    // V1.5.45: Kitchen actions by magic-byte kind, direct
+    // on the selected file (Browse/search/Recent/Bookmarks
+    // all share this overlay).
+    var kitchenFile by remember { mutableStateOf<File?>(null) }
+    val isKitchen = remember(entry.file.absolutePath, entry.file.length()) {
+        !entry.isDirectory && KitchenActions.isKitchenFile(entry.file)
+    }
+    kitchenFile?.let { file ->
+        KitchenActionSheet(file = file, onDismiss = { kitchenFile = null })
+    }
     Box(modifier = modifier.fillMaxSize()) {
         if (pillEntry != null) {
             // Outside-tap dismiss layer. It sits above the list but
@@ -3564,6 +3604,12 @@ internal fun PillMenuOverlay(
                                 onDismiss(); actions.onExtract()
                             }
                         }
+                        if (isKitchen) {
+                            PillItem("Kitchen", horizontalPadding = 10.dp) {
+                                kitchenFile = entry.file
+                                onDismiss()
+                            }
+                        }
                     }
                     // More is pinned OUTSIDE the scroll area:
                     // always fully visible, never clipped.
@@ -3589,6 +3635,18 @@ internal fun ActionChipSheet(
     actions: RowActions,
     onDismiss: () -> Unit
 ) {
+    var showKitchen by remember(entry.file.absolutePath) {
+        mutableStateOf(false)
+    }
+    val isKitchen = remember(entry.file.absolutePath, entry.file.length()) {
+        !entry.isDirectory && KitchenActions.isKitchenFile(entry.file)
+    }
+    if (showKitchen) {
+        KitchenActionSheet(
+            file = entry.file,
+            onDismiss = { showKitchen = false }
+        )
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(),
@@ -3616,6 +3674,9 @@ internal fun ActionChipSheet(
                 }
                 if (!entry.isDirectory && ArchiveSupport.isArchive(entry.file)) {
                     ActionChip("Extract") { onDismiss(); actions.onExtract() }
+                }
+                if (isKitchen) {
+                    ActionChip("Kitchen") { showKitchen = true }
                 }
                 ActionChip("Copy") { onDismiss(); actions.onCopy() }
                 ActionChip("Move") { onDismiss(); actions.onMove() }

@@ -222,4 +222,62 @@ class V1545AvbKitchenTest {
         val heavy = read("ui/heavy/HeavyScreens.kt")
         assertTrue(heavy.contains("not re-signed here"))
     }
+
+    @Test
+    fun contextMenuActionsByMagicBytes() {
+        fun img(name: String, magic: String): File {
+            val f = File(tmp.root, name)
+            val bytes = ByteArray(8192)
+            magic.toByteArray(Charsets.US_ASCII).copyInto(bytes, 0)
+            f.writeBytes(bytes)
+            return f
+        }
+        val boot = img("boot.img", "ANDROID!")
+        assertEquals(
+            listOf(
+                KitchenActions.Action.UNPACK,
+                KitchenActions.Action.REPACK_SIGN,
+                KitchenActions.Action.RAW_TO_SPARSE
+            ),
+            KitchenActions.actionsFor(boot)
+        )
+        val vbmeta = img("vbmeta.img", "AVB0")
+        assertTrue(
+            KitchenActions.actionsFor(vbmeta)
+                .contains(KitchenActions.Action.DISABLE_VERIFICATION)
+        )
+        assertTrue(KitchenActions.describe(vbmeta).contains("flags now 0"))
+        // Unknown .img still gets sparse conversion only.
+        val unknown = img("mystery.img", "XXXX")
+        assertEquals(
+            listOf(KitchenActions.Action.RAW_TO_SPARSE),
+            KitchenActions.actionsFor(unknown)
+        )
+        // Non-image gets nothing; flash is never offered.
+        val txt = File(tmp.root, "note.txt").apply { writeText("hi") }
+        assertTrue(KitchenActions.actionsFor(txt).isEmpty())
+        assertFalse(
+            KitchenActions.Action.values().any {
+                it.label.contains("Flash", ignoreCase = true)
+            }
+        )
+        // Runner acts directly: vbmeta disable via menu action.
+        val kitchenRoot = File(tmp.root, "FilesKitchen")
+        val download = File(tmp.root, "Download")
+        val summary = KitchenActions.run(
+            KitchenActions.Action.DISABLE_VERIFICATION,
+            vbmeta, kitchenRoot, download
+        )
+        assertTrue(summary.contains("flags 0 -> 3"))
+        assertEquals(
+            3L,
+            AvbTool.vbmetaFlags(File(download, "vbmeta-disabled.img"))
+        )
+        // Wiring surfaces: pill, chip sheet, selection Dev.
+        val browse = read("ui/browse/BrowseScreen.kt")
+        assertTrue(browse.contains("PillItem(\"Kitchen\""))
+        assertTrue(browse.contains("ActionChip(\"Kitchen\""))
+        assertTrue(browse.contains("selectionKitchenFile"))
+        assertTrue(browse.contains("KitchenActionSheet"))
+    }
 }
