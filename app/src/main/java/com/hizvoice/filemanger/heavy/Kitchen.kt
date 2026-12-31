@@ -1345,9 +1345,8 @@ object Kitchen {
                     ?.let { decodeSuperGeometry(it.readText()) }
                 val superArgs = superLpmakeArgs(imgs, geo, dest)
                 onProgress("Repacking super (lpmake)", 0, dest.length())
-                KitchenNative.runChecked(
-                    "lpmake", superArgs.args,
-                    isCancelled = isCancelled
+                KitchenNative.runChecked("lpmake",
+                    superArgs.args, isCancelled = isCancelled
                 ) { onProgress(it.take(60), 0, 0) }
                 "Super repacked with lpmake: " +
                     "${imgs.joinToString { it.nameWithoutExtension }}, " +
