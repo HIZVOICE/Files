@@ -141,6 +141,7 @@ report extract.erofs libextracterofs.so
     -e 's|^STRIP=strip|STRIP=llvm-strip|' \
     -e 's|^CFLAGS=-static|CFLAGS="-O2 -static-libstdc++"|' \
     -e 's|case "$HOSTTYPE" in|case aarch64 in|g' \
+    -e 's| -lpthread||g' \
     make.sh
   grep -E '^(CC|CPP|AR|STRIP|CFLAGS)=' make.sh
   bash make.sh
@@ -169,11 +170,12 @@ for pair in \
     fail=1
     continue
   fi
-  if ! "$TOOLBIN/llvm-readelf" -h "$DEST/$2" | grep -q "AArch64"; then
+  hdr="$("$TOOLBIN/llvm-readelf" -h "$DEST/$2" 2>/dev/null || true)"
+  case "$hdr" in *AArch64*) ;; *)
     echo "::error::Kitchen tool $1 ($2) is not arm64 ELF" >&2
     fail=1
-    continue
-  fi
+    continue ;;
+  esac
   echo "KITCHEN_GATE $1 OK arm64 $(stat -c%s "$DEST/$2") bytes"
 done
 [ "$fail" -eq 0 ] || exit 1
