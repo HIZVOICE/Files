@@ -98,7 +98,7 @@ object KitchenNative {
         if (r.exitCode != 0) throw IllegalStateException(
             "$tool failed (${r.exitCode}): " +
                 r.output.lineSequence().filter { it.isNotBlank() }
-                    .takeLast(3).joinToString(" | ")
+                    .toList().takeLast(3).joinToString(" | ")
                     .ifBlank { "no output" }
         )
         return r.output
