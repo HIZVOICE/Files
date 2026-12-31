@@ -539,81 +539,19 @@ object Kitchen {
         }
         when (kind) {
             "ext4" -> {
-                val tree = File(projectDir, "tree")
-                require(tree.isDirectory) { "tree/ missing — re-unpack first" }
-                writeFsConfigAndContexts(projectDir, tree)
-                val treeBytes = tree.walkTopDown().filter { it.isFile }
-                    .sumOf { it.length() }
-                val origSize = project.manifest["source_size"]
-                    ?.toLongOrNull() ?: 0
-                val sizeBytes = maxOf(
-                    alignUp((treeBytes * 13 / 10).coerceAtLeast(16L shl 20), 4096),
-                    if (origSize > 0) alignUp(origSize, 4096) else 0
-                )
-                val blocks = sizeBytes / 4096
-                val label = project.sourceName.substringBefore('.')
-                    .take(16).ifBlank { "system" }
-                val mount = project.manifest["mount_point"]
-                    ?.ifBlank { null } ?: "/system"
-                val realContexts =
-                    (project.manifest["contexts_source"] ?: "generated") !=
-                        "generated"
-                // e2fsdroid lookups use full mount-prefixed
-                // paths; derive prefixed copies. Real plat/
-                // vendor contexts already carry full paths.
-                val fsConfigDerived = File(projectDir, "fs_config.e2fsdroid.txt")
-                fsConfigDerived.writeText(
-                    mountPrefixedConfig(
-                        File(projectDir, "fs_config.txt").readLines(),
-                        mount, isContexts = false
-                    ).joinToString("\n") + "\n"
-                )
-                val contextsFile = if (realContexts) {
-                    File(projectDir, "file_contexts.txt")
-                } else {
-                    File(projectDir, "file_contexts.e2fsdroid.txt").also {
-                        it.writeText(
-                            mountPrefixedConfig(
-                                File(projectDir, "file_contexts.txt").readLines(),
-                                mount, isContexts = true
-                            ).joinToString("\n") + "\n"
-                        )
+                val img = Ext4Image(src)
+                img.listDir().forEach { entry ->
+                    if (isCancelled()) throw IllegalStateException("cancelled")
+                    val dest = File(tree, entry.name)
+                    if (entry.isDir) {
+                        dest.mkdirs()
+                        walkExt4(img, entry.inode, dest)
+                    } else {
+                        onProgress("Extracting ${entry.name}", entry.size, src.length())
+                        img.extract(entry.inode, dest)
+                        count++
                     }
                 }
-                onProgress("Repacking ext4 (mke2fs)", 0, sizeBytes)
-                dest.delete()
-                // 1) mke2fs formats an empty ext4 of exact size.
-                KitchenNative.runChecked(
-                    "mke2fs",
-                    listOf(
-                        "-t", "ext4", "-b", "4096",
-                        "-L", label,
-                        "-O", "^metadata_csum,^64bit",
-                        "-F", dest.absolutePath, blocks.toString()
-                    ),
-                    isCancelled = isCancelled
-                ) { onProgress(it.take(60), 0, sizeBytes) }
-                checkCancel()
-                // 2) e2fsdroid populates it, applying
-                // fs_config permissions + SELinux contexts.
-                onProgress("Populating ext4 (e2fsdroid)", 0, sizeBytes)
-                KitchenNative.runChecked(
-                    "e2fsdroid",
-                    listOf(
-                        "-e", "-T", "0",
-                        "-S", contextsFile.absolutePath,
-                        "-C", fsConfigDerived.absolutePath,
-                        "-f", tree.absolutePath,
-                        "-a", mount,
-                        dest.absolutePath
-                    ),
-                    isCancelled = isCancelled
-                ) { onProgress(it.take(60), 0, sizeBytes) }
-                "ext4 repacked with mke2fs + e2fsdroid (${dest.length()} bytes, " +
-                    "label $label, mount $mount). SELinux contexts from " +
-                    (if (realContexts) "the image's own file_contexts"
-                    else "generated file_contexts.txt") +
-                    " and fs_config permissions applied by e2fsdroid."
             }
             "erofs" -> {
                 val img = ErofsImage(src)
@@ -807,25 +745,48 @@ object Kitchen {
                 val treeBytes = tree.walkTopDown().filter { it.isFile }
                     .sumOf { it.length() }
                 val origSize = project.manifest["source_size"]
-                    ?.toLongOrNull() ?: 0
+                    ?.toLongOrNull() ?: 0L
                 val sizeBytes = maxOf(
                     alignUp((treeBytes * 13 / 10).coerceAtLeast(16L shl 20), 4096),
-                    if (origSize > 0) alignUp(origSize, 4096) else 0
+                    if (origSize > 0) alignUp(origSize, 4096) else 0L
                 )
                 val blocks = sizeBytes / 4096
                 val label = project.sourceName.substringBefore('.')
                     .take(16).ifBlank { "system" }
+                val mount = project.manifest["mount_point"]
+                    ?.ifBlank { null } ?: "/system"
+                val realContexts =
+                    (project.manifest["contexts_source"] ?: "generated") !=
+                        "generated"
+                // e2fsdroid lookups use full mount-prefixed
+                // paths; derive prefixed copies. Real plat/
+                // vendor contexts already carry full paths.
+                val fsConfigDerived = File(projectDir, "fs_config.e2fsdroid.txt")
+                fsConfigDerived.writeText(
+                    mountPrefixedConfig(
+                        File(projectDir, "fs_config.txt").readLines(),
+                        mount, isContexts = false
+                    ).joinToString("\n") + "\n"
+                )
+                val contextsFile = if (realContexts) {
+                    File(projectDir, "file_contexts.txt")
+                } else {
+                    File(projectDir, "file_contexts.e2fsdroid.txt").also {
+                        it.writeText(
+                            mountPrefixedConfig(
+                                File(projectDir, "file_contexts.txt").readLines(),
+                                mount, isContexts = true
+                            ).joinToString("\n") + "\n"
+                        )
+                    }
+                }
                 onProgress("Repacking ext4 (mke2fs)", 0, sizeBytes)
-                // mke2fs -d populates from the tree. fs_config /
-                // file_contexts are kept beside the project for
-                // reference; plain mke2fs cannot apply SELinux
-                // contexts (that needs AOSP make_ext4fs) — honest
-                // limit, stated in the result.
+                dest.delete()
+                // 1) mke2fs formats an empty ext4 of exact size.
                 KitchenNative.runChecked(
                     "mke2fs",
                     listOf(
                         "-t", "ext4", "-b", "4096",
-                        "-d", tree.absolutePath,
                         "-L", label,
                         "-O", "^metadata_csum,^64bit",
                         "-F", dest.absolutePath, blocks.toString()
@@ -833,9 +794,26 @@ object Kitchen {
                     isCancelled = isCancelled
                 ) { onProgress(it.take(60), 0, sizeBytes) }
                 checkCancel()
-                "ext4 repacked with mke2fs (${dest.length()} bytes, label $label). " +
-                    "Note: SELinux contexts from file_contexts.txt are NOT applied by mke2fs — " +
-                    "flashing a system partition built this way may need context fixing."
+                // 2) e2fsdroid populates it, applying
+                // fs_config permissions + SELinux contexts.
+                onProgress("Populating ext4 (e2fsdroid)", 0, sizeBytes)
+                KitchenNative.runChecked(
+                    "e2fsdroid",
+                    listOf(
+                        "-e", "-T", "0",
+                        "-S", contextsFile.absolutePath,
+                        "-C", fsConfigDerived.absolutePath,
+                        "-f", tree.absolutePath,
+                        "-a", mount,
+                        dest.absolutePath
+                    ),
+                    isCancelled = isCancelled
+                ) { onProgress(it.take(60), 0, sizeBytes) }
+                "ext4 repacked with mke2fs + e2fsdroid (${dest.length()} bytes, " +
+                    "label $label, mount $mount). SELinux contexts from " +
+                    (if (realContexts) "the image's own file_contexts"
+                    else "generated file_contexts.txt") +
+                    " and fs_config permissions applied by e2fsdroid."
             }
             "erofs" -> {
                 val tree = File(projectDir, "tree")

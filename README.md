@@ -149,8 +149,12 @@ root browser, permission/SELinux editing, remount and the root terminal.
   (only boots with vbmeta verification disabled, flags 3, or an
   unlocked bootloader); vbmeta repack patches flags to 3. Workflow
   inspired by MIO-KITCHEN by ColdWindScholar; Files' Kitchen is its
-  own implementation. Honest limits are shown in-app (payload repack
-  and vbmeta descriptor editing not wired yet)
+  own implementation. Long-press or ⋮ on an image file also offers
+  Kitchen actions by detected type (magic bytes) — unpack, repack
+  with contexts, boot repack + AVB test-key sign, vbmeta disable
+  verification, payload extract, sparse ↔ raw — acting on that file
+  directly. Honest limits are shown in-app (payload repack, vbmeta
+  descriptor editing and flash-to-partition not wired yet)
 - Kernel module viewer/creator, XAPK/APKS/APKM install with OBB copy
 
 ### Network
