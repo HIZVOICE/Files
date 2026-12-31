@@ -168,16 +168,17 @@ fi
   ./autogen.sh
   export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
   export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
-  export CFLAGS="-O2 -fPIC -I$PREFIX/include"
+  export CFLAGS="-O2 -fPIC -D_GNU_SOURCE -I$PREFIX/include"
+  EROFS_CC=aarch64-linux-android28-clang
   export LDFLAGS="-L$PREFIX/lib"
   ./configure --host=aarch64-linux-android \
     --disable-selinux --without-selinux \
     --enable-lz4 --enable-lzma=no \
-    CC="$CC" AR="$AR" RANLIB="$RANLIB" || \
+    CC="$EROFS_CC" AR="$AR" RANLIB="$RANLIB" || \
   ./configure --host=aarch64-linux-android --without-uuid \
-    CC="$CC" AR="$AR" RANLIB="$RANLIB" || \
+    CC="$EROFS_CC" AR="$AR" RANLIB="$RANLIB" || \
   ./configure --host=aarch64-linux-android --disable-uuid \
-    CC="$CC" AR="$AR" RANLIB="$RANLIB"
+    CC="$EROFS_CC" AR="$AR" RANLIB="$RANLIB"
   make -j"$(nproc)" || true
   install_tool mkfs/mkfs.erofs libmkfserofs.so || \
     install_tool "$(find . -name mkfs.erofs -type f | head -1)" libmkfserofs.so || true
