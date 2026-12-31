@@ -168,24 +168,34 @@ class HeavyFormatsTest {
 
         val vbmeta = File(tmp.root, "vbmeta.img")
         val vb = ByteArray(4096)
+        // Real AVB vbmeta layout is big-endian (libavb
+        // avb_vbmeta_image.h); V1.5.45 fixed the parser, so
+        // this fixture now writes the true on-disk format.
+        fun be64(o: Int, v: Long) {
+            for (i in 0..7) vb[o + i] = (v shr (56 - 8 * i)).toByte()
+        }
+        fun be32(o: Int, v: Long) {
+            for (i in 0..3) vb[o + i] = (v shr (24 - 8 * i)).toByte()
+        }
         "AVB0".toByteArray().copyInto(vb)
-        putU64(vb, 12, 0) // auth size
-        putU64(vb, 20, 512) // aux size
-        putU32(vb, 28, 2) // SHA256_RSA4096
-        putU64(vb, 64, 0) // desc offset in aux
-        // one property descriptor: tag0, following=16+key+1+value+1
+        be64(12, 0) // authentication block size
+        be64(20, 512) // auxiliary block size
+        be32(28, 2) // SHA256_RSA4096
+        // one property descriptor in aux block (offset 256):
+        // tag0, following=16+key+1+value+1
         val descBase = 256
         val key = "com.android.build.boot.fingerprint"
         val value = "test/fingerprint"
         val following = 16 + key.length + 1 + value.length + 1
-        putU64(vb, descBase, 0)
-        putU64(vb, descBase + 8, following.toLong())
-        putU64(vb, descBase + 16, key.length.toLong())
-        putU64(vb, descBase + 24, value.length.toLong())
+        be64(descBase, 0)
+        be64(descBase + 8, following.toLong())
+        be64(descBase + 16, key.length.toLong())
+        be64(descBase + 24, value.length.toLong())
         key.toByteArray().copyInto(vb, descBase + 32)
         value.toByteArray().copyInto(vb, descBase + 33 + key.length)
-        putU64(vb, 72, (16 + following).toLong()) // desc size
-        putU32(vb, 88, 3) // flags: hashtree+verification disabled
+        be64(96, 0) // descriptors offset in aux
+        be64(104, (16 + following).toLong()) // descriptors size
+        be32(120, 3) // flags: hashtree+verification disabled
         vbmeta.writeBytes(vb)
         assertEquals(ImgKind.VBMETA, detectKind(vbmeta))
         val vbLines = vbmetaInfo(vbmeta)
