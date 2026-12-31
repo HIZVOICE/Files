@@ -106,7 +106,10 @@ private data class ArchiveRow(
  * Destinations are sensible defaults (no picker): Extract all and
  * Extract selected go to a subfolder named after the archive next
  * to it; Extract here writes the current archive folder's contents
- * into the archive's own folder. Extraction streams with progress
+ * into the archive's own folder. V1.5.46: ROM packages (payload/
+ * flash script/partition images) extract instead to a unique
+ * FilesKitchen/Out/<archive>/extracted folder, never Download
+ * root, no Extract here. Extraction streams with progress
  * + cancel; zip-slip entries are blocked by ArchiveSupport.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -353,6 +356,18 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit, onOpenFolder: (File) ->
 
     val parentDir = archiveFile.parentFile ?: File("/storage/emulated/0")
     val subfolder = File(parentDir, ArchiveSupport.baseName(archiveFile))
+    val isRom = remember(allEntries) {
+        com.hizvoice.filemanger.heavy.KitchenOutputs
+            .isRomArchive(allEntries.map { it.path })
+    }
+    fun extractDest(): File = if (isRom) {
+        com.hizvoice.filemanger.heavy.KitchenOutputs.romExtractDir(
+            android.os.Environment.getExternalStorageDirectory(),
+            archiveFile
+        )
+    } else {
+        subfolder
+    }
 
     BackHandler(enabled = selected.isNotEmpty() || prefix.isNotEmpty() || query.isNotBlank()) {
         when {
@@ -442,12 +457,12 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit, onOpenFolder: (File) ->
             ) {
                 PillButton(
                     label = "Extract all",
-                    onClick = { startExtract(subfolder, null, "", "Extract all") },
+                    onClick = { startExtract(extractDest(), null, "", "Extract all") },
                     filled = true,
                     enabled = entries != null && !extracting,
                     modifier = Modifier.weight(1f)
                 )
-                PillButton(
+                if (!isRom) PillButton(
                     label = "Extract here",
                     onClick = {
                         val hereSelection = if (prefix.isEmpty()) null else setOf(prefix)
@@ -460,7 +475,7 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit, onOpenFolder: (File) ->
                     PillButton(
                         label = "Extract selected (${selected.size})",
                         onClick = {
-                            startExtract(subfolder, selected.toSet(), "", "Extract selected")
+                            startExtract(extractDest(), selected.toSet(), "", "Extract selected")
                         },
                         enabled = !extracting,
                         modifier = Modifier.weight(1f)
@@ -509,8 +524,14 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit, onOpenFolder: (File) ->
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
             }
             Text(
-                "Extract all/selected → ${subfolder.name}/ • " +
-                    "Extract here → ${parentDir.name}/",
+                if (isRom) {
+                    "ROM package → FilesKitchen/Out/" +
+                        "${archiveFile.nameWithoutExtension}/extracted " +
+                        "(unique folder, not Download)"
+                } else {
+                    "Extract all/selected → ${subfolder.name}/ • " +
+                        "Extract here → ${parentDir.name}/"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
@@ -852,7 +873,7 @@ fun ArchiveScreen(archiveFile: File, onBack: () -> Unit, onOpenFolder: (File) ->
                         TextButton(onClick = {
                             resultMessage = null
                             onOpenFolder(dest)
-                        }) { Text("Open") }
+                        }) { Text("Open folder") }
                     }
                     TextButton(onClick = {
                         resultMessage = null

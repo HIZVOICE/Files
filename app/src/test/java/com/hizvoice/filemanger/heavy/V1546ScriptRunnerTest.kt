@@ -179,3 +179,31 @@ class V1546KitchenOutputsTest {
         org.junit.Assert.assertTrue(log.name.endsWith(".log"))
     }
 }
+
+class V1546RomArchiveTest {
+    @org.junit.Test fun romDetection() {
+        org.junit.Assert.assertTrue(
+            KitchenOutputs.isRomArchive(
+                listOf("payload.bin", "META-INF/x")
+            )
+        )
+        org.junit.Assert.assertTrue(
+            KitchenOutputs.isRomArchive(
+                listOf("flash-all.sh", "boot.img")
+            )
+        )
+        org.junit.Assert.assertTrue(
+            KitchenOutputs.isRomArchive(
+                listOf("boot.img", "super.img", "vbmeta.img")
+            )
+        )
+        org.junit.Assert.assertFalse(
+            KitchenOutputs.isRomArchive(
+                listOf("photos/a.jpg", "readme.txt")
+            )
+        )
+        org.junit.Assert.assertFalse(
+            KitchenOutputs.isRomArchive(listOf("boot.img"))
+        )
+    }
+}

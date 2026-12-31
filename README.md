@@ -163,7 +163,7 @@ root browser, permission/SELinux editing, remount and the root terminal.
   highlighted and a fastboot/adb device check, then confirm to run
   it like Linux — bundled fastboot/adb + Kitchen tools in PATH,
   working folder = the script's folder, live terminal log, stops on
-  first error, Stop button, log saved to `FilesKitchen/Out/<script>/`.
+  first error, Stop button, log saved to `FilesKitchen/Out/<script>/`. ROM extraction (payload, super, ext4/EROFS, boot, ROM zips) lands in `FilesKitchen/Out/<rom-or-image>/` too.
   The target phone connects by USB OTG in
   fastboot/adb mode; Files cannot flash the phone it runs on
 - Kernel module viewer/creator, XAPK/APKS/APKM install with OBB copy

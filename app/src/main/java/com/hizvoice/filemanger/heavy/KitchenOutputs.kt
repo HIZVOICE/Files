@@ -116,6 +116,44 @@ object KitchenOutputs {
         storage: File, baseName: String, name: String
     ): File = uniqueFile(outDirFor(storage, baseName), name)
 
+    /**
+     * ROM package detection from archive entry names:
+     * payload.bin, flash scripts, OTA updater, or ROM
+     * partition images. Ordinary archives keep their
+     * existing extract destinations.
+     */
+    fun isRomArchive(entryNames: List<String>): Boolean {
+        val names = entryNames.map {
+            it.lowercase().trim('/')
+        }
+        val basenames = names.map { it.substringAfterLast('/') }
+        if (basenames.any {
+                it == "payload.bin" ||
+                    it.startsWith("flash-all.") ||
+                    it == "flash_all.sh" ||
+                    it == "updater-script" ||
+                    it == "update-binary"
+            }
+        ) return true
+        val romImages = setOf(
+            "boot.img", "init_boot.img", "vendor_boot.img",
+            "super.img", "system.img", "vendor.img",
+            "product.img", "vbmeta.img", "dtbo.img",
+            "recovery.img", "odm.img", "system_ext.img"
+        )
+        return basenames.count { it in romImages } >= 2 ||
+            names.any {
+                it.contains("meta-inf/com/google/android/")
+            }
+    }
+
+    /** Unique ROM extract dir Out/<archive>/extracted[-n]. */
+    fun romExtractDir(storage: File, archive: File): File =
+        uniqueDir(
+            outDirFor(storage, archive.nameWithoutExtension),
+            "extracted"
+        )
+
     /** Unique .sh runner log Out/<script>/script-….log */
     fun scriptLogFile(storage: File, script: File): File {
         val stamp = java.text.SimpleDateFormat(

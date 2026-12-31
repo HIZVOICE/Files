@@ -4261,6 +4261,27 @@ internal fun ExtractArchiveDialog(
     var archivePassword by remember { mutableStateOf("") }
     val parentDir = archiveFile.parentFile ?: File("/storage/emulated/0")
     val subfolder = File(parentDir, ArchiveSupport.baseName(archiveFile))
+    // V1.5.46: ROM packages extract to FilesKitchen/Out.
+    var isRom by remember { mutableStateOf(false) }
+    LaunchedEffect(archiveFile.absolutePath) {
+        isRom = withContext(Dispatchers.IO) {
+            runCatching {
+                com.hizvoice.filemanger.heavy.KitchenOutputs
+                    .isRomArchive(
+                        ArchiveSupport.listEntries(archiveFile)
+                            .map { it.path }
+                    )
+            }.getOrDefault(false)
+        }
+    }
+    fun extractDest(): File = if (isRom) {
+        com.hizvoice.filemanger.heavy.KitchenOutputs.romExtractDir(
+            android.os.Environment.getExternalStorageDirectory(),
+            archiveFile
+        )
+    } else {
+        subfolder
+    }
 
     LaunchedEffect(task?.id, task?.status) {
         val current = task ?: return@LaunchedEffect
@@ -4383,13 +4404,25 @@ internal fun ExtractArchiveDialog(
                         )
                     }
                     Button(
-                        onClick = { start(subfolder, "Extract all") },
+                        onClick = { start(extractDest(), "Extract all") },
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text("Extract all → ${subfolder.name}/") }
-                    androidx.compose.material3.OutlinedButton(
-                        onClick = { start(parentDir, "Extract here") },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("Extract here → ${parentDir.name}/") }
+                    ) {
+                        Text(
+                            if (isRom) {
+                                "Extract ROM → FilesKitchen/Out/" +
+                                    archiveFile.nameWithoutExtension +
+                                    "/extracted"
+                            } else {
+                                "Extract all → ${subfolder.name}/"
+                            }
+                        )
+                    }
+                    if (!isRom) {
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = { start(parentDir, "Extract here") },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Extract here → ${parentDir.name}/") }
+                    }
                 }
             }
         },
@@ -4405,7 +4438,7 @@ internal fun ExtractArchiveDialog(
                 Row {
                     resultDest?.let { dest ->
                         TextButton(onClick = { onOpenFolder(dest) }) {
-                            Text("Open")
+                            Text("Open folder")
                         }
                     }
                     TextButton(onClick = { onDone(resultMessage!!) }) {
