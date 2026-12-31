@@ -18,11 +18,11 @@ all from one app with its own word-and-pill interface.
 
 ## Download
 
-**Latest release: V1.5.42**
+**Latest release: V1.5.43**
 
-- Direct APK: https://github.com/HIZVOICE/Files/releases/download/v1.5.42/Files-V1.5.42.apk
+- Direct APK: https://github.com/HIZVOICE/Files/releases/download/v1.5.43/Files-V1.5.43.apk
 - All releases: https://github.com/HIZVOICE/Files/releases
-- SHA-256: `2229d5f4d8c37c7778d56103f1e7a95dce6c3dd0eb81eb89449a74cb2809d802`
+- SHA-256: `d3c5636a9cf1d458e55d76bbf6ab830574eb8cdaf8228a2ac95052b1c64bd8bf`
 - Package: `com.hizvoice.filemanger`
 
 Download the APK, allow "install unknown apps" for your browser or file
