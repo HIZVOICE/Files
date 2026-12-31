@@ -55,7 +55,7 @@ install_tool() { # src libfile
   git clone --depth 1 --branch v1.7.2 \
     https://git.kernel.org/pub/scm/utils/dtc/dtc.git "$WORK/dtc"
   cd "$WORK/dtc"
-  make -j"$(nproc)" NO_PYTHON=1 CC="$CC" AR="$AR" WARNINGS="-Wall" dtc
+  make -j"$(nproc)" NO_PYTHON=1 CC="$CC" AR="$AR" WARNINGS="-Wall" NO_YAML=1 dtc
   install_tool dtc libdtc.so
 ) || echo "dtc build failed (continuing)"
 report dtc libdtc.so
@@ -167,13 +167,16 @@ fi
   cd "$WORK/erofs-utils"
   ./autogen.sh
   export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
+  export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
   export CFLAGS="-O2 -fPIC -I$PREFIX/include"
   export LDFLAGS="-L$PREFIX/lib"
   ./configure --host=aarch64-linux-android \
     --disable-selinux --without-selinux \
     --enable-lz4 --enable-lzma=no \
     CC="$CC" AR="$AR" RANLIB="$RANLIB" || \
-  ./configure --host=aarch64-linux-android \
+  ./configure --host=aarch64-linux-android --without-uuid \
+    CC="$CC" AR="$AR" RANLIB="$RANLIB" || \
+  ./configure --host=aarch64-linux-android --disable-uuid \
     CC="$CC" AR="$AR" RANLIB="$RANLIB"
   make -j"$(nproc)" || true
   install_tool mkfs/mkfs.erofs libmkfserofs.so || \
