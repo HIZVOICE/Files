@@ -134,6 +134,17 @@ root browser, permission/SELinux editing, remount and the root terminal.
   editors, JSON/XML viewer, diff, SQLite viewer
 - Android image tools: boot, vendor_boot, dtbo, vbmeta, super, sparse,
   ext4/EROFS and payload.bin inspection and extraction
+- **Dev Kitchen** (V1.5.43): unpack, edit and repack ROM images on the
+  phone — boot, vendor_boot, dtbo, super, sparse, ext4, EROFS,
+  payload.bin and logo. Projects live in `Download/FilesKitchen` with
+  `parts/` or `tree/` folders plus generated `fs_config.txt` and
+  `file_contexts.txt`; repack uses arm64 native tools built in CI from
+  upstream sources (mkfs.erofs, mke2fs, dtc, magiskboot). Workflow
+  inspired by MIO-KITCHEN by ColdWindScholar; Files' Kitchen is its own
+  implementation. Honest limits are shown in-app (payload repack and
+  vbmeta editing not wired yet, ext4 SELinux contexts not applied by
+  mke2fs, super repack needs lpmake which is not bundled, boot repack
+  does not re-sign AVB)
 - Kernel module viewer/creator, XAPK/APKS/APKM install with OBB copy
 
 ### Network
@@ -198,6 +209,10 @@ by others, credited here and in the app's About screen:
 - **libtorrent** (jlibtorrent) — torrent/magnet downloads
 - **junrar** — RAR extraction
 - **smbj / sshj** by hierynomus (Apache-2.0) — SMB and SFTP
+- **MIO-KITCHEN** by ColdWindScholar — Kitchen workflow reference
+- **erofs-utils** (GPL-2.0), **e2fsprogs** (GPL-2.0), **dtc**
+  (GPL-2.0), **MagiskBoot** by topjohnwu (GPL-3.0) — Kitchen native
+  repack tools, built/fetched in CI (`scripts/build-kitchen.sh`)
 - Apache Commons Compress, XZ for Java, Coil, ZXing, AndroidX/Media3
   (Apache-2.0 and similar permissive licences)
 

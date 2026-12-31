@@ -17,7 +17,7 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
-import androidx.compose.material.icons.filled.FolderShared
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Card
@@ -81,8 +81,10 @@ fun ToolsScreen(
         ToolTile("Network", "SMB, SFTP, WebDAV, share", Icons.Filled.Wifi) {
             onOpenNetwork()
         },
-        ToolTile("FTP / WiFi share", "Share over local network", Icons.Filled.FolderShared) {
-            onOpenNetwork()
+        // V1.5.43: FTP / WiFi share tile removed from Dev
+        // (Hizvoice) — both still live inside Network.
+        ToolTile("Kitchen", "Unpack / repack ROM images", Icons.Filled.Build) {
+            onOpenSystem("kitchen")
         }
     )
 

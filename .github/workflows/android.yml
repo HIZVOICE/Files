@@ -43,6 +43,11 @@ jobs:
       - name: Build 7zz arm64 (real 7-Zip)
         run: bash scripts/build-7zz.sh
 
+      # V1.5.43 Kitchen native repack tools (erofs-utils,
+      # e2fsprogs, dtc, magiskboot) arm64 into jniLibs.
+      - name: Build Kitchen tools arm64
+        run: bash scripts/build-kitchen.sh
+
       # V1.3.0 fixed signing key: decode the repo-secret keystore so
       # debug + release sign with the SAME key on every runner
       # (updates install over; no uninstall per build).
@@ -179,11 +184,13 @@ jobs:
           Files ${VERSION} — open-source Android file manager by Hizvoice.
 
           ## What's new in ${VERSION}
-          - Fresh-start seekbar loop fixed: a video started from scratch could loop the seekbar back to 0:00 while a resumed video was clean. The seekbar clock now starts only when playback really starts (fresh start and resume alike), a stale stop event from the previous video can no longer unload the new one and restart it from zero, and the shown position never moves backward while playing except on your own seek or repeat. Seekbar, notification and resume position all share the fix.
+          - Dev Kitchen: unpack, edit and repack ROM images on the phone - boot, vendor_boot, dtbo, super, sparse, ext4, EROFS, payload.bin and logo. Projects in Download/FilesKitchen with parts/tree folders, generated fs_config.txt + file_contexts.txt, background progress, arm64 native repack tools (mkfs.erofs, mke2fs, dtc, magiskboot) built in CI from upstream sources. Honest limits in-app: payload repack and vbmeta editing not wired yet, ext4 SELinux contexts not applied by mke2fs, super repack needs lpmake (not bundled), boot repack does not re-sign AVB.
+          - FTP / WiFi share tile removed from Dev (still inside Network).
           ## Credits and licences
           - Video/audio playback uses LibVLC 3.6.5 by the VideoLAN team (videolan.org), licensed under the GNU Lesser General Public License v2.1 (LGPL-2.1). LibVLC source: code.videolan.org/videolan/vlc
           - Bundled adb (platform-tools 34, arm64) via termux-adb-fastboot, Apache License 2.0.
           - 7-Zip 7zz by Igor Pavlov (7-zip.org), source github.com/ip7z/7zip (pinned tag in scripts/build-7zz.sh), GNU LGPL v2.1 or later with unRAR restriction.
+          - Kitchen workflow inspired by MIO-KITCHEN by ColdWindScholar (github.com/ColdWindScholar/MIO-KITCHEN-SOURCE); Files Kitchen is its own implementation. Native tools: erofs-utils (GPL-2.0), e2fsprogs (GPL-2.0), dtc (GPL-2.0), MagiskBoot by topjohnwu (GPL-3.0), built/fetched in CI (scripts/build-kitchen.sh).
           - Files itself is by Hizvoice.
 
           ## Install

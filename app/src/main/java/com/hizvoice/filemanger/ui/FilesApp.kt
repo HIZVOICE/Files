@@ -1002,6 +1002,12 @@ fun FilesApp(
                 onBack = { systemPage = null }
             )
         }
+        "kitchen" -> {
+            BackHandler { systemPage = null }
+            com.hizvoice.filemanger.ui.heavy.KitchenScreen(
+                onBack = { systemPage = null }
+            )
+        }
         "module" -> {
             BackHandler { systemPage = null }
             com.hizvoice.filemanger.ui.heavy.ModuleCreatorScreen(

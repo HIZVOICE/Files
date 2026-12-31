@@ -74,6 +74,8 @@ class MainActivity : FragmentActivity() {
         CrashLogger.install(this)
         com.hizvoice.filemanger.archive.SevenZipNative.nativeDir =
             applicationInfo.nativeLibraryDir
+        com.hizvoice.filemanger.heavy.KitchenNative.nativeDir =
+            applicationInfo.nativeLibraryDir
         Settings.migrateV1520(this)
         super.onCreate(savedInstanceState)
         handleOpenPlayerIntent(intent); handleShareIntent(intent)
