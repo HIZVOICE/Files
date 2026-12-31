@@ -34,6 +34,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.hizvoice.filemanger.heavy.InfoLine
 import com.hizvoice.filemanger.heavy.Kitchen
+import com.hizvoice.filemanger.heavy.AvbTool
 import com.hizvoice.filemanger.heavy.KitchenNative
 import com.hizvoice.filemanger.tasks.BackgroundTasks
 import com.hizvoice.filemanger.ui.components.PillButton
@@ -107,6 +108,17 @@ fun KitchenScreen(onBack: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Boot warning: repacked boot is re-signed with the " +
+                    "AOSP test key (avbtool add_hash_footer). It only " +
+                    "boots with vbmeta verification disabled (flags 3) " +
+                    "or an unlocked bootloader — never as an OEM " +
+                    "signature. Repack a vbmeta project to patch its " +
+                    "flags, or create a disabled vbmeta below.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
             Spacer(Modifier.height(12.dp))
             OutlinedTextField(
                 imagePath, { imagePath = it },
@@ -159,6 +171,26 @@ fun KitchenScreen(onBack: () -> Unit) {
                     }
                 })
             }
+
+            Spacer(Modifier.height(10.dp))
+            PillButton("Create disabled vbmeta (flags 3)", filled = false, onClick = {
+                scope.launch {
+                    message = withContext(Dispatchers.IO) {
+                        try {
+                            val dest = File(download, "vbmeta_disabled.img")
+                            AvbTool.makeDisabledVbmeta(dest)
+                            "Created ${dest.absolutePath} " +
+                                "(${dest.length()} bytes, flags " +
+                                "${AvbTool.vbmetaFlags(dest)} — hashtree + " +
+                                "verification disabled). Flash it as " +
+                                "vbmeta only if you know your device " +
+                                "accepts a blank disabled vbmeta."
+                        } catch (e: Exception) {
+                            "Create failed: ${e.message}"
+                        }
+                    }
+                }
+            })
 
             if (lines.isNotEmpty()) {
                 Spacer(Modifier.height(14.dp))
@@ -280,11 +312,15 @@ fun KitchenScreen(onBack: () -> Unit) {
             Spacer(Modifier.height(10.dp))
             Text(
                 "Honest limits: payload.bin repack and vbmeta " +
-                    "descriptor editing are not wired; ext4 repack " +
-                    "via mke2fs does not apply SELinux contexts; " +
-                    "EROFS unpack uses bundled extract.erofs; " +
-                    "super unpack/repack uses bundled " +
-                    "lpunpack/lpmake; boot repack does not re-sign AVB. " +
+                    "descriptor editing are not wired. ext4 repack " +
+                    "is mke2fs + e2fsdroid, applying fs_config + " +
+                    "SELinux contexts (real plat/vendor contexts " +
+                    "saved on unpack when present). EROFS repack " +
+                    "is mkfs.erofs with --file-contexts + " +
+                    "--fs-config-file. Boot repack re-signs AVB " +
+                    "with the AOSP test key (built-in avbtool); " +
+                    "vbmeta repack patches flags to 3. Super " +
+                    "unpack/repack uses bundled lpunpack/lpmake. " +
                     "A missing tool fails by name, never silently.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant

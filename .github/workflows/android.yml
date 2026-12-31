@@ -162,7 +162,7 @@ jobs:
           unzip -l "$APK" | grep -E 'lib/arm64-v8a/lib.*\.so' || true
           for lib in libmkfserofs.so libextracterofs.so libmke2fs.so \
                      libe2fsck.so liblpmake.so liblpunpack.so \
-                     libmagiskboot.so libdtc.so; do
+                     libmagiskboot.so libdtc.so libe2fsdroid.so; do
             if unzip -l "$APK" | grep -q "lib/arm64-v8a/$lib"; then
               echo "APK_GATE $lib present"
             else
@@ -204,12 +204,12 @@ jobs:
           Files ${VERSION} — open-source Android file manager by Hizvoice.
 
           ## What's new in ${VERSION}
-          - Dev Kitchen fix: extract.erofs, lpmake and lpunpack are now bundled (arm64, built in CI from upstream sources), so EROFS unpack and super unpack/repack run on the phone. CI now fails if any Kitchen native tool is missing or not arm64, instead of shipping it missing.
+          - Dev Kitchen bootloop blockers fixed: ext4 repack is now mke2fs + bundled e2fsdroid applying fs_config permissions and SELinux file_contexts (real plat/vendor contexts saved from the image on unpack); boot repack re-signs AVB (add_hash_footer, SHA256_RSA2048) with Files' own Kotlin avbtool subset and the public AOSP test key — it only boots with vbmeta verification disabled (flags 3) or an unlocked bootloader; vbmeta repack patches flags to 3 (byte 0x7B) and Kitchen can create a blank disabled vbmeta; EROFS repack passes --file-contexts/--fs-config-file with the right mount point. AVB footer/vbmeta parsing fixed to big-endian. e2fsdroid is smoke-tested under qemu in CI.
           ## Credits and licences
           - Video/audio playback uses LibVLC 3.6.5 by the VideoLAN team (videolan.org), licensed under the GNU Lesser General Public License v2.1 (LGPL-2.1). LibVLC source: code.videolan.org/videolan/vlc
           - Bundled adb (platform-tools 34, arm64) via termux-adb-fastboot, Apache License 2.0.
           - 7-Zip 7zz by Igor Pavlov (7-zip.org), source github.com/ip7z/7zip (pinned tag in scripts/build-7zz.sh), GNU LGPL v2.1 or later with unRAR restriction.
-          - Kitchen workflow inspired by MIO-KITCHEN by ColdWindScholar (github.com/ColdWindScholar/MIO-KITCHEN-SOURCE); Files Kitchen is its own implementation. Native tools: erofs-tools by sekaiacg (extract.erofs + mkfs.erofs, GPL-2.0, github.com/sekaiacg/erofs-tools), e2fsprogs (GPL-2.0), dtc (GPL-2.0), MagiskBoot by topjohnwu (GPL-3.0), lpmake/lpunpack from AOSP partition_tools (Apache-2.0, via github.com/itsNileshHere/android-lptools), built/fetched in CI (scripts/build-kitchen.sh).
+          - Kitchen workflow inspired by MIO-KITCHEN by ColdWindScholar (github.com/ColdWindScholar/MIO-KITCHEN-SOURCE); Files Kitchen is its own implementation. Native tools: erofs-tools by sekaiacg (extract.erofs + mkfs.erofs, GPL-2.0, github.com/sekaiacg/erofs-tools), e2fsprogs (GPL-2.0), dtc (GPL-2.0), MagiskBoot by topjohnwu (GPL-3.0), lpmake/lpunpack from AOSP partition_tools (Apache-2.0, via github.com/itsNileshHere/android-lptools), e2fsdroid from AOSP e2fsprogs (static arm64 build by github.com/lzhiyong/android-sdk-tools, Apache-2.0, pinned + SHA-256 verified), built/fetched in CI (scripts/build-kitchen.sh). AVB signing is Files' own Kotlin avbtool subset using the public AOSP test key (external/avb, Apache-2.0).
           - Files itself is by Hizvoice.
 
           ## Install

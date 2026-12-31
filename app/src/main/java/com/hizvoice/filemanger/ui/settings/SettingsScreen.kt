@@ -759,7 +759,7 @@ fun SettingsScreen(
             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
         ) {
             Column(modifier = Modifier.padding(12.dp)) {
-                Text("Files 1.5.44", style = MaterialTheme.typography.bodyLarge)
+                Text("Files 1.5.45", style = MaterialTheme.typography.bodyLarge)
                 Text(
                     "com.hizvoice.filemanger — open-source file manager by Hizvoice",
                     style = MaterialTheme.typography.bodySmall,
@@ -798,7 +798,12 @@ fun SettingsScreen(
                         "e2fsprogs (GPL-2.0), dtc (GPL-2.0), " +
                         "MagiskBoot by topjohnwu (GPL-3.0), " +
                     "lpmake/lpunpack from AOSP partition_tools " +
-                    "(Apache-2.0, via itsNileshHere/android-lptools).",
+                    "(Apache-2.0, via itsNileshHere/android-lptools), " +
+                    "e2fsdroid from AOSP e2fsprogs (static arm64 " +
+                    "build by lzhiyong/android-sdk-tools, Apache-2.0). " +
+                    "AVB signing is Files' own Kotlin avbtool " +
+                    "subset using the public AOSP test key " +
+                    "(external/avb, Apache-2.0).",
                     style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

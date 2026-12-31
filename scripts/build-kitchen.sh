@@ -12,6 +12,14 @@
 #   magiskboot                  Magisk release APK lib (GPL-3.0)
 #   lpmake / lpunpack           AOSP partition_tools (Apache-2.0)
 #                               via itsNileshHere/android-lptools
+#   e2fsdroid                   AOSP e2fsprogs contrib/android
+#                               (GPL-2.0/Apache-2.0), static arm64
+#                               build by lzhiyong/android-sdk-tools
+#                               (pinned release + SHA-256, qemu
+#                               smoke-tested below; building it
+#                               standalone needs libselinux/sepol/
+#                               pcre2/cutils/base/log/sparse)
+# avbtool is own Kotlin (heavy/AvbTool.kt), no binary.
 # sparse <-> raw is own Kotlin, no binary needed.
 set -uo pipefail
 
@@ -160,6 +168,60 @@ STUB
 report lpmake liblpmake.so
 report lpunpack liblpunpack.so
 
+# ------------------------------------------- e2fsdroid
+# Static arm64 e2fsdroid from lzhiyong/android-sdk-tools
+# pinned release (built from AOSP sources with their CMake
+# system, Apache-2.0). Zip and binary SHA-256 pinned here;
+# a mismatch fails the build. Smoke-tested under qemu below
+# so a non-running binary can never ship silently.
+(
+  set -e
+  E2FSDROID_TAG="37.0.0"
+  E2FSDROID_ZIP_SHA256="f6a4783f86e4edb164df6e5444681f817039f5a75f626299e55904e82795e234"
+  E2FSDROID_BIN_SHA256="f4d9e0d6887026b82f1ea3653a105280d7b49f15e43e5e1b0b8fe60287b29ee6"
+  curl -fsSL -o "$WORK/ast.zip" \
+    "https://github.com/lzhiyong/android-sdk-tools/releases/download/$E2FSDROID_TAG/android-sdk-tools-static-aarch64.zip"
+  echo "$E2FSDROID_ZIP_SHA256  $WORK/ast.zip" | sha256sum -c -
+  cd "$WORK" && unzip -o -q ast.zip "platform-tools/e2fsdroid"
+  echo "$E2FSDROID_BIN_SHA256  $WORK/platform-tools/e2fsdroid" | sha256sum -c -
+  install_tool "$WORK/platform-tools/e2fsdroid" libe2fsdroid.so
+) || echo "e2fsdroid fetch failed"
+report e2fsdroid libe2fsdroid.so
+
+# e2fsdroid smoke test: run the arm64 binary under qemu on
+# a real ext4 image and verify it populates + labels.
+if [ -f "$DEST/libe2fsdroid.so" ]; then
+  (
+    set -e
+    sudo apt-get install -y -qq qemu-user-static e2fsprogs >/dev/null
+    SMOKE="$(mktemp -d)"
+    mkdir -p "$SMOKE/tree/bin" "$SMOKE/tree/etc"
+    echo hello > "$SMOKE/tree/etc/hello.txt"
+    printf '#!/bin/sh\necho hi\n' > "$SMOKE/tree/bin/tool"
+    cat > "$SMOKE/fs_config.txt" <<'EOF'
+/system 0 0 0755
+/system/bin 0 0 0755
+/system/bin/tool 0 2000 0755
+/system/etc 0 0 0755
+/system/etc/hello.txt 0 0 0644
+EOF
+    cat > "$SMOKE/file_contexts.txt" <<'EOF'
+/system u:object_r:system_file:s0
+/system/bin(/.*)? u:object_r:system_file:s0
+/system/etc(/.*)? u:object_r:system_file:s0
+EOF
+    dd if=/dev/zero of="$SMOKE/system.img" bs=4096 count=8192 2>/dev/null
+    mke2fs -t ext4 -b 4096 -L system -O ^metadata_csum,^64bit -F "$SMOKE/system.img" 8192 >/dev/null 2>&1
+    qemu-aarch64-static "$DEST/libe2fsdroid.so" -e -T 0 \
+      -S "$SMOKE/file_contexts.txt" -C "$SMOKE/fs_config.txt" \
+      -f "$SMOKE/tree" -a /system "$SMOKE/system.img"
+    debugfs -R "ls -l /etc" "$SMOKE/system.img" 2>/dev/null | grep -q hello.txt
+    debugfs -R "ea_list /etc/hello.txt" "$SMOKE/system.img" 2>/dev/null | grep -qi "selinux"
+    echo "KITCHEN_SMOKE e2fsdroid OK (populated ext4, SELinux xattr present)"
+    rm -rf "$SMOKE"
+  ) || { echo "::error::e2fsdroid qemu smoke test FAILED" >&2; exit 1; }
+fi
+
 ls -la "$DEST"
 
 # ------------------------- V1.5.44 hard gate: all or fail
@@ -172,7 +234,8 @@ for pair in \
   "lpmake liblpmake.so" \
   "lpunpack liblpunpack.so" \
   "magiskboot libmagiskboot.so" \
-  "dtc libdtc.so"; do
+  "dtc libdtc.so" \
+  "e2fsdroid libe2fsdroid.so"; do
   set -- $pair
   if [ ! -f "$DEST/$2" ]; then
     echo "::error::Kitchen tool $1 ($2) MISSING — refusing to ship" >&2
@@ -188,4 +251,4 @@ for pair in \
   echo "KITCHEN_GATE $1 OK arm64 $(stat -c%s "$DEST/$2") bytes"
 done
 [ "$fail" -eq 0 ] || exit 1
-echo "Kitchen native tools done (all 8 bundled, arm64 verified)"
+echo "Kitchen native tools done (all 9 bundled, arm64 verified)"

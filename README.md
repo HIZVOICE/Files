@@ -18,11 +18,11 @@ all from one app with its own word-and-pill interface.
 
 ## Download
 
-**Latest release: V1.5.44**
+**Latest release: V1.5.45**
 
-- Direct APK: https://github.com/HIZVOICE/Files/releases/download/v1.5.44/Files-V1.5.44.apk
+- Direct APK: https://github.com/HIZVOICE/Files/releases/download/v1.5.45/Files-V1.5.45.apk
 - All releases: https://github.com/HIZVOICE/Files/releases
-- SHA-256: see the V1.5.44 release notes
+- SHA-256: see the V1.5.45 release notes
 - Package: `com.hizvoice.filemanger`
 
 Download the APK, allow "install unknown apps" for your browser or file
@@ -137,14 +137,20 @@ root browser, permission/SELinux editing, remount and the root terminal.
 - **Dev Kitchen** (V1.5.43): unpack, edit and repack ROM images on the
   phone — boot, vendor_boot, dtbo, super, sparse, ext4, EROFS,
   payload.bin and logo. Projects live in `Download/FilesKitchen` with
-  `parts/` or `tree/` folders plus generated `fs_config.txt` and
-  `file_contexts.txt`; repack uses arm64 native tools built in CI from
-  upstream sources (mkfs.erofs, extract.erofs, mke2fs, e2fsck, dtc,
-  magiskboot, lpmake, lpunpack). Workflow
-  inspired by MIO-KITCHEN by ColdWindScholar; Files' Kitchen is its own
-  implementation. Honest limits are shown in-app (payload repack and
-  vbmeta editing not wired yet, ext4 SELinux contexts not applied by
-  mke2fs, boot repack does not re-sign AVB)
+  `parts/` or `tree/` folders plus `fs_config.txt` and
+  `file_contexts.txt` (real plat/vendor SELinux contexts are saved
+  from the image on unpack when present); repack uses arm64 native
+  tools built/fetched in CI from upstream sources (mkfs.erofs,
+  extract.erofs, mke2fs, e2fsck, e2fsdroid, dtc, magiskboot, lpmake,
+  lpunpack). ext4 repack is mke2fs + e2fsdroid applying fs_config +
+  SELinux contexts; EROFS repack passes --file-contexts and
+  --fs-config-file to mkfs.erofs; boot repack re-signs AVB with
+  Files' own Kotlin avbtool subset and the public AOSP test key
+  (only boots with vbmeta verification disabled, flags 3, or an
+  unlocked bootloader); vbmeta repack patches flags to 3. Workflow
+  inspired by MIO-KITCHEN by ColdWindScholar; Files' Kitchen is its
+  own implementation. Honest limits are shown in-app (payload repack
+  and vbmeta descriptor editing not wired yet)
 - Kernel module viewer/creator, XAPK/APKS/APKM install with OBB copy
 
 ### Network
@@ -212,8 +218,12 @@ by others, credited here and in the app's About screen:
 - **MIO-KITCHEN** by ColdWindScholar — Kitchen workflow reference
 - **erofs-tools** by sekaiacg (GPL-2.0), **e2fsprogs** (GPL-2.0),
   **dtc** (GPL-2.0), **MagiskBoot** by topjohnwu (GPL-3.0),
-  **lpmake/lpunpack** from AOSP partition_tools (Apache-2.0) — Kitchen native
-  repack tools, built/fetched in CI (`scripts/build-kitchen.sh`)
+  **lpmake/lpunpack** from AOSP partition_tools (Apache-2.0),
+  **e2fsdroid** from AOSP e2fsprogs (static arm64 build by
+  lzhiyong/android-sdk-tools, Apache-2.0) — Kitchen native repack
+  tools, built/fetched in CI (`scripts/build-kitchen.sh`); AVB
+  signing is Files' own Kotlin avbtool subset using the public AOSP
+  test key (external/avb, Apache-2.0)
 - Apache Commons Compress, XZ for Java, Coil, ZXing, AndroidX/Media3
   (Apache-2.0 and similar permissive licences)
 

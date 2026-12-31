@@ -389,15 +389,13 @@ fun parseBoot(file: File): BootInfo {
     val kernel = parts.first { it.name == "kernel" }
     val ramdisk = parts.first { it.name == "ramdisk" }
     val dtb = parts.firstOrNull { it.name == "dtb" || it.name == "recovery_dtbo" }
-    // AVB footer: last 64 bytes, magic "AVBf".
+    // AVB footer: last 64 bytes, magic "AVBf", fields
+    // big-endian (libavb avb_footer.h).
     var avbFooter = false
     var avbOriginal = 0L
-    if (file.length() >= 64) {
-        val foot = readAt(file, file.length() - 64, 64)
-        if (String(foot, 0, 4, Charsets.US_ASCII) == "AVBf") {
-            avbFooter = true
-            avbOriginal = Le(foot).u64(12)
-        }
+    AvbTool.parseFooter(file)?.let {
+        avbFooter = true
+        avbOriginal = it.originalImageSize
     }
     val (rdFormat, rdFiles) = ramdiskListing(file, ramdisk.offset, ramdisk.size)
     return BootInfo(
@@ -717,19 +715,22 @@ fun repackBoot(
         }
     }
     // Carry AVB footer + vbmeta blob if present (streamed).
+    // Footer fields are big-endian. NOTE: carried signature
+    // no longer matches edited data — Kitchen repack
+    // re-signs with AvbTool instead; this surface only
+    // carries, and its UI says so.
     if (info.avbFooter) {
         val foot = readAt(src, src.length() - 64, 64)
-        val fle = Le(foot)
-        val vbmetaOff = fle.u64(20)
-        val vbmetaSize = fle.u64(28)
+        val vbmetaOff = AvbTool.beU64(foot, 20)
+        val vbmetaSize = AvbTool.beU64(foot, 28)
         val dataEnd = dest.length()
         java.io.FileOutputStream(dest, true).buffered().use { out ->
             if (vbmetaSize > 0 && vbmetaOff + vbmetaSize <= src.length() - 64) {
                 copyRangeTo(src, vbmetaOff, vbmetaSize, out)
-                putU64(foot, 12, dataEnd)
-                putU64(foot, 20, dataEnd)
+                AvbTool.putBeU64(foot, 12, dataEnd)
+                AvbTool.putBeU64(foot, 20, dataEnd)
             } else {
-                putU64(foot, 12, dataEnd)
+                AvbTool.putBeU64(foot, 12, dataEnd)
             }
             out.write(foot)
         }
@@ -887,77 +888,99 @@ fun dtbInfo(file: File): List<InfoLine> {
 // --------------------------------------------------------------- vbmeta
 
 fun vbmetaInfo(file: File): List<InfoLine> {
+    // AVB vbmeta header + descriptors are big-endian
+    // (libavb avb_vbmeta_image.h). V1.5.45 fix: earlier
+    // builds read them little-endian at wrong offsets.
     val head = readAt(file, 0, 256)
-    val le = Le(head)
-    require(String(head, 0, 4, Charsets.US_ASCII) == "AVB0") { "not vbmeta" }
+    val h = AvbTool.parseHeader(head)
     val algoNames = mapOf(
         0L to "NONE", 1L to "SHA256_RSA2048", 2L to "SHA256_RSA4096",
         3L to "SHA256_RSA8192", 4L to "SHA512_RSA2048",
         5L to "SHA512_RSA4096", 6L to "SHA512_RSA8192"
     )
-    val authSize = le.u64(12)
-    val auxSize = le.u64(20)
-    val algo = le.u32(28)
-    val descOff = le.u64(64); val descSize = le.u64(72)
-    val rollback = le.u64(80)
-    val flags = le.u32(88)
-    val release = le.str(96, 48)
     val lines = mutableListOf(
-        InfoLine("Algorithm", algoNames[algo] ?: algo.toString()),
-        InfoLine("Flags", "$flags" + when {
-            flags == 3L -> " (hashtree + verification disabled)"
-            flags == 2L -> " (verification disabled)"
-            flags == 1L -> " (hashtree disabled)"
+        InfoLine("Algorithm", algoNames[h.algorithm] ?: h.algorithm.toString()),
+        InfoLine("Flags", "${h.flags}" + when {
+            h.flags == 3L -> " (hashtree + verification disabled)"
+            h.flags == 2L -> " (verification disabled)"
+            h.flags == 1L -> " (hashtree disabled)"
             else -> ""
         }),
-        InfoLine("Rollback index", rollback.toString()),
-        InfoLine("Release", release.ifBlank { "—" }),
-        InfoLine("Auth block", "$authSize bytes"),
-        InfoLine("Aux block", "$auxSize bytes")
+        InfoLine("Rollback index", h.rollbackIndex.toString()),
+        InfoLine("Release", h.release.ifBlank { "—" }),
+        InfoLine("Auth block", "${h.authBlockSize} bytes"),
+        InfoLine("Aux block", "${h.auxBlockSize} bytes")
     )
-    // Descriptors live in the auxiliary block: header 256 + auth + descOff.
-    val descBase = 256 + authSize + descOff
-    if (descSize > 0 && descBase + descSize <= file.length()) {
-        val desc = Le(readAt(file, descBase, descSize.toInt().coerceAtMost(1 shl 20)))
+    // Descriptors live in the auxiliary block:
+    // header 256 + auth + descriptorsOffset.
+    val descBase = 256 + h.authBlockSize + h.descriptorsOffset
+    if (h.descriptorsSize > 0 && descBase + h.descriptorsSize <= file.length()) {
+        val desc = readAt(
+            file, descBase,
+            h.descriptorsSize.toInt().coerceAtMost(1 shl 20)
+        )
         var pos = 0
         var guard = 0
-        while (pos + 16 <= desc.b.size && guard++ < 256) {
-            val tag = desc.u64(pos)
-            val following = desc.u64(pos + 8)
+        while (pos + 16 <= desc.size && guard++ < 256) {
+            val tag = AvbTool.beU64(desc, pos)
+            val following = AvbTool.beU64(desc, pos + 8)
             val body = pos + 16
             when (tag) {
-                0L -> { // property
-                    if (body + 16 <= desc.b.size) {
-                        val kSize = desc.u64(body).toInt()
-                        val vSize = desc.u64(body + 8).toInt()
-                        val key = desc.str(body + 16, kSize)
-                        val value = desc.str(body + 17 + kSize, vSize)
-                        lines += InfoLine("Property $key", value)
+                0L -> { // property: key_size, value_size, key\0value\0
+                    if (body + 16 <= desc.size) {
+                        val kSize = AvbTool.beU64(desc, body).toInt()
+                        val vSize = AvbTool.beU64(desc, body + 8).toInt()
+                        if (kSize in 0..4096 && vSize in 0..65536 &&
+                            body + 16 + kSize + 1 + vSize <= desc.size
+                        ) {
+                            val key = String(desc, body + 16, kSize, Charsets.UTF_8)
+                            val value = String(
+                                desc, body + 17 + kSize, vSize, Charsets.UTF_8
+                            )
+                            lines += InfoLine("Property $key", value)
+                        }
                     }
                 }
-                1L -> lines += InfoLine("Hashtree descriptor", "$following bytes")
-                2L -> { // hash
-                    if (body + 72 <= desc.b.size) {
-                        val nameSize = desc.u64(body + 64).toInt()
-                        lines += InfoLine(
-                            "Hash partition",
-                            desc.str(body + 72, nameSize)
-                        )
+                1L -> { // hashtree: partition name after 180-byte struct
+                    lines += InfoLine("Hashtree descriptor", "$following bytes")
+                    if (pos + 180 <= desc.size) {
+                        val nameLen = AvbTool.beU32(desc, pos + 104).toInt()
+                        if (nameLen in 1..128 && pos + 180 + nameLen <= desc.size) {
+                            lines += InfoLine(
+                                "Hashtree partition",
+                                String(desc, pos + 180, nameLen, Charsets.UTF_8)
+                            )
+                        }
+                    }
+                }
+                2L -> { // hash: name after 132-byte struct
+                    if (pos + 132 <= desc.size) {
+                        val nameLen = AvbTool.beU32(desc, pos + 56).toInt()
+                        val imgSize = AvbTool.beU64(desc, pos + 16)
+                        if (nameLen in 1..128 && pos + 132 + nameLen <= desc.size) {
+                            lines += InfoLine(
+                                "Hash partition",
+                                String(desc, pos + 132, nameLen, Charsets.UTF_8) +
+                                    " ($imgSize bytes)"
+                            )
+                        }
                     }
                 }
                 3L -> lines += InfoLine("Kernel cmdline descriptor", "$following bytes")
-                4L -> { // chain partition
-                    if (body + 80 <= desc.b.size) {
-                        val nameSize = desc.u64(body + 72).toInt()
-                        lines += InfoLine(
-                            "Chain partition",
-                            desc.str(body + 80, nameSize)
-                        )
+                4L -> { // chain: rollback loc, name len, reserved, name
+                    if (pos + 88 <= desc.size) {
+                        val nameLen = AvbTool.beU32(desc, pos + 20).toInt()
+                        if (nameLen in 1..128 && pos + 88 + nameLen <= desc.size) {
+                            lines += InfoLine(
+                                "Chain partition",
+                                String(desc, pos + 88, nameLen, Charsets.UTF_8)
+                            )
+                        }
                     }
                 }
                 else -> lines += InfoLine("Descriptor tag $tag", "$following bytes")
             }
-            if (following < 0 || following > desc.b.size) break
+            if (following < 0 || body + following > desc.size) break
             pos = body + following.toInt()
             pos = (pos + 7) and 7.inv() // descriptors are 8-byte aligned
         }

@@ -35,7 +35,8 @@ object KitchenNative {
         "lpmake" to "liblpmake.so",
         "lpunpack" to "liblpunpack.so",
         "magiskboot" to "libmagiskboot.so",
-        "dtc" to "libdtc.so"
+        "dtc" to "libdtc.so",
+        "e2fsdroid" to "libe2fsdroid.so"
         // sparse <-> raw is own Kotlin (DevFormats), no binary.
     )
 
@@ -50,7 +51,8 @@ object KitchenNative {
         val bin = binary(tool)
         if (bin != null) "$tool — bundled (${bin.length() / 1024} KB)"
         else "$tool — not bundled in this build"
-    }
+    } + "avbtool — built-in Kotlin (add_hash_footer / " +
+        "make_vbmeta_image / vbmeta patch, AOSP test key)"
 
     data class RunResult(val exitCode: Int, val output: String)
 
@@ -264,7 +266,10 @@ object Kitchen {
                 writeManifest(destDir, kind, src, mapOf(
                     "header_version" to info.headerVersion.toString(),
                     "page_size" to info.pageSize.toString(),
-                    "cmdline" to info.cmdline.replace("\n", " ")
+                    "cmdline" to info.cmdline.replace("\n", " "),
+                    "avb_footer" to info.avbFooter.toString(),
+                    "partition_size" to src.length().toString(),
+                    "partition_name" to partitionNameOf(src)
                 ))
                 "Boot unpacked: ${info.parts.joinToString { it.name }}. " +
                     "Edit parts/kernel.img or parts/ramdisk.img, then Repack."
@@ -341,12 +346,21 @@ object Kitchen {
             "ext4", "erofs" -> {
                 val tree = File(destDir, "tree").apply { mkdirs() }
                 val count = extractTree(src, kind, tree, isCancelled, onProgress)
+                // Real SELinux contexts from the image beat
+                // generated guesses: plat/vendor file_contexts
+                // saved as the project file_contexts.txt.
+                val contextsSource = saveRealFileContexts(destDir, tree)
                 writeFsConfigAndContexts(destDir, tree)
                 writeManifest(destDir, kind, src, mapOf(
-                    "files" to count.toString()
+                    "files" to count.toString(),
+                    "mount_point" to mountPointOf(src, tree),
+                    "contexts_source" to (contextsSource ?: "generated")
                 ))
                 "$kind tree extracted: $count files into tree/, " +
-                    "fs_config.txt + file_contexts.txt generated. " +
+                    "fs_config.txt generated, file_contexts.txt " +
+                    (if (contextsSource != null)
+                        "saved from $contextsSource in the image. "
+                    else "generated. ") +
                     "Edit tree/, fix the two txt files if needed, then Repack."
             }
             "payload" -> {
@@ -376,8 +390,14 @@ object Kitchen {
             }
             "vbmeta" -> {
                 src.copyTo(File(partsDir, "vbmeta.img"), overwrite = true)
-                writeManifest(destDir, kind, src)
-                "vbmeta copied to parts/. Editing descriptors is not wired yet — repack writes it back unchanged."
+                val flags = runCatching { AvbTool.vbmetaFlags(src) }
+                    .getOrDefault(-1)
+                writeManifest(destDir, kind, src, mapOf(
+                    "flags" to flags.toString()
+                ))
+                "vbmeta copied to parts/ (flags $flags). Repack patches " +
+                    "flags to 3 (hashtree + verification disabled, " +
+                    "byte 0x7B). Descriptor editing is not wired."
             }
             "logo" -> {
                 src.copyTo(File(partsDir, "logo.img"), overwrite = true)
@@ -388,6 +408,86 @@ object Kitchen {
         }
         onProgress("Done", src.length(), src.length())
         return summary
+    }
+
+    /** Partition name guess: boot.img -> boot, boot_a.img -> boot. */
+    fun partitionNameOf(src: File): String {
+        val base = src.nameWithoutExtension.lowercase()
+        return base.removeSuffix("_a").removeSuffix("_b")
+            .ifBlank { "boot" }
+    }
+
+    /**
+     * Mount point for ext4/EROFS repack contexts: from the
+     * image name (system/vendor/product/odm/...), or "/"
+     * for system-as-root trees containing system/.
+     */
+    fun mountPointOf(src: File, tree: File): String {
+        if (File(tree, "system").isDirectory &&
+            File(tree, "system/build.prop").isFile
+        ) return "/"
+        val base = src.nameWithoutExtension.lowercase()
+            .removeSuffix("_a").removeSuffix("_b")
+        return when (base) {
+            "system", "vendor", "product", "odm", "system_ext",
+            "vendor_dlkm", "odm_dlkm", "system_dlkm" -> "/$base"
+            else -> "/system"
+        }
+    }
+
+    /**
+     * Copy real plat/vendor file_contexts out of an extracted
+     * tree into the project as file_contexts.txt. Returns the
+     * source path inside the tree, or null if none found.
+     * Existing project file_contexts.txt is never overwritten.
+     */
+    fun saveRealFileContexts(projectDir: File, tree: File): String? {
+        val dest = File(projectDir, "file_contexts.txt")
+        if (dest.isFile) return "existing file_contexts.txt"
+        val candidates = listOf(
+            "etc/selinux/plat_file_contexts",
+            "etc/selinux/vendor_file_contexts",
+            "system/etc/selinux/plat_file_contexts",
+            "system/etc/selinux/vendor_file_contexts",
+            "etc/selinux/plat_file_contexts.cil",
+            "etc/selinux/vendor_file_contexts.cil"
+        )
+        for (rel in candidates) {
+            val f = File(tree, rel)
+            if (f.isFile && f.length() > 0) {
+                f.copyTo(dest, overwrite = false)
+                return rel
+            }
+        }
+        return null
+    }
+
+    /**
+     * Derive mount-prefixed fs_config / file_contexts for
+     * e2fsdroid + mkfs.erofs: their lookups use full paths
+     * including the mount point (/system/bin/...), while
+     * Kitchen's generated files are tree-relative (/bin/...).
+     * Real plat/vendor contexts already carry full paths and
+     * are passed unchanged ([prefixContexts] false).
+     */
+    fun mountPrefixedConfig(
+        lines: List<String>, mountPoint: String, isContexts: Boolean
+    ): List<String> {
+        if (mountPoint == "/") return lines
+        return lines.map { line ->
+            val t = line.trim()
+            if (t.isEmpty() || t.startsWith("#")) return@map line
+            val sp = t.indexOfFirst { it.isWhitespace() }
+            if (sp < 0) return@map line
+            val path = t.substring(0, sp)
+            val rest = t.substring(sp)
+            when {
+                path == mountPoint || path.startsWith("$mountPoint/") -> line
+                path == "/" -> mountPoint + rest
+                path.startsWith("/") -> mountPoint + path + rest
+                else -> "$mountPoint/$path$rest"
+            }
+        }
     }
 
     private fun extractTree(
@@ -439,8 +539,81 @@ object Kitchen {
         }
         when (kind) {
             "ext4" -> {
-                val img = Ext4Image(src)
-                walkExt4(img, 2, tree)
+                val tree = File(projectDir, "tree")
+                require(tree.isDirectory) { "tree/ missing — re-unpack first" }
+                writeFsConfigAndContexts(projectDir, tree)
+                val treeBytes = tree.walkTopDown().filter { it.isFile }
+                    .sumOf { it.length() }
+                val origSize = project.manifest["source_size"]
+                    ?.toLongOrNull() ?: 0
+                val sizeBytes = maxOf(
+                    alignUp((treeBytes * 13 / 10).coerceAtLeast(16L shl 20), 4096),
+                    if (origSize > 0) alignUp(origSize, 4096) else 0
+                )
+                val blocks = sizeBytes / 4096
+                val label = project.sourceName.substringBefore('.')
+                    .take(16).ifBlank { "system" }
+                val mount = project.manifest["mount_point"]
+                    ?.ifBlank { null } ?: "/system"
+                val realContexts =
+                    (project.manifest["contexts_source"] ?: "generated") !=
+                        "generated"
+                // e2fsdroid lookups use full mount-prefixed
+                // paths; derive prefixed copies. Real plat/
+                // vendor contexts already carry full paths.
+                val fsConfigDerived = File(projectDir, "fs_config.e2fsdroid.txt")
+                fsConfigDerived.writeText(
+                    mountPrefixedConfig(
+                        File(projectDir, "fs_config.txt").readLines(),
+                        mount, isContexts = false
+                    ).joinToString("\n") + "\n"
+                )
+                val contextsFile = if (realContexts) {
+                    File(projectDir, "file_contexts.txt")
+                } else {
+                    File(projectDir, "file_contexts.e2fsdroid.txt").also {
+                        it.writeText(
+                            mountPrefixedConfig(
+                                File(projectDir, "file_contexts.txt").readLines(),
+                                mount, isContexts = true
+                            ).joinToString("\n") + "\n"
+                        )
+                    }
+                }
+                onProgress("Repacking ext4 (mke2fs)", 0, sizeBytes)
+                dest.delete()
+                // 1) mke2fs formats an empty ext4 of exact size.
+                KitchenNative.runChecked(
+                    "mke2fs",
+                    listOf(
+                        "-t", "ext4", "-b", "4096",
+                        "-L", label,
+                        "-O", "^metadata_csum,^64bit",
+                        "-F", dest.absolutePath, blocks.toString()
+                    ),
+                    isCancelled = isCancelled
+                ) { onProgress(it.take(60), 0, sizeBytes) }
+                checkCancel()
+                // 2) e2fsdroid populates it, applying
+                // fs_config permissions + SELinux contexts.
+                onProgress("Populating ext4 (e2fsdroid)", 0, sizeBytes)
+                KitchenNative.runChecked(
+                    "e2fsdroid",
+                    listOf(
+                        "-e", "-T", "0",
+                        "-S", contextsFile.absolutePath,
+                        "-C", fsConfigDerived.absolutePath,
+                        "-f", tree.absolutePath,
+                        "-a", mount,
+                        dest.absolutePath
+                    ),
+                    isCancelled = isCancelled
+                ) { onProgress(it.take(60), 0, sizeBytes) }
+                "ext4 repacked with mke2fs + e2fsdroid (${dest.length()} bytes, " +
+                    "label $label, mount $mount). SELinux contexts from " +
+                    (if (realContexts) "the image's own file_contexts"
+                    else "generated file_contexts.txt") +
+                    " and fs_config permissions applied by e2fsdroid."
             }
             "erofs" -> {
                 val img = ErofsImage(src)
@@ -535,10 +708,40 @@ object Kitchen {
                 val kernel = File(partsDir, "kernel.img").takeIf { it.isFile }
                 val ramdisk = File(partsDir, "ramdisk.img").takeIf { it.isFile }
                 onProgress("Repacking boot", 0, original.length())
-                val (before, after) = repackBoot(original, dest, kernel, ramdisk)
-                "Boot repacked (${dest.length()} bytes). " +
+                val tmp = File(projectDir, "boot-unsigned.img")
+                val (before, _) = repackBoot(original, tmp, kernel, ramdisk)
+                checkCancel()
+                // avbtool add_hash_footer, SHA256_RSA2048 with
+                // the AOSP test key, at the original partition
+                // size when the original carried a footer.
+                val partName = project.manifest["partition_name"]
+                    ?.ifBlank { null } ?: partitionNameOf(original)
+                val origPartSize = project.manifest["partition_size"]
+                    ?.toLongOrNull() ?: original.length()
+                val hadFooter = project.manifest["avb_footer"] == "true" ||
+                    AvbTool.parseFooter(original) != null
+                val minSize = alignUp(
+                    tmp.length() + AvbTool.MAX_VBMETA_SIZE +
+                        AvbTool.MAX_FOOTER_SIZE, AvbTool.BLOCK
+                )
+                val partSize = if (hadFooter) {
+                    alignUp(maxOf(origPartSize, minSize), AvbTool.BLOCK)
+                } else minSize
+                onProgress("Signing boot (avbtool add_hash_footer)", 0, partSize)
+                val footer = AvbTool.addHashFooter(
+                    tmp, dest, partName, partSize
+                )
+                tmp.delete()
+                val after = sha256Hex(dest)
+                val verify = AvbTool.verifyHashFooter(dest)
+                "Boot repacked + AVB re-signed (${dest.length()} bytes, " +
+                    "partition $partName, original data " +
+                    "${footer.originalImageSize} bytes). " +
                     "SHA-256 before ${before.take(12)}… after ${after.take(12)}…. " +
-                    "AVB/vbmeta carried if present; signature is not re-signed."
+                    "$verify. " +
+                    "WARNING: signed with the AOSP test key — this only " +
+                    "boots with vbmeta verification disabled (flags 3) " +
+                    "or an unlocked bootloader. It is not an OEM signature."
             }
             "vendor_boot" -> {
                 repackVendorBoot(projectDir, dest)
@@ -638,10 +841,30 @@ object Kitchen {
                 val tree = File(projectDir, "tree")
                 require(tree.isDirectory) { "tree/ missing — re-unpack first" }
                 writeFsConfigAndContexts(projectDir, tree)
+                val mount = project.manifest["mount_point"]
+                    ?.ifBlank { null } ?: "/"
+                val realContexts =
+                    (project.manifest["contexts_source"] ?: "generated") !=
+                        "generated"
+                // Real contexts carry full paths: mount point
+                // must match and fs_config needs the prefix.
+                // Generated contexts are tree-relative: keep
+                // mount-point=/ so they match as written.
+                val useMount = if (realContexts) mount else "/"
+                val fsConfigFile = if (realContexts && mount != "/") {
+                    File(projectDir, "fs_config.erofs.txt").also {
+                        it.writeText(
+                            mountPrefixedConfig(
+                                File(projectDir, "fs_config.txt").readLines(),
+                                mount, isContexts = false
+                            ).joinToString("\n") + "\n"
+                        )
+                    }
+                } else File(projectDir, "fs_config.txt")
                 val args = mutableListOf(
                     "-zlz4hc,9",
-                    "--mount-point=/",
-                    "--fs-config-file=${File(projectDir, "fs_config.txt").absolutePath}",
+                    "--mount-point=$useMount",
+                    "--fs-config-file=${fsConfigFile.absolutePath}",
                     "--file-contexts=${File(projectDir, "file_contexts.txt").absolutePath}",
                     dest.absolutePath,
                     tree.absolutePath
@@ -650,8 +873,8 @@ object Kitchen {
                 KitchenNative.runChecked(
                     "mkfs.erofs", args, isCancelled = isCancelled
                 ) { onProgress(it.take(60), 0, 0) }
-                "EROFS repacked with mkfs.erofs (${dest.length()} bytes), " +
-                    "fs_config + file_contexts applied."
+                "EROFS repacked with mkfs.erofs (${dest.length()} bytes, " +
+                    "mount-point $useMount), fs_config + file_contexts applied."
             }
             "payload" -> throw IllegalStateException(
                 "payload.bin repack is not wired yet — unpack/edit the partition images, " +
@@ -660,8 +883,14 @@ object Kitchen {
             "vbmeta" -> {
                 val img = File(partsDir, "vbmeta.img")
                 require(img.isFile) { "parts/vbmeta.img missing" }
-                img.copyTo(dest, overwrite = true)
-                "vbmeta written back unchanged (${dest.length()} bytes). Descriptor editing not wired yet."
+                onProgress("Patching vbmeta flags", 0, img.length())
+                val (beforeFlags, afterFlags) =
+                    AvbTool.patchVbmetaFlags(img, dest)
+                "vbmeta flags patched $beforeFlags -> $afterFlags " +
+                    "(hashtree + verification disabled, byte 0x7B = 0x03; " +
+                    "${dest.length()} bytes). The old signature no longer " +
+                    "matches — that is expected, verification is off, " +
+                    "not forged. Descriptor editing is not wired."
             }
             "logo" -> {
                 val img = File(partsDir, "logo.img")

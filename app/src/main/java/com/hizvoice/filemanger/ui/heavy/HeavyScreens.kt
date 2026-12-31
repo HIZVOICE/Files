@@ -391,7 +391,11 @@ fun DevFormatScreen(file: File, onBack: () -> Unit) {
                     Text("Repack", style = MaterialTheme.typography.titleMedium)
                     Text(
                         "Replace kernel and/or ramdisk, rebuild same header " +
-                            "format, hashes shown before/after. Output goes to Download.",
+                            "format, hashes shown before/after. Output goes to Download. " +
+                            "AVB footer is carried, not re-signed here — its " +
+                            "signature will not match edited data. Use Dev " +
+                            "Kitchen boot repack for test-key re-signing " +
+                            "(needs vbmeta flags 3 or unlocked bootloader).",
                         style = MaterialTheme.typography.bodySmall
                     )
                     Spacer(Modifier.height(8.dp))
