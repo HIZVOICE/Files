@@ -8,6 +8,14 @@ in a Vault, open and create archives with a real 7-Zip engine, download from
 links and torrents, and inspect APKs, DEX files and Android partition images —
 all from one app with its own word-and-pill interface.
 
+## Screenshots
+
+| Browse | Clean | Player |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/browse.jpg" alt="Files Browse tab with categories" width="240"> | <img src="docs/screenshots/clean.jpg" alt="Files Clean tab" width="240"> | <img src="docs/screenshots/player.jpg" alt="Files media player" width="240"> |
+| **Player options** | **Dev** | **APK viewer** |
+| <img src="docs/screenshots/player-options.jpg" alt="Files player options" width="240"> | <img src="docs/screenshots/dev.jpg" alt="Files Dev tab" width="240"> | <img src="docs/screenshots/apk-viewer.jpg" alt="Files APK viewer" width="240"> |
+
 ## Download
 
 **Latest release: V1.5.42**
