@@ -1,7 +1,18 @@
 package com.hizvoice.filemanger.ui.heavy
 
 import android.os.Environment
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.ui.Alignment
+import com.hizvoice.filemanger.data.FileEntry
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -65,61 +76,128 @@ internal fun KitchenActionSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 8.dp)
+                .padding(horizontal = 20.dp, vertical = 4.dp)
         ) {
-            Text(
-                "Kitchen — ${file.name}",
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 2
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                describe,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.height(14.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                actions.forEach { action ->
-                    PillButton(
-                        label = action.label,
-                        filled = action ==
-                            KitchenActions.Action.DISABLE_VERIFICATION ||
-                            action == KitchenActions.Action.REPACK_SIGN,
-                        onClick = {
-                            val download = File(
-                                Environment
-                                    .getExternalStorageDirectory(),
-                                "Download"
-                            ).apply { mkdirs() }
-                            val kitchenRoot = File(
-                                download, "FilesKitchen"
-                            ).apply { mkdirs() }
-                            message = "${action.label} running in " +
-                                "background…"
-                            BackgroundTasks.start(
-                                context,
-                                "Kitchen ${action.label} ${file.name}",
-                                key = "kitchen-menu-${file.name}-" +
-                                    action.name
-                            ) { handle ->
-                                val summary = KitchenActions.run(
-                                    action, file, kitchenRoot, download,
-                                    isCancelled = { handle.isCancelled() }
-                                ) { detail, done, total ->
-                                    handle.progress(detail, done, total)
-                                }
-                                message = summary
-                                summary
-                            }
-                        }
+            // Header row (design reference: Files by Google /
+            // MiXplorer / HyperOS sheets) in Files' own style:
+            // icon tile + name + size, actions grouped below,
+            // thumb-zone bottom sheet, compact.
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .background(
+                            MaterialTheme.colorScheme.primaryContainer,
+                            RoundedCornerShape(12.dp)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Filled.InsertDriveFile,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme
+                            .onPrimaryContainer
                     )
                 }
-                PillButton(label = "Close", onClick = onDismiss)
+                Spacer(Modifier.size(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        file.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 2
+                    )
+                    Text(
+                        "${FileEntry.formatSize(file.length())} • " +
+                            describe,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant,
+                        maxLines = 3
+                    )
+                }
             }
+            val convertActions = actions.filter {
+                it == KitchenActions.Action.SPARSE_TO_RAW ||
+                    it == KitchenActions.Action.RAW_TO_SPARSE
+            }
+            val mainActions = actions - convertActions.toSet()
+            fun runAction(action: KitchenActions.Action) {
+                val download = File(
+                    Environment.getExternalStorageDirectory(),
+                    "Download"
+                ).apply { mkdirs() }
+                val kitchenRoot = File(
+                    download, "FilesKitchen"
+                ).apply { mkdirs() }
+                message = "${action.label} running in background…"
+                BackgroundTasks.start(
+                    context,
+                    "Kitchen ${action.label} ${file.name}",
+                    key = "kitchen-menu-${file.name}-" + action.name
+                ) { handle ->
+                    val summary = KitchenActions.run(
+                        action, file, kitchenRoot, download,
+                        isCancelled = { handle.isCancelled() }
+                    ) { detail, done, total ->
+                        handle.progress(detail, done, total)
+                    }
+                    message = summary
+                    summary
+                }
+            }
+            if (mainActions.isNotEmpty()) {
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    "Kitchen",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    mainActions.forEach { action ->
+                        PillButton(
+                            label = action.label,
+                            filled = action ==
+                                KitchenActions.Action
+                                    .DISABLE_VERIFICATION ||
+                                action ==
+                                KitchenActions.Action.REPACK_SIGN,
+                            onClick = { runAction(action) }
+                        )
+                    }
+                }
+            }
+            if (convertActions.isNotEmpty()) {
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    "Convert",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    convertActions.forEach { action ->
+                        PillButton(
+                            label = action.label,
+                            onClick = { runAction(action) }
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            HorizontalDivider()
+            Spacer(Modifier.height(12.dp))
+            PillButton(
+                label = "Close",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onDismiss
+            )
             message?.let {
                 Spacer(Modifier.height(14.dp))
                 Text(it, style = MaterialTheme.typography.bodyMedium)
