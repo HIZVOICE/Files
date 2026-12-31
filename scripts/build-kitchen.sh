@@ -144,6 +144,15 @@ report extract.erofs libextracterofs.so
     -e 's| -lpthread||g' \
     make.sh
   grep -E '^(CC|CPP|AR|STRIP|CFLAGS)=' make.sh
+  # Bionic build: liblog needs its logd/pmsg writers (host
+  # make.sh omits them; __ANDROID__ references them), plus
+  # an android_get_control_file stub (libcutils socket
+  # lookup; -1 = no logd socket, logging falls back).
+  sed -i 's|logprint.cpp properties.cpp|logprint.cpp properties.cpp logd_writer.cpp pmsg_writer.cpp|' make.sh
+  cat >> lib/liblog/logd_writer.cpp <<'STUB'
+
+extern "C" int android_get_control_file(const char*) { return -1; }
+STUB
   bash make.sh
   install_tool bin/lpmake liblpmake.so
   install_tool bin/lpunpack liblpunpack.so
