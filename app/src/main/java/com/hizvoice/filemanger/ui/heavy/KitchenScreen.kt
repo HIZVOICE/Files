@@ -389,7 +389,7 @@ fun KitchenScreen(onBack: () -> Unit) {
                     "patches flags to 3. Super geometry is " +
                     "captured at unpack and preserved at " +
                     "repack; old projects without it get a " +
-                    "plain invented/unverified warning. " +
+                    "plain invented/unverified warning (lpunpack/lpmake). " +
                     "dtbo entry id/rev/custom are preserved; " +
                     "sparse conversion verifies size + CRC32. " +
                     "ROM flashing: tap a flash-all.sh for the " +

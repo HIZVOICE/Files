@@ -78,7 +78,7 @@ object KitchenActions {
                 "repack preserving it; invented geometry " +
                 "is warned, never claimed preserved."
             "ext4" -> "ext4 image — extract tree (uid/gid/" +
-                "modes/symlinks saved; real SELinux contexts " +
+                "modes/symlinks saved; image SELinux contexts " +
                 "saved when present in the image, otherwise " +
                 "generated and labelled), repack mke2fs + " +
                 "e2fsdroid."
