@@ -387,36 +387,393 @@ object Kitchen {
                 "DTB copied to parts/dtb.dtb. Use dtc (if bundled) via Terminal to decompile."
             }
             "super" -> {
-                val imgs = partsDir.listFiles()
-                    ?.filter { it.extension == "img" }
-                    ?.sortedBy { it.name } ?: emptyList()
-                require(imgs.isNotEmpty()) { "no partition .img files in parts/" }
-                val geo = File(projectDir, "super-geometry.txt")
-                    .takeIf { it.isFile }
-                    ?.let { decodeSuperGeometry(it.readText()) }
-                val superArgs = superLpmakeArgs(imgs, geo, dest)
-                onProgress("Repacking super (lpmake)", 0, dest.length())
-                KitchenNative.runChecked(
-                    "lpmake", superArgs.args,
-                    isCancelled = isCancelled
-                ) { onProgress(it.take(60), 0, 0) }
-                "Super repacked with lpmake: " +
-                    "${imgs.joinToString { it.nameWithoutExtension }}, " +
-                    "${dest.length()} bytes. " +
-                    if (superArgs.preserved && geo != null)
-                        "Original geometry preserved: device " +
+                val info = parseSuper(src)
+                // Bundled lpunpack (AOSP) is the primary super
+                // extractor; own parser is the fallback and
+                // still supplies group metadata for repack.
+                var viaLpunpack = false
+                if (KitchenNative.available("lpunpack")) {
+                    val r = KitchenNative.run(
+                        "lpunpack",
+                        listOf(src.absolutePath, partsDir.absolutePath),
+                        isCancelled = isCancelled
+                    ) { line -> onProgress(line.take(60), 0, src.length()) }
+                    viaLpunpack = r.exitCode == 0 &&
+                        (partsDir.listFiles()?.any {
+                            it.isFile && it.extension == "img" && it.length() > 0
+                        } == true)
+                    if (!viaLpunpack) {
+                        partsDir.listFiles()?.forEach { it.delete() }
+                    }
+                }
+                if (!viaLpunpack) {
+                    info.partitions.forEach { part ->
+                        checkCancel()
+                        onProgress("Extracting ${part.name}", part.sizeBytes, src.length())
+                        extractSuperPartition(src, part, File(partsDir, part.name + ".img"))
+                    }
+                }
+                val geo = info.geometry
+                if (geo != null) {
+                    File(destDir, "super-geometry.txt")
+                        .writeText(encodeSuperGeometry(geo))
+                }
+                writeManifest(destDir, kind, src, mapOf(
+                    "partitions" to info.partitions.joinToString(",") { it.name },
+                    "groups" to info.partitions.map { it.group }.distinct().joinToString(","),
+                    "geometry_source" to
+                        if (geo != null) "captured" else "unavailable"
+                ))
+                "Super unpacked: ${info.partitions.joinToString { it.name }}. " +
+                    "Repack uses bundled lpmake. " +
+                    if (geo != null)
+                        "Original geometry captured in " +
+                            "super-geometry.txt (device " +
                             geo.devices.joinToString {
                                 "${it.name}:${it.size}"
                             } + ", metadata slots " +
                             "${geo.metadataSlots}, groups " +
-                            geo.groups.joinToString {
-                                "${it.name}:${it.maximumSize}"
-                            } + ", partition attributes/sizes " +
-                            "from original metadata. "
+                            geo.groups.joinToString { it.name } +
+                            "); repack preserves it."
                     else
-                        "Geometry NOT preserved. ") +
-                    superArgs.warnings.joinToString(" ")
+                        "WARNING: original super geometry " +
+                            "could not be captured; repack " +
+                            "geometry will be invented/unverified."
             }
+            "sparse" -> {
+                onProgress("Expanding sparse", 0, src.length())
+                val sparseResult =
+                    sparseToRaw(src, File(partsDir, "raw.img"))
+                writeManifest(destDir, kind, src)
+                "Sparse expanded to parts/raw.img " +
+                    "(${sparseResult.expandedSize} bytes, size " +
+                    "verified" +
+                    if (sparseResult.crcVerified)
+                        ", CRC32 verified). "
+                    else ", no CRC32 in image to verify). " +
+                    "Repack re-sparsifies it."
+            }
+            "ext4", "erofs" -> {
+                val tree = File(destDir, "tree").apply { mkdirs() }
+                val extracted = extractTree(
+                    src, kind, tree, isCancelled, onProgress
+                )
+                val count = extracted.count
+                if (extracted.metadataLines.isNotEmpty()) {
+                    File(destDir, "tree-metadata.txt").writeText(
+                        extracted.metadataLines
+                            .joinToString("\n") + "\n"
+                    )
+                }
+                // Real SELinux contexts from the image beat
+                // generated guesses: plat/vendor file_contexts
+                // saved as the project file_contexts.txt.
+                val contextsSource = saveRealFileContexts(destDir, tree)
+                writeFsConfigAndContexts(destDir, tree)
+                val fsSource = if (
+                    extracted.metadataLines.isNotEmpty()
+                ) "image-metadata" else "generated"
+                writeManifest(destDir, kind, src, mapOf(
+                    "files" to count.toString(),
+                    "mount_point" to mountPointOf(src, tree),
+                    "contexts_source" to (contextsSource ?: "generated"),
+                    "fs_config_source" to fsSource,
+                    "symlinks" to extracted.symlinks.toString()
+                ))
+                "$kind tree extracted: $count files into tree/ " +
+                    "(${extracted.symlinks} symlink(s) kept as " +
+                    "symlinks), fs_config.txt " +
+                    (if (fsSource == "image-metadata")
+                        "from image uid/gid/mode metadata, "
+                    else "generated (uid/gid/modes guessed), ") +
+                    "file_contexts.txt " +
+                    (if (contextsSource != null)
+                        "saved from $contextsSource in the image. "
+                    else "generated (guessed labels, not real " +
+                        "contexts). ") +
+                    "Edit tree/, fix the two txt files if needed, then Repack."
+            }
+            "payload" -> {
+                val info = PayloadBin.parse(src)
+                    ?: throw IllegalStateException("payload.bin manifest not readable")
+                var done = 0
+                val skipped = mutableListOf<String>()
+                info.partitions.forEach { part ->
+                    checkCancel()
+                    if (!part.isExtractable) {
+                        skipped += part.name
+                        return@forEach
+                    }
+                    onProgress("Extracting ${part.name}", part.sizeBytes, info.totalPartitionBytes)
+                    PayloadExtractor.extract(
+                        src, info, part, File(partsDir, part.name + ".img"),
+                        isCancelled = isCancelled
+                    )
+                    done++
+                }
+                writeManifest(destDir, kind, src, mapOf(
+                    "partitions" to info.partitions.joinToString(",") { it.name }
+                ))
+                "payload.bin unpacked: $done partitions" +
+                    if (skipped.isEmpty()) "."
+                    else ", skipped delta partitions: ${skipped.joinToString()}."
+            }
+            "vbmeta" -> {
+                src.copyTo(File(partsDir, "vbmeta.img"), overwrite = true)
+                val flags = runCatching { AvbTool.vbmetaFlags(src) }
+                    .getOrDefault(-1)
+                writeManifest(destDir, kind, src, mapOf(
+                    "flags" to flags.toString()
+                ))
+                "vbmeta copied to parts/ (flags $flags). Repack patches " +
+                    "flags to 3 (hashtree + verification disabled, " +
+                    "byte 0x7B). Descriptor editing is not wired."
+            }
+            "logo" -> {
+                src.copyTo(File(partsDir, "logo.img"), overwrite = true)
+                writeManifest(destDir, kind, src)
+                "Logo image kept raw in parts/logo.img. Replace it with a same-format logo, then Repack."
+            }
+            else -> throw IllegalStateException("Kitchen cannot unpack kind=$kind yet")
+        }
+        onProgress("Done", src.length(), src.length())
+        return if (cleanWarning != null)
+            "$summary $cleanWarning" else summary
+    }
+
+    /**
+     * Clean a project folder before re-unpack. Returns a
+     * warning when previous content/hand edits were set
+     * aside, else null. Only known Kitchen entries are
+     * removed; fs_config/file_contexts hand edits move to
+     * *.hand-edited.txt for explicit re-apply.
+     */
+    fun cleanProjectDir(destDir: File): String? {
+        if (!destDir.isDirectory) return null
+        val known = listOf(
+            "parts", "tree", "kitchen.txt", "super-geometry.txt",
+            "dtbo-entries.txt", "tree-metadata.txt",
+            "fs_config.e2fsdroid.txt", "file_contexts.e2fsdroid.txt",
+            "fs_config.erofs.txt", "boot-unsigned.img"
+        )
+        val hadContent = known.any { File(destDir, it).exists() } ||
+            File(destDir, "fs_config.txt").exists() ||
+            File(destDir, "file_contexts.txt").exists()
+        if (!hadContent) return null
+        var preserved = false
+        listOf("fs_config.txt", "file_contexts.txt").forEach { name ->
+            val f = File(destDir, name)
+            if (f.isFile) {
+                val aside = File(
+                    destDir,
+                    name.removeSuffix(".txt") + ".hand-edited.txt"
+                )
+                aside.delete()
+                if (f.renameTo(aside)) preserved = true
+                else f.delete()
+            }
+        }
+        known.forEach { name ->
+            val f = File(destDir, name)
+            if (f.isDirectory) f.deleteRecursively() else f.delete()
+        }
+        return "WARNING: re-unpack cleaned the previous " +
+            "project in ${destDir.name} (old parts/tree " +
+            "removed, no merge); tree/parts hand edits were " +
+            "discarded" +
+            if (preserved)
+                ", fs_config/file_contexts hand edits kept " +
+                    "as *.hand-edited.txt — re-apply manually " +
+                    "if still wanted."
+            else "."
+    }
+
+    /**
+     * Descriptor partition name from image type
+     * (boot/init_boot/vendor_boot/dtbo), never an
+     * arbitrary filename. Nonexistent files (tests) fall
+     * back to a known filename.
+     */
+    fun partitionNameOf(src: File): String =
+        AvbTool.descriptorName(
+            if (src.isFile) kindOf(src) else "unknown", src
+        ).first
+
+    /**
+     * Mount point for ext4/EROFS repack contexts: from the
+     * image name (system/vendor/product/odm/...), or "/"
+     * for system-as-root trees containing system/.
+     */
+    fun mountPointOf(src: File, tree: File): String {
+        if (File(tree, "system").isDirectory &&
+            File(tree, "system/build.prop").isFile
+        ) return "/"
+        val base = src.nameWithoutExtension.lowercase()
+            .removeSuffix("_a").removeSuffix("_b")
+        return when (base) {
+            "system", "vendor", "product", "odm", "system_ext",
+            "vendor_dlkm", "odm_dlkm", "system_dlkm" -> "/$base"
+            else -> "/system"
+        }
+    }
+
+    /**
+     * Copy real plat/vendor file_contexts out of an extracted
+     * tree into the project as file_contexts.txt. Returns the
+     * source path inside the tree, or null if none found.
+     * Existing project file_contexts.txt is never overwritten.
+     */
+    fun saveRealFileContexts(projectDir: File, tree: File): String? {
+        val dest = File(projectDir, "file_contexts.txt")
+        if (dest.isFile) return "existing file_contexts.txt (hand-kept, not from image)"
+        val candidates = listOf(
+            "etc/selinux/plat_file_contexts",
+            "etc/selinux/vendor_file_contexts",
+            "system/etc/selinux/plat_file_contexts",
+            "system/etc/selinux/vendor_file_contexts",
+            "etc/selinux/plat_file_contexts.cil",
+            "etc/selinux/vendor_file_contexts.cil"
+        )
+        for (rel in candidates) {
+            val f = File(tree, rel)
+            if (f.isFile && f.length() > 0) {
+                f.copyTo(dest, overwrite = false)
+                return rel
+            }
+        }
+        return null
+    }
+
+    /**
+     * Derive mount-prefixed fs_config / file_contexts for
+     * e2fsdroid + mkfs.erofs: their lookups use full paths
+     * including the mount point (/system/bin/...), while
+     * Kitchen's generated files are tree-relative (/bin/...).
+     * Real plat/vendor contexts already carry full paths and
+     * are passed unchanged ([prefixContexts] false).
+     */
+    fun mountPrefixedConfig(
+        lines: List<String>, mountPoint: String, isContexts: Boolean
+    ): List<String> {
+        if (mountPoint == "/") return lines
+        return lines.map { line ->
+            val t = line.trim()
+            if (t.isEmpty() || t.startsWith("#")) return@map line
+            val sp = t.indexOfFirst { it.isWhitespace() }
+            if (sp < 0) return@map line
+            val path = t.substring(0, sp)
+            val rest = t.substring(sp)
+            when {
+                path == mountPoint || path.startsWith("$mountPoint/") -> line
+                path == "/" -> mountPoint + rest
+                path.startsWith("/") -> mountPoint + path + rest
+                else -> "$mountPoint/$path$rest"
+            }
+        }
+    }
+
+    data class ExtractResult(
+        val count: Int,
+        val symlinks: Int,
+        val metadataLines: List<String>
+    )
+
+    private fun createSymlink(dest: File, target: String) {
+        dest.parentFile?.mkdirs()
+        if (dest.exists() ||
+            java.nio.file.Files.isSymbolicLink(dest.toPath())
+        ) dest.delete()
+        java.nio.file.Files.createSymbolicLink(
+            dest.toPath(), java.nio.file.Paths.get(target)
+        )
+    }
+
+    private fun extractTree(
+        src: File, kind: String, tree: File,
+        isCancelled: () -> Boolean,
+        onProgress: (String, Long, Long) -> Unit
+    ): ExtractResult {
+        var count = 0
+        var symlinks = 0
+        val metadata = mutableListOf<String>()
+        fun record(rel: String, e: FsEntry) {
+            if (e.mode != 0) {
+                metadata += "/$rel ${e.uid} ${e.gid} " +
+                    (e.mode and 0xFFF).toString(8)
+                        .padStart(4, '0') +
+                    if (e.symlinkTarget != null)
+                        " symlink=${e.symlinkTarget}" else ""
+            }
+        }
+        // Native extract.erofs preserves modes/xattrs/symlinks
+        // better when bundled; uid/gid are not captured on
+        // this path (fs_config then honestly generated).
+        if (kind == "erofs" && KitchenNative.available("extract.erofs")) {
+            val r = KitchenNative.run(
+                "extract.erofs",
+                listOf("-i", src.absolutePath, "-o", tree.absolutePath, "-x", "-f", "-s"),
+                isCancelled = isCancelled
+            ) { line -> onProgress(line.take(60), 0, 0) }
+            if (r.exitCode == 0) {
+                val files = scanTree(tree)
+                return ExtractResult(
+                    files.count { !it.isDirectory },
+                    files.count { it.isSymlink },
+                    emptyList()
+                )
+            }
+            // fall through to parser on failure; clear partials
+            tree.listFiles()?.forEach { it.deleteRecursively() }
+        }
+        fun handleExt4(
+            img: Ext4Image, entry: FsEntry, dir: File, rel: String
+        ) {
+            if (isCancelled()) throw IllegalStateException("cancelled")
+            val dest = File(dir, entry.name)
+            record(rel, entry)
+            when {
+                entry.symlinkTarget != null -> {
+                    createSymlink(dest, entry.symlinkTarget)
+                    symlinks++; count++
+                }
+                entry.isDir -> {
+                    dest.mkdirs()
+                    img.listDir(entry.inode).forEach { child ->
+                        handleExt4(img, child, dest, "$rel/${child.name}")
+                    }
+                }
+                else -> {
+                    onProgress("Extracting ${entry.name}", entry.size, src.length())
+                    img.extract(entry.inode, dest)
+                    count++
+                }
+            }
+        }
+        fun handleErofs(
+            img: ErofsImage, entry: FsEntry, dir: File, rel: String
+        ) {
+            if (isCancelled()) throw IllegalStateException("cancelled")
+            val dest = File(dir, entry.name)
+            record(rel, entry)
+            when {
+                entry.symlinkTarget != null -> {
+                    createSymlink(dest, entry.symlinkTarget)
+                    symlinks++; count++
+                }
+                entry.isDir -> {
+                    dest.mkdirs()
+                    img.listDir(entry.inode).forEach { child ->
+                        handleErofs(img, child, dest, "$rel/${child.name}")
+                    }
+                }
+                else -> {
+                    onProgress("Extracting ${entry.name}", entry.size, src.length())
+                    img.extract(entry.inode, dest)
+                    count++
+                }
+            }
+        }
+        when (kind) {
             "ext4" -> {
                 val img = Ext4Image(src)
                 img.listDir().forEach { handleExt4(img, it, tree, it.name) }
@@ -554,10 +911,6 @@ object Kitchen {
             }
             val ctxPath = if (rel == null) "/" else
                 "/" + Regex.escape(rel)
-            // Real plat/vendor contexts are regex patterns;
-            // appending guessed explicit entries could
-            // override them, so new files rely on the real
-            // patterns matching (stated in the report).
             val realPatterns = contexts.isFile &&
                 contexts.readText().contains("(/.*)?")
             if (!realPatterns && ctxPath !in ctxExisting &&
@@ -987,29 +1340,31 @@ object Kitchen {
                     ?.filter { it.extension == "img" }
                     ?.sortedBy { it.name } ?: emptyList()
                 require(imgs.isNotEmpty()) { "no partition .img files in parts/" }
-                val group = project.manifest["groups"]
-                    ?.split(",")?.firstOrNull()?.ifBlank { null }
-                    ?: "group_a"
-                val total = imgs.sumOf { alignUp(it.length(), 1048576) }
-                val args = mutableListOf(
-                    "--metadata-size", "65536",
-                    "--metadata-slots", "2",
-                    "--device", "super:$total",
-                    "--group", "$group:$total"
-                )
-                imgs.forEach { img ->
-                    val name = img.nameWithoutExtension
-                    args += listOf(
-                        "--partition", "$name:readonly:${img.length()}:$group",
-                        "--image", "$name=${img.absolutePath}"
-                    )
-                }
-                args += listOf("--output", dest.absolutePath)
-                onProgress("Repacking super (lpmake)", 0, total)
-                KitchenNative.runChecked("lpmake", args, isCancelled = isCancelled) {
-                    onProgress(it.take(60), 0, total)
-                }
-                "Super repacked with lpmake: ${imgs.joinToString { it.nameWithoutExtension }}, ${dest.length()} bytes."
+                val geo = File(projectDir, "super-geometry.txt")
+                    .takeIf { it.isFile }
+                    ?.let { decodeSuperGeometry(it.readText()) }
+                val superArgs = superLpmakeArgs(imgs, geo, dest)
+                onProgress("Repacking super (lpmake)", 0, dest.length())
+                KitchenNative.runChecked(
+                    "lpmake", superArgs.args,
+                    isCancelled = isCancelled
+                ) { onProgress(it.take(60), 0, 0) }
+                "Super repacked with lpmake: " +
+                    "${imgs.joinToString { it.nameWithoutExtension }}, " +
+                    "${dest.length()} bytes. " +
+                    (if (superArgs.preserved && geo != null)
+                        "Original geometry preserved: device " +
+                            geo.devices.joinToString {
+                                "${it.name}:${it.size}"
+                            } + ", metadata slots " +
+                            "${geo.metadataSlots}, groups " +
+                            geo.groups.joinToString {
+                                "${it.name}:${it.maximumSize}"
+                            } + ", partition attributes/sizes " +
+                            "from original metadata. "
+                    else
+                        "Geometry NOT preserved. ") +
+                    superArgs.warnings.joinToString(" ")
             }
             "ext4" -> {
                 val tree = File(projectDir, "tree")
