@@ -262,16 +262,21 @@ class V1545AvbKitchenTest {
             }
         )
         // Runner acts directly: vbmeta disable via menu action.
-        val kitchenRoot = File(tmp.root, "FilesKitchen")
-        val download = File(tmp.root, "Download")
+        // V1.5.46: output under FilesKitchen/Out/vbmeta/.
         val summary = KitchenActions.run(
             KitchenActions.Action.DISABLE_VERIFICATION,
-            vbmeta, kitchenRoot, download
+            vbmeta, tmp.root
         )
         assertTrue(summary.contains("flags 0 -> 3"))
+        assertTrue(summary.contains("FilesKitchen/Out/vbmeta/"))
         assertEquals(
             3L,
-            AvbTool.vbmetaFlags(File(download, "vbmeta-disabled.img"))
+            AvbTool.vbmetaFlags(
+                File(
+                    tmp.root,
+                    "FilesKitchen/Out/vbmeta/vbmeta-disabled.img"
+                )
+            )
         )
         // Wiring surfaces: pill, chip sheet, selection Dev.
         val browse = read("ui/browse/BrowseScreen.kt")
