@@ -55,7 +55,7 @@ install_tool() { # src libfile
   git clone --depth 1 --branch v1.7.2 \
     https://git.kernel.org/pub/scm/utils/dtc/dtc.git "$WORK/dtc"
   cd "$WORK/dtc"
-  make -j"$(nproc)" NO_PYTHON=1 CC="$CC" AR="$AR" dtc
+  make -j"$(nproc)" NO_PYTHON=1 CC="$CC" AR="$AR" WARNINGS="-Wall" dtc
   install_tool dtc libdtc.so
 ) || echo "dtc build failed (continuing)"
 report dtc libdtc.so
@@ -138,10 +138,11 @@ EOF
 ) || echo "zstd build failed (continuing)"
 
 # uuid stub header/lib from e2fsprogs libuuid if built above
-if [ -f "$WORK/e2fsprogs/lib/libuuid.a" ]; then
-  cp "$WORK/e2fsprogs/lib/libuuid.a" "$PREFIX/lib/" || true
+if [ -f "$WORK/e2fsprogs/lib/uuid/libuuid.a" ]; then
+  cp "$WORK/e2fsprogs/lib/uuid/libuuid.a" "$PREFIX/lib/" || true
   mkdir -p "$PREFIX/include/uuid"
   cp "$WORK/e2fsprogs/lib/uuid/uuid.h" "$PREFIX/include/uuid/" || true
+  cp "$WORK/e2fsprogs/lib/uuid/uuid_types.h" "$PREFIX/include/uuid/" || true
   cat > "$PREFIX/lib/pkgconfig/uuid.pc" <<EOF
 prefix=$PREFIX
 libdir=\${prefix}/lib
