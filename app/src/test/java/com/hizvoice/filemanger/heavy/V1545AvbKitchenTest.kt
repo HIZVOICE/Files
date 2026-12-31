@@ -27,9 +27,9 @@ class V1545AvbKitchenTest {
     fun versionGates() {
         val gradle = listOf(File("app/build.gradle.kts"), File("build.gradle.kts"))
             .first { it.isFile }.readText()
-        assertTrue(gradle.contains("versionCode = 70"))
-        assertTrue(gradle.contains("versionName = \"1.5.45\""))
-        assertTrue(read("ui/settings/SettingsScreen.kt").contains("Files 1.5.45"))
+        assertTrue(gradle.contains("versionCode = 71"))
+        assertTrue(gradle.contains("versionName = \"1.5.46\""))
+        assertTrue(read("ui/settings/SettingsScreen.kt").contains("Files 1.5.46"))
         assertTrue(read("ui/settings/SettingsScreen.kt").contains("e2fsdroid"))
         assertTrue(read("ui/settings/SettingsScreen.kt").contains("avbtool"))
     }
