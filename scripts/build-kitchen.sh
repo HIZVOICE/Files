@@ -124,7 +124,7 @@ EOF
     libzstd.a-mt 2>/dev/null || \
   make -C "$WORK/zstd/lib" -j"$(nproc)" CC="$CC" AR="$AR" libzstd.a
   cp "$WORK/zstd/lib/libzstd.a" "$PREFIX/lib/"
-  cp "$WORK/zstd/lib/zstd.h" "$PREFIX/include/"
+  cp "$WORK/zstd/lib/zstd.h" "$WORK/zstd/lib/zstd_errors.h" "$PREFIX/include/"
   cat > "$PREFIX/lib/pkgconfig/libzstd.pc" <<EOF
 prefix=$PREFIX
 libdir=\${prefix}/lib
