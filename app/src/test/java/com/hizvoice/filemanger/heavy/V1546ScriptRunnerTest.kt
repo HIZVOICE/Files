@@ -117,3 +117,65 @@ class V1546ScriptRunnerTest {
         )
     }
 }
+
+class V1546KitchenOutputsTest {
+    @org.junit.Rule @JvmField
+    val tmp = org.junit.rules.TemporaryFolder()
+
+    @org.junit.Test fun outputsGoToFilesKitchenOutNotDownload() {
+        val storage = tmp.newFolder("storage")
+        val out = KitchenOutputs.outputFile(
+            storage, "boot", "boot-signed.img"
+        )
+        org.junit.Assert.assertEquals(
+            "storage/FilesKitchen/Out/boot/boot-signed.img",
+            out.path.substringAfter(tmp.root.path + "/")
+        )
+        org.junit.Assert.assertFalse(
+            out.path.contains("/Download/")
+        )
+    }
+
+    @org.junit.Test fun uniqueSuffixNeverOverwrites() {
+        val storage = tmp.newFolder("storage")
+        val first = KitchenOutputs.outputFile(
+            storage, "vbmeta", "vbmeta-disabled.img"
+        ).apply { writeText("one") }
+        val second = KitchenOutputs.outputFile(
+            storage, "vbmeta", "vbmeta-disabled.img"
+        )
+        org.junit.Assert.assertEquals(
+            "vbmeta-disabled-2.img", second.name
+        )
+        org.junit.Assert.assertEquals("one", first.readText())
+    }
+
+    @org.junit.Test fun projectsUniqueAndLatestFound() {
+        val storage = tmp.newFolder("storage")
+        val image = java.io.File(storage, "system.img")
+            .apply { writeText("x") }
+        val p1 = KitchenOutputs.newProjectDir(storage, image)
+        java.io.File(p1, "kitchen.txt").writeText("kind=ext4")
+        val p2 = KitchenOutputs.newProjectDir(storage, image)
+        org.junit.Assert.assertTrue(p1.name != p2.name)
+        java.io.File(p2, "kitchen.txt").writeText("kind=ext4")
+        p2.setLastModified(p1.lastModified() + 10000)
+        org.junit.Assert.assertEquals(
+            p2, KitchenOutputs.latestProjectFor(storage, image)
+        )
+        org.junit.Assert.assertTrue(
+            p1.path.contains("FilesKitchen/Projects/")
+        )
+    }
+
+    @org.junit.Test fun scriptLogUnderOutScript() {
+        val storage = tmp.newFolder("storage")
+        val log = KitchenOutputs.scriptLogFile(
+            storage, java.io.File(storage, "flash-all.sh")
+        )
+        org.junit.Assert.assertTrue(
+            log.path.contains("FilesKitchen/Out/flash-all/")
+        )
+        org.junit.Assert.assertTrue(log.name.endsWith(".log"))
+    }
+}

@@ -136,7 +136,10 @@ root browser, permission/SELinux editing, remount and the root terminal.
   ext4/EROFS and payload.bin inspection and extraction
 - **Dev Kitchen** (V1.5.43): unpack, edit and repack ROM images on the
   phone — boot, vendor_boot, dtbo, super, sparse, ext4, EROFS,
-  payload.bin and logo. Projects live in `Download/FilesKitchen` with
+  payload.bin and logo. Projects live in `FilesKitchen/Projects/` and outputs in
+  `FilesKitchen/Out/<image>/` (internal storage, not Download; old
+  Download/FilesKitchen projects still listed, untouched; outputs
+  never silently overwrite) with
   `parts/` or `tree/` folders plus `fs_config.txt` and
   `file_contexts.txt` (real plat/vendor SELinux contexts are saved
   from the image on unpack when present); repack uses arm64 native
@@ -160,7 +163,8 @@ root browser, permission/SELinux editing, remount and the root terminal.
   highlighted and a fastboot/adb device check, then confirm to run
   it like Linux — bundled fastboot/adb + Kitchen tools in PATH,
   working folder = the script's folder, live terminal log, stops on
-  first error, Stop button. The target phone connects by USB OTG in
+  first error, Stop button, log saved to `FilesKitchen/Out/<script>/`.
+  The target phone connects by USB OTG in
   fastboot/adb mode; Files cannot flash the phone it runs on
 - Kernel module viewer/creator, XAPK/APKS/APKM install with OBB copy
 

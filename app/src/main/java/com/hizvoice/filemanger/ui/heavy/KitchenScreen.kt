@@ -60,8 +60,18 @@ fun KitchenScreen(onBack: () -> Unit) {
         File(Environment.getExternalStorageDirectory(), "Download")
             .apply { mkdirs() }
     }
+    // V1.5.46: dedicated FilesKitchen/ in internal storage;
+    // legacy Download/FilesKitchen projects still listed,
+    // untouched.
+    val storage = remember {
+        Environment.getExternalStorageDirectory()
+    }
     val kitchenRoot = remember {
-        File(download, "FilesKitchen").apply { mkdirs() }
+        com.hizvoice.filemanger.heavy.KitchenOutputs
+            .projectsRoot(storage)
+    }
+    val legacyRoot = remember {
+        File(download, "FilesKitchen")
     }
     var imagePath by remember {
         mutableStateOf(File(download, "boot.img").absolutePath)
@@ -74,10 +84,12 @@ fun KitchenScreen(onBack: () -> Unit) {
 
     LaunchedEffect(refreshNonce) {
         projects = withContext(Dispatchers.IO) {
-            kitchenRoot.listFiles()
-                ?.filter { it.isDirectory && File(it, "kitchen.txt").isFile }
-                ?.sortedByDescending { it.lastModified() }
-                ?: emptyList()
+            listOf(kitchenRoot, legacyRoot).flatMap { root ->
+                root.listFiles()?.filter {
+                    it.isDirectory &&
+                        File(it, "kitchen.txt").isFile
+                } ?: emptyList()
+            }.sortedByDescending { it.lastModified() }
         }
     }
 
@@ -102,7 +114,8 @@ fun KitchenScreen(onBack: () -> Unit) {
         ) {
             Text(
                 "Unpack a ROM image, edit the folder, repack it. " +
-                    "Projects live in Download/FilesKitchen. " +
+                    "Projects live in FilesKitchen/Projects, outputs in " +
+                    "FilesKitchen/Out/<image> — not Download. " +
                     "Inspired by MIO-KITCHEN (ColdWindScholar); " +
                     "this is Files' own implementation.",
                 style = MaterialTheme.typography.bodySmall,
@@ -146,10 +159,8 @@ fun KitchenScreen(onBack: () -> Unit) {
                         message = "No file at ${src.absolutePath}"
                         return@PillButton
                     }
-                    val projectDir = File(
-                        kitchenRoot,
-                        src.nameWithoutExtension + "-kitchen"
-                    )
+                    val projectDir = com.hizvoice.filemanger.heavy
+                        .KitchenOutputs.newProjectDir(storage, src)
                     message = "Unpacking ${src.name} in background…"
                     BackgroundTasks.start(
                         context,
@@ -163,7 +174,8 @@ fun KitchenScreen(onBack: () -> Unit) {
                             handle.progress(detail, done, total)
                         }
                         withContext(Dispatchers.Main) {
-                            message = summary
+                            message = summary +
+                                "\nProject: ${projectDir.absolutePath}"
                             selectedProject = projectDir
                             refreshNonce++
                         }
@@ -177,7 +189,11 @@ fun KitchenScreen(onBack: () -> Unit) {
                 scope.launch {
                     message = withContext(Dispatchers.IO) {
                         try {
-                            val dest = File(download, "vbmeta_disabled.img")
+                            val dest = com.hizvoice.filemanger.heavy
+                                .KitchenOutputs.outputFile(
+                                    storage, "vbmeta",
+                                    "vbmeta_disabled.img"
+                                )
                             AvbTool.makeDisabledVbmeta(dest)
                             "Created ${dest.absolutePath} " +
                                 "(${dest.length()} bytes, flags " +
@@ -247,11 +263,18 @@ fun KitchenScreen(onBack: () -> Unit) {
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PillButton("Repack", filled = true, onClick = {
-                        val dest = File(
-                            download,
-                            project.name.removeSuffix("-kitchen") +
-                                "-repacked.img"
-                        )
+                        val dest = com.hizvoice.filemanger.heavy
+                            .KitchenOutputs.outputFile(
+                                storage,
+                                project.name
+                                    .removeSuffix("-kitchen")
+                                    .replace(
+                                        Regex("-\\d+$"), ""
+                                    ),
+                                project.name
+                                    .removeSuffix("-kitchen") +
+                                    "-repacked.img"
+                            )
                         message = "Repacking ${project.name} in background…"
                         BackgroundTasks.start(
                             context,
@@ -297,6 +320,34 @@ fun KitchenScreen(onBack: () -> Unit) {
             message?.let {
                 Spacer(Modifier.height(14.dp))
                 Text(it, style = MaterialTheme.typography.bodyMedium)
+                val outPath = it.lineSequence()
+                    .firstOrNull { line ->
+                        line.startsWith("Output: ") ||
+                            line.startsWith("Project: ") ||
+                            line.startsWith("Created /")
+                    }?.substringAfter("Created ")
+                    ?.substringBefore(" (")?.trim()
+                    ?.removePrefix("Output: ")
+                    ?.removePrefix("Project: ")
+                if (outPath != null && outPath.startsWith("/")) {
+                    Spacer(Modifier.height(10.dp))
+                    PillButton(
+                        label = "Open folder",
+                        filled = true,
+                        onClick = {
+                            val target = File(outPath)
+                            com.hizvoice.filemanger.heavy
+                                .KitchenOutputs.openFolder(
+                                    if (target.isDirectory) {
+                                        target
+                                    } else {
+                                        target.parentFile ?: target
+                                    }
+                                )
+                            onBack()
+                        }
+                    )
+                }
             }
 
             Spacer(Modifier.height(18.dp))

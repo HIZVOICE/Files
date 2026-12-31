@@ -157,6 +157,14 @@ private fun downloadDir() = File(
     Environment.getExternalStorageDirectory(), "Download"
 ).apply { mkdirs() }
 
+/** V1.5.46: image outputs to FilesKitchen/Out/<image>/,
+ * unique, never Download root. */
+private fun kitchenOut(source: File, name: String): File =
+    com.hizvoice.filemanger.heavy.KitchenOutputs.outputFile(
+        Environment.getExternalStorageDirectory(),
+        source.nameWithoutExtension, name
+    )
+
 private fun copyUriToCache(context: android.content.Context, uri: Uri): File? {
     val name = uri.lastPathSegment?.substringAfterLast('/') ?: "picked"
     val dest = File(context.cacheDir, "pick-${System.currentTimeMillis()}-$name")
@@ -369,12 +377,12 @@ fun DevFormatScreen(file: File, onBack: () -> Unit) {
                                 busy = true
                                 message = withContext(Dispatchers.IO) {
                                     try {
-                                        val dest = File(
-                                            downloadDir(),
+                                        val dest = kitchenOut(
+                                            file,
                                             "${file.nameWithoutExtension}-${part.name}.img"
                                         )
                                         copyRange(file, part.offset, part.size, dest)
-                                        "Extracted ${dest.name} (${sha256Hex(dest).take(16)}…)"
+                                        "Extracted ${dest.name} (${sha256Hex(dest).take(16)}…)\nOutput: ${dest.absolutePath}"
                                     } catch (e: Exception) {
                                         "Extract failed: ${e.message}"
                                     }
@@ -391,7 +399,8 @@ fun DevFormatScreen(file: File, onBack: () -> Unit) {
                     Text("Repack", style = MaterialTheme.typography.titleMedium)
                     Text(
                         "Replace kernel and/or ramdisk, rebuild same header " +
-                            "format, hashes shown before/after. Output goes to Download. " +
+                            "format, hashes shown before/after. Output goes to " +
+                            "FilesKitchen/Out/<image>. " +
                             "AVB footer is carried, not re-signed here — its " +
                             "signature will not match edited data. Use Dev " +
                             "Kitchen boot repack for test-key re-signing " +
@@ -409,14 +418,14 @@ fun DevFormatScreen(file: File, onBack: () -> Unit) {
                             busy = true
                             message = withContext(Dispatchers.IO) {
                                 try {
-                                    val dest = File(
-                                        downloadDir(),
+                                    val dest = kitchenOut(
+                                        file,
                                         "${file.nameWithoutExtension}-repacked.img"
                                     )
                                     val (before, after) = repackBoot(
                                         file, dest, newKernel, newRamdisk
                                     )
-                                    "Repacked ${dest.name}\nbefore $before\nafter  $after"
+                                    "Repacked ${dest.name}\nbefore $before\nafter  $after\nOutput: ${dest.absolutePath}"
                                 } catch (e: Exception) {
                                     "Repack failed: ${e.message}"
                                 }
@@ -434,12 +443,12 @@ fun DevFormatScreen(file: File, onBack: () -> Unit) {
                             busy = true
                             message = withContext(Dispatchers.IO) {
                                 try {
-                                    val dest = File(
-                                        downloadDir(),
+                                    val dest = kitchenOut(
+                                        file,
                                         "${file.nameWithoutExtension}-raw.img"
                                     )
                                     sparseToRaw(file, dest)
-                                    "Raw image ${dest.name}, SHA-256 ${sha256Hex(dest)}"
+                                    "Raw image ${dest.name}, SHA-256 ${sha256Hex(dest)}\nOutput: ${dest.absolutePath}"
                                 } catch (e: Exception) {
                                     "Convert failed: ${e.message}"
                                 }
@@ -459,12 +468,12 @@ fun DevFormatScreen(file: File, onBack: () -> Unit) {
                             busy = true
                             message = withContext(Dispatchers.IO) {
                                 try {
-                                    val dest = File(
-                                        downloadDir(),
+                                    val dest = kitchenOut(
+                                        file,
                                         "${file.nameWithoutExtension}-sparse.img"
                                     )
                                     rawToSparse(file, dest)
-                                    "Sparse image ${dest.name}, SHA-256 ${sha256Hex(dest)}"
+                                    "Sparse image ${dest.name}, SHA-256 ${sha256Hex(dest)}\nOutput: ${dest.absolutePath}"
                                 } catch (e: Exception) {
                                     "Convert failed: ${e.message}"
                                 }
@@ -506,12 +515,12 @@ fun DevFormatScreen(file: File, onBack: () -> Unit) {
                                         busy = true
                                         message = withContext(Dispatchers.IO) {
                                             try {
-                                                val dest = File(
-                                                    downloadDir(), "${partition.name}.img"
+                                                val dest = kitchenOut(
+                                                    file, "${partition.name}.img"
                                                 )
                                                 extractSuperPartition(file, partition, dest)
                                                 "Extracted ${dest.name} " +
-                                                    "(${sha256Hex(dest).take(16)}…)"
+                                                    "(${sha256Hex(dest).take(16)}…)\nOutput: ${dest.absolutePath}"
                                             } catch (e: Exception) {
                                                 "Extract failed: ${e.message}"
                                             }
@@ -588,13 +597,13 @@ fun DevFormatScreen(file: File, onBack: () -> Unit) {
                                     busy = true
                                     message = withContext(Dispatchers.IO) {
                                         try {
-                                            val dest = File(downloadDir(), entry.name)
+                                            val dest = kitchenOut(file, entry.name)
                                             if (kind == ImgKind.EXT4) {
                                                 Ext4Image(file).extract(entry.inode, dest)
                                             } else {
                                                 ErofsImage(file).extract(entry.inode, dest)
                                             }
-                                            "Extracted ${dest.name} to Download"
+                                            "Extracted ${dest.name}\nOutput: ${dest.absolutePath}"
                                         } catch (e: Exception) {
                                             "Extract failed: ${e.message}"
                                         }
@@ -610,6 +619,22 @@ fun DevFormatScreen(file: File, onBack: () -> Unit) {
                 item {
                     Spacer(Modifier.height(12.dp))
                     Text(msg, style = MaterialTheme.typography.bodyMedium)
+                    val outPath = msg.lineSequence()
+                        .firstOrNull { it.startsWith("Output: ") }
+                        ?.removePrefix("Output: ")?.trim()
+                    if (outPath != null) {
+                        Spacer(Modifier.height(10.dp))
+                        PillButton(
+                            "Open folder", filled = true,
+                            onClick = {
+                                File(outPath).parentFile?.let { dir ->
+                                    com.hizvoice.filemanger.heavy
+                                        .KitchenOutputs.openFolder(dir)
+                                }
+                                onBack()
+                            }
+                        )
+                    }
                     Spacer(Modifier.height(24.dp))
                 }
             }
@@ -2501,7 +2526,7 @@ fun VaultScreen(
                                                         downloadDir(),
                                                         isCancelled = { cancelFlag.get() }
                                                     )
-                                                    "Extracted ${dest.name} to Download"
+                                                    "Extracted ${dest.name}\nOutput: ${dest.absolutePath}"
                                                 } catch (e: Exception) {
                                                     "Extract failed: ${e.message}"
                                                 }

@@ -78,6 +78,7 @@ internal fun ScriptRunSheet(
     var running by remember { mutableStateOf(false) }
     var exitCode by remember { mutableStateOf<Int?>(null) }
     var stopped by remember { mutableStateOf(false) }
+    var logFile by remember { mutableStateOf<File?>(null) }
     val log = remember { mutableStateListOf<String>() }
     val processRef = remember {
         java.util.concurrent.atomic.AtomicReference<Process?>(null)
@@ -126,6 +127,28 @@ internal fun ScriptRunSheet(
         log.clear()
         Thread {
             var code = -1
+            // V1.5.46: log under FilesKitchen/Out/<script>/,
+            // never Download root, never overwriting.
+            val outLog = runCatching {
+                com.hizvoice.filemanger.heavy.KitchenOutputs
+                    .scriptLogFile(
+                        android.os.Environment
+                            .getExternalStorageDirectory(), file
+                    )
+            }.getOrNull()
+            android.os.Handler(
+                android.os.Looper.getMainLooper()
+            ).post { logFile = outLog }
+            val logWriter = outLog?.let {
+                runCatching {
+                    it.bufferedWriter().apply {
+                        write("# ${file.absolutePath}\n")
+                        write("# started " +
+                            java.util.Date() + "\n")
+                        flush()
+                    }
+                }.getOrNull()
+            }
             try {
                 val binDir = AdbManager.binDir(context)
                 val pb = ProcessBuilder(
@@ -141,6 +164,10 @@ internal fun ScriptRunSheet(
                 val proc = pb.start()
                 processRef.set(proc)
                 proc.inputStream.bufferedReader().forEachLine {
+                    runCatching {
+                        logWriter?.write(it + "\n")
+                        logWriter?.flush()
+                    }
                     android.os.Handler(
                         android.os.Looper.getMainLooper()
                     ).post { log.add(it) }
@@ -151,6 +178,13 @@ internal fun ScriptRunSheet(
                     android.os.Looper.getMainLooper()
                 ).post { log.add("runner error: ${e.message}") }
             } finally {
+                runCatching {
+                    logWriter?.write(
+                        "# exit code $code" +
+                            if (stopped) " (stopped)\n" else "\n"
+                    )
+                    logWriter?.close()
+                }
                 processRef.set(null)
                 android.os.Handler(
                     android.os.Looper.getMainLooper()
@@ -317,6 +351,15 @@ internal fun ScriptRunSheet(
                         )
                     }
                 }
+                logFile?.let { lf ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Log: ${lf.absolutePath}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant
+                    )
+                }
                 exitCode?.let { code ->
                     Spacer(Modifier.height(8.dp))
                     Text(
@@ -365,6 +408,19 @@ internal fun ScriptRunSheet(
                         enabled = preview != null,
                         onClick = { runScript() }
                     )
+                    if (logFile != null) {
+                        PillButton(
+                            label = "Open folder",
+                            onClick = {
+                                logFile?.parentFile?.let { dir ->
+                                    com.hizvoice.filemanger.heavy
+                                        .KitchenOutputs
+                                        .openFolder(dir)
+                                }
+                                onDismiss()
+                            }
+                        )
+                    }
                     PillButton(label = "View", onClick = onView)
                     PillButton(label = "Edit", onClick = onEdit)
                     PillButton(label = "Close", onClick = onDismiss)

@@ -375,6 +375,17 @@ fun FilesApp(
     }
     var leftTab by remember { mutableStateOf(Settings.leftTab(context)) }
     var showTools by remember { mutableStateOf(false) }
+    // V1.5.46: Kitchen/script "Open folder" lands in Browse
+    // at the output folder (FilesKitchen/Out/<image>).
+    LaunchedEffect(Unit) {
+        com.hizvoice.filemanger.heavy.KitchenOutputs
+            .openFolderHandler = { dir ->
+                openScriptFile = null
+                showTools = false
+                tab = Tab.BROWSE
+                browseJumpDir = dir
+            }
+    }
     var openConnection by remember { mutableStateOf<SavedConnection?>(null) }
     LaunchedEffect(openDownloadsRequest) {
         if (openDownloadsRequest == null) return@LaunchedEffect

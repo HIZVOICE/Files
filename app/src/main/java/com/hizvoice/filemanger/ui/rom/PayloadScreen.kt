@@ -50,7 +50,7 @@ import java.io.File
 /**
  * payload.bin screen (V1.0 listing, V1.0.4 extraction): header facts,
  * partition list, per-partition Extract + Extract all into
- * Download/FilesPayload/<name>/ with progress, cancel, and SHA-256
+ * FilesKitchen/Out/<name>/ (unique per run, V1.5.46) with progress, cancel, and SHA-256
  * verification against the manifest. Delta partitions (source ops)
  * are labelled and skipped honestly.
  *
@@ -112,11 +112,17 @@ fun PayloadScreen(file: File, onBack: () -> Unit) {
         } else {
             file.nameWithoutExtension
         }
-        val safe = base.replace(Regex("[^A-Za-z0-9._-]"), "_")
-        return File(
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-            "FilesPayload/$safe"
-        )
+        // V1.5.46: dedicated FilesKitchen/Out/<base>/,
+        // unique subfolder per run, never Download.
+        return com.hizvoice.filemanger.heavy.KitchenOutputs
+            .uniqueDir(
+                com.hizvoice.filemanger.heavy.KitchenOutputs
+                    .outDirFor(
+                        Environment
+                            .getExternalStorageDirectory(), base
+                    ),
+                "payload"
+            )
     }
 
     fun startExtraction(targets: List<PayloadPartition>) {
@@ -294,7 +300,7 @@ fun PayloadScreen(file: File, onBack: () -> Unit) {
                                     "Total partition size: " +
                                         FileEntry.formatSize(loaded.totalPartitionBytes)
                                 )
-                                Text("Extract to: ${outputDir().absolutePath}")
+                                Text("Extract to: FilesKitchen/Out/…/payload (unique folder)")
                             }
                         }
                         Spacer(modifier = Modifier.height(12.dp))
@@ -321,6 +327,26 @@ fun PayloadScreen(file: File, onBack: () -> Unit) {
                         if (summary.isNotEmpty()) {
                             Spacer(modifier = Modifier.height(12.dp))
                             Text(summary, style = MaterialTheme.typography.bodyMedium)
+                            val folderPath = summary.lineSequence()
+                                .firstOrNull {
+                                    it.startsWith("Folder: ")
+                                }?.removePrefix("Folder: ")?.trim()
+                            if (folderPath != null) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                com.hizvoice.filemanger.ui.components
+                                    .PillButton(
+                                        label = "Open folder",
+                                        filled = true,
+                                        onClick = {
+                                            com.hizvoice.filemanger
+                                                .heavy.KitchenOutputs
+                                                .openFolder(
+                                                    File(folderPath)
+                                                )
+                                            onBack()
+                                        }
+                                    )
+                            }
                         }
                         if (loaded.partitions.isEmpty()) {
                             Spacer(modifier = Modifier.height(12.dp))

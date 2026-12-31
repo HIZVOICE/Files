@@ -93,34 +93,36 @@ object KitchenActions {
     }
 
     /**
-     * Run [action] on [file]. Projects live in
-     * [kitchenRoot] (Download/FilesKitchen), outputs in
-     * [downloadDir]. Repack uses the existing project if
-     * present, otherwise unpacks first then repacks
-     * (round-trip), so the action always acts directly.
+     * Run [action] on [file]. V1.5.46: projects and outputs
+     * live under FilesKitchen/ in internal storage
+     * (Projects/, Out/<image>/), never Download root, and
+     * never silently overwrite. Repack uses the latest
+     * existing project if present, otherwise unpacks first
+     * then repacks (round-trip).
      */
     fun run(
         action: Action,
         file: File,
-        kitchenRoot: File,
-        downloadDir: File,
+        storage: File,
         isCancelled: () -> Boolean = { false },
         onProgress: (String, Long, Long) -> Unit = { _, _, _ -> }
     ): String {
-        kitchenRoot.mkdirs()
-        downloadDir.mkdirs()
-        val projectDir = File(
-            kitchenRoot, file.nameWithoutExtension + "-kitchen"
-        )
-        fun ensureProject(): File {
-            if (!File(projectDir, "kitchen.txt").isFile) {
-                Kitchen.unpack(file, projectDir, isCancelled, onProgress)
-            }
-            return projectDir
-        }
+        val base = file.nameWithoutExtension
+        fun out(name: String): File =
+            KitchenOutputs.outputFile(storage, base, name)
+        fun ensureProject(): File =
+            KitchenOutputs.latestProjectFor(storage, file)
+                ?: KitchenOutputs.newProjectDir(storage, file)
+                    .also {
+                        Kitchen.unpack(
+                            file, it, isCancelled, onProgress
+                        )
+                    }
         return when (action) {
             Action.UNPACK, Action.EXTRACT,
             Action.EXTRACT_PARTITIONS -> {
+                val projectDir =
+                    KitchenOutputs.newProjectDir(storage, file)
                 val summary = Kitchen.unpack(
                     file, projectDir, isCancelled, onProgress
                 )
@@ -130,11 +132,8 @@ object KitchenActions {
                 // Direct on the selected boot image: rebuild
                 // header, then avbtool add_hash_footer at the
                 // original partition size when it had a footer.
-                val tmp = File(downloadDir, file.nameWithoutExtension + "-unsigned.img")
-                val dest = File(
-                    downloadDir,
-                    file.nameWithoutExtension + "-signed.img"
-                )
+                val tmp = out(file.nameWithoutExtension + "-unsigned.img")
+val dest = out(file.nameWithoutExtension + "-signed.img")
                 val (before, _) = repackBoot(file, tmp, null, null)
                 val hadFooter = AvbTool.parseFooter(file) != null
                 val minSize = alignUp(
@@ -161,29 +160,21 @@ object KitchenActions {
             }
             Action.REPACK, Action.REPACK_CONTEXTS -> {
                 val project = ensureProject()
-                val dest = File(
-                    downloadDir,
-                    file.nameWithoutExtension + "-repacked.img"
-                )
+val dest = out(file.nameWithoutExtension + "-repacked.img")
                 val summary = Kitchen.repack(
                     project, dest, isCancelled, onProgress
                 )
                 "$summary\nOutput: ${dest.absolutePath}"
             }
             Action.DISABLE_VERIFICATION -> {
-                val dest = File(
-                    downloadDir,
-                    file.nameWithoutExtension + "-disabled.img"
-                )
+val dest = out(file.nameWithoutExtension + "-disabled.img")
                 val (before, after) = AvbTool.patchVbmetaFlags(file, dest)
                 "vbmeta verification disabled: flags $before -> $after " +
                     "(byte 0x7B = 0x03). Original kept unchanged.\n" +
                     "Output: ${dest.absolutePath}"
             }
             Action.SPARSE_TO_RAW -> {
-                val dest = File(
-                    downloadDir, file.nameWithoutExtension + "-raw.img"
-                )
+val dest = out(file.nameWithoutExtension + "-raw.img")
                 onProgress("Expanding sparse", 0, file.length())
                 sparseToRaw(file, dest)
                 "Sparse converted to raw ${dest.name} " +
@@ -191,9 +182,7 @@ object KitchenActions {
                     "Output: ${dest.absolutePath}"
             }
             Action.RAW_TO_SPARSE -> {
-                val dest = File(
-                    downloadDir, file.nameWithoutExtension + "-sparse.img"
-                )
+val dest = out(file.nameWithoutExtension + "-sparse.img")
                 onProgress("Sparsifying", 0, file.length())
                 rawToSparse(file, dest)
                 "Raw converted to sparse ${dest.name} " +

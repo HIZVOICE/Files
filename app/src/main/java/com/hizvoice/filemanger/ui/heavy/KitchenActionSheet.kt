@@ -122,13 +122,10 @@ internal fun KitchenActionSheet(
             }
             val mainActions = actions - convertActions.toSet()
             fun runAction(action: KitchenActions.Action) {
-                val download = File(
-                    Environment.getExternalStorageDirectory(),
-                    "Download"
-                ).apply { mkdirs() }
-                val kitchenRoot = File(
-                    download, "FilesKitchen"
-                ).apply { mkdirs() }
+                // V1.5.46: outputs under FilesKitchen/ in
+                // internal storage, never Download root.
+                val storage =
+                    Environment.getExternalStorageDirectory()
                 message = "${action.label} running in background…"
                 BackgroundTasks.start(
                     context,
@@ -136,7 +133,7 @@ internal fun KitchenActionSheet(
                     key = "kitchen-menu-${file.name}-" + action.name
                 ) { handle ->
                     val summary = KitchenActions.run(
-                        action, file, kitchenRoot, download,
+                        action, file, storage,
                         isCancelled = { handle.isCancelled() }
                     ) { detail, done, total ->
                         handle.progress(detail, done, total)
@@ -201,6 +198,31 @@ internal fun KitchenActionSheet(
             message?.let {
                 Spacer(Modifier.height(14.dp))
                 Text(it, style = MaterialTheme.typography.bodyMedium)
+                // Output/Project path -> Open folder action.
+                val outPath = it.lineSequence()
+                    .firstOrNull { line ->
+                        line.startsWith("Output: ") ||
+                            line.startsWith("Project: ")
+                    }?.substringAfter(": ")?.trim()
+                if (outPath != null) {
+                    Spacer(Modifier.height(10.dp))
+                    PillButton(
+                        label = "Open folder",
+                        filled = true,
+                        onClick = {
+                            val target = File(outPath)
+                            com.hizvoice.filemanger.heavy
+                                .KitchenOutputs.openFolder(
+                                    if (target.isDirectory) {
+                                        target
+                                    } else {
+                                        target.parentFile ?: target
+                                    }
+                                )
+                            onDismiss()
+                        }
+                    )
+                }
             }
             Spacer(Modifier.height(24.dp))
         }
