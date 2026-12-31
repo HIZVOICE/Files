@@ -282,9 +282,9 @@ fun KitchenScreen(onBack: () -> Unit) {
                 "Honest limits: payload.bin repack and vbmeta " +
                     "descriptor editing are not wired; ext4 repack " +
                     "via mke2fs does not apply SELinux contexts; " +
-                    "EROFS compressed-layout unpack needs " +
-                    "extract.erofs bundled; super repack needs " +
-                    "lpmake bundled; boot repack does not re-sign AVB. " +
+                    "EROFS unpack uses bundled extract.erofs; " +
+                    "super unpack/repack uses bundled " +
+                    "lpunpack/lpmake; boot repack does not re-sign AVB. " +
                     "A missing tool fails by name, never silently.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant

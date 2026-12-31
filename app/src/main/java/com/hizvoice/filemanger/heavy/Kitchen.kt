@@ -300,17 +300,37 @@ object Kitchen {
             }
             "super" -> {
                 val info = parseSuper(src)
-                info.partitions.forEach { part ->
-                    checkCancel()
-                    onProgress("Extracting ${part.name}", part.sizeBytes, src.length())
-                    extractSuperPartition(src, part, File(partsDir, part.name + ".img"))
+                // Bundled lpunpack (AOSP) is the primary super
+                // extractor; own parser is the fallback and
+                // still supplies group metadata for repack.
+                var viaLpunpack = false
+                if (KitchenNative.available("lpunpack")) {
+                    val r = KitchenNative.run(
+                        "lpunpack",
+                        listOf(src.absolutePath, partsDir.absolutePath),
+                        isCancelled = isCancelled
+                    ) { line -> onProgress(line.take(60), 0, src.length()) }
+                    viaLpunpack = r.exitCode == 0 &&
+                        (partsDir.listFiles()?.any {
+                            it.isFile && it.extension == "img" && it.length() > 0
+                        } == true)
+                    if (!viaLpunpack) {
+                        partsDir.listFiles()?.forEach { it.delete() }
+                    }
+                }
+                if (!viaLpunpack) {
+                    info.partitions.forEach { part ->
+                        checkCancel()
+                        onProgress("Extracting ${part.name}", part.sizeBytes, src.length())
+                        extractSuperPartition(src, part, File(partsDir, part.name + ".img"))
+                    }
                 }
                 writeManifest(destDir, kind, src, mapOf(
                     "partitions" to info.partitions.joinToString(",") { it.name },
                     "groups" to info.partitions.map { it.group }.distinct().joinToString(",")
                 ))
                 "Super unpacked: ${info.partitions.joinToString { it.name }}. " +
-                    "Repack needs lpmake (see tool list)."
+                    "Repack uses bundled lpmake."
             }
             "sparse" -> {
                 onProgress("Expanding sparse", 0, src.length())
@@ -381,7 +401,7 @@ object Kitchen {
         if (kind == "erofs" && KitchenNative.available("extract.erofs")) {
             val r = KitchenNative.run(
                 "extract.erofs",
-                listOf("-i", src.absolutePath, "-o", tree.absolutePath, "-f"),
+                listOf("-i", src.absolutePath, "-o", tree.absolutePath, "-x", "-f", "-s"),
                 isCancelled = isCancelled
             ) { line -> onProgress(line.take(60), 0, 0) }
             if (r.exitCode == 0) {

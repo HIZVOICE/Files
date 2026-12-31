@@ -43,7 +43,7 @@ jobs:
       - name: Build 7zz arm64 (real 7-Zip)
         run: bash scripts/build-7zz.sh
 
-      # V1.5.43 Kitchen native repack tools (erofs-utils,
+      # V1.5.44 Kitchen native tools (erofs-tools, lptools,
       # e2fsprogs, dtc, magiskboot) arm64 into jniLibs.
       - name: Build Kitchen tools arm64
         run: bash scripts/build-kitchen.sh
@@ -151,6 +151,26 @@ jobs:
           done
           echo "fixed cert verified on debug + release"
 
+
+      # V1.5.44 gate: the three fixed binaries (and every other
+      # Kitchen tool) must be inside the release APK as arm64
+      # native libs — V1.5.43 shipped three missing.
+      - name: Verify Kitchen tools inside release APK
+        run: |
+          set -euo pipefail
+          APK=app/build/outputs/apk/release/app-release.apk
+          unzip -l "$APK" | grep -E 'lib/arm64-v8a/lib.*\.so' || true
+          for lib in libmkfserofs.so libextracterofs.so libmke2fs.so \
+                     libe2fsck.so liblpmake.so liblpunpack.so \
+                     libmagiskboot.so libdtc.so; do
+            if unzip -l "$APK" | grep -q "lib/arm64-v8a/$lib"; then
+              echo "APK_GATE $lib present"
+            else
+              echo "::error::$lib missing from release APK" >&2
+              exit 1
+            fi
+          done
+
       - name: Upload release APK
         uses: actions/upload-artifact@v4
         with:
@@ -184,13 +204,12 @@ jobs:
           Files ${VERSION} — open-source Android file manager by Hizvoice.
 
           ## What's new in ${VERSION}
-          - Dev Kitchen: unpack, edit and repack ROM images on the phone - boot, vendor_boot, dtbo, super, sparse, ext4, EROFS, payload.bin and logo. Projects in Download/FilesKitchen with parts/tree folders, generated fs_config.txt + file_contexts.txt, background progress, arm64 native repack tools (mkfs.erofs, mke2fs, dtc, magiskboot) built in CI from upstream sources. Honest limits in-app: payload repack and vbmeta editing not wired yet, ext4 SELinux contexts not applied by mke2fs, super repack needs lpmake (not bundled), boot repack does not re-sign AVB.
-          - FTP / WiFi share tile removed from Dev (still inside Network).
+          - Dev Kitchen fix: extract.erofs, lpmake and lpunpack are now bundled (arm64, built in CI from upstream sources), so EROFS unpack and super unpack/repack run on the phone. CI now fails if any Kitchen native tool is missing or not arm64, instead of shipping it missing.
           ## Credits and licences
           - Video/audio playback uses LibVLC 3.6.5 by the VideoLAN team (videolan.org), licensed under the GNU Lesser General Public License v2.1 (LGPL-2.1). LibVLC source: code.videolan.org/videolan/vlc
           - Bundled adb (platform-tools 34, arm64) via termux-adb-fastboot, Apache License 2.0.
           - 7-Zip 7zz by Igor Pavlov (7-zip.org), source github.com/ip7z/7zip (pinned tag in scripts/build-7zz.sh), GNU LGPL v2.1 or later with unRAR restriction.
-          - Kitchen workflow inspired by MIO-KITCHEN by ColdWindScholar (github.com/ColdWindScholar/MIO-KITCHEN-SOURCE); Files Kitchen is its own implementation. Native tools: erofs-utils (GPL-2.0), e2fsprogs (GPL-2.0), dtc (GPL-2.0), MagiskBoot by topjohnwu (GPL-3.0), built/fetched in CI (scripts/build-kitchen.sh).
+          - Kitchen workflow inspired by MIO-KITCHEN by ColdWindScholar (github.com/ColdWindScholar/MIO-KITCHEN-SOURCE); Files Kitchen is its own implementation. Native tools: erofs-tools by sekaiacg (extract.erofs + mkfs.erofs, GPL-2.0, github.com/sekaiacg/erofs-tools), e2fsprogs (GPL-2.0), dtc (GPL-2.0), MagiskBoot by topjohnwu (GPL-3.0), lpmake/lpunpack from AOSP partition_tools (Apache-2.0, via github.com/itsNileshHere/android-lptools), built/fetched in CI (scripts/build-kitchen.sh).
           - Files itself is by Hizvoice.
 
           ## Install

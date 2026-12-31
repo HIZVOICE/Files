@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# V1.5.43 Kitchen native tools: build arm64 Android binaries
+# V1.5.44 Kitchen native tools: build arm64 Android binaries
 # from upstream sources into jniLibs as lib*.so (exec from
 # nativeLibraryDir, same trick as lib7zz.so / libadb.so).
 #
-# Tools (best-effort each; a failed tool is reported MISSING
-# and the app fails that repack honestly by name — the APK
-# build itself never silently pretends a tool exists):
-#   mkfs.erofs / extract.erofs  erofs-utils (GPL-2.0)
+# Tools (ALL required since V1.5.44: CI fails if any is
+# missing or not arm64 — V1.5.43 shipped extract.erofs,
+# lpmake and lpunpack missing behind a best-effort script):
+#   mkfs.erofs / extract.erofs  sekaiacg/erofs-tools (GPL-2.0)
 #   mke2fs / e2fsck             e2fsprogs   (GPL-2.0)
 #   dtc                         dtc         (GPL-2.0)
 #   magiskboot                  Magisk release APK lib (GPL-3.0)
-# lpmake/lpunpack: AOSP partition_tools has no standalone
-# upstream build; not bundled (super repack says so in-app).
+#   lpmake / lpunpack           AOSP partition_tools (Apache-2.0)
+#                               via itsNileshHere/android-lptools
 # sparse <-> raw is own Kotlin, no binary needed.
 set -uo pipefail
 
@@ -94,100 +94,87 @@ report magiskboot libmagiskboot.so
 report mke2fs libmke2fs.so
 report e2fsck libe2fsck.so
 
-# ------------------------------------------- erofs deps: lz4/zstd
+# --------------------------------- erofs-tools (sekaiacg)
+# Upstream erofs-utils has no extract.erofs; sekaiacg's
+# erofs-tools (GPL-2.0) adds it and builds Android arm64
+# with CMake + NDK. Pinned commit; submodules recursive.
 (
   set -e
-  git clone --depth 1 --branch v1.10.0 \
-    https://github.com/lz4/lz4.git "$WORK/lz4"
-  make -C "$WORK/lz4/lib" -j"$(nproc)" CC="$CC" AR="$AR" \
-    BUILD_SHARED=no liblz4.a
-  cp "$WORK/lz4/lib/liblz4.a" "$PREFIX/lib/"
-  cp "$WORK/lz4/lib/lz4.h" "$WORK/lz4/lib/lz4hc.h" \
-     "$WORK/lz4/lib/lz4frame.h" "$PREFIX/include/" || true
-  cat > "$PREFIX/lib/pkgconfig/liblz4.pc" <<EOF
-prefix=$PREFIX
-libdir=\${prefix}/lib
-includedir=\${prefix}/include
-Name: liblz4
-Description: lz4
-Version: 1.10.0
-Libs: -L\${libdir} -llz4
-Cflags: -I\${includedir}
-EOF
-) || echo "lz4 build failed (continuing)"
-
-(
-  set -e
-  git clone --depth 1 --branch v1.5.6 \
-    https://github.com/facebook/zstd.git "$WORK/zstd"
-  make -C "$WORK/zstd/lib" -j"$(nproc)" CC="$CC" AR="$AR" \
-    libzstd.a-mt 2>/dev/null || \
-  make -C "$WORK/zstd/lib" -j"$(nproc)" CC="$CC" AR="$AR" libzstd.a
-  cp "$WORK/zstd/lib/libzstd.a" "$PREFIX/lib/"
-  cp "$WORK/zstd/lib/zstd.h" "$WORK/zstd/lib/zstd_errors.h" "$PREFIX/include/"
-  cat > "$PREFIX/lib/pkgconfig/libzstd.pc" <<EOF
-prefix=$PREFIX
-libdir=\${prefix}/lib
-includedir=\${prefix}/include
-Name: libzstd
-Description: zstd
-Version: 1.5.6
-Libs: -L\${libdir} -lzstd
-Cflags: -I\${includedir}
-EOF
-) || echo "zstd build failed (continuing)"
-
-# uuid stub header/lib from e2fsprogs libuuid if built above
-if [ -f "$WORK/e2fsprogs/lib/uuid/libuuid.a" ]; then
-  cp "$WORK/e2fsprogs/lib/uuid/libuuid.a" "$PREFIX/lib/" || true
-  mkdir -p "$PREFIX/include/uuid"
-  cp "$WORK/e2fsprogs/lib/uuid/uuid.h" "$PREFIX/include/uuid/" || true
-  cp "$WORK/e2fsprogs/lib/uuid/uuid_types.h" "$PREFIX/include/uuid/" || true
-  cat > "$PREFIX/lib/pkgconfig/uuid.pc" <<EOF
-prefix=$PREFIX
-libdir=\${prefix}/lib
-includedir=\${prefix}/include
-Name: uuid
-Description: uuid
-Version: 1.47.2
-Libs: -L\${libdir} -luuid
-Cflags: -I\${includedir}
-EOF
-fi
-
-# ----------------------------------------------------- erofs-utils
-(
-  set -e
-  git clone --depth 1 --branch v1.8.6 \
-    https://git.kernel.org/pub/scm/linux/kernel/git/xiang/erofs-utils.git \
-    "$WORK/erofs-utils" || \
-  git clone --depth 1 \
-    https://git.kernel.org/pub/scm/linux/kernel/git/xiang/erofs-utils.git \
-    "$WORK/erofs-utils"
-  cd "$WORK/erofs-utils"
-  ./autogen.sh
-  export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
-  export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
-  export CFLAGS="-O2 -fPIC -D_GNU_SOURCE -I$PREFIX/include"
-  EROFS_CC=aarch64-linux-android28-clang
-  export LDFLAGS="-L$PREFIX/lib"
-  ./configure --host=aarch64-linux-android \
-    --disable-selinux --without-selinux \
-    --enable-lz4 --enable-lzma=no \
-    CC="$EROFS_CC" AR="$AR" RANLIB="$RANLIB" || \
-  ./configure --host=aarch64-linux-android --without-uuid \
-    CC="$EROFS_CC" AR="$AR" RANLIB="$RANLIB" || \
-  ./configure --host=aarch64-linux-android --disable-uuid \
-    CC="$EROFS_CC" AR="$AR" RANLIB="$RANLIB"
-  make -j"$(nproc)" || true
-  install_tool mkfs/mkfs.erofs libmkfserofs.so || \
-    install_tool "$(find . -name mkfs.erofs -type f | head -1)" libmkfserofs.so || true
-  install_tool fsck/extract.erofs libextracterofs.so || \
-    install_tool "$(find . -name extract.erofs -type f | head -1)" libextracterofs.so || true
-) || echo "erofs-utils build failed (continuing)"
+  git clone https://github.com/sekaiacg/erofs-tools.git "$WORK/erofs-tools"
+  cd "$WORK/erofs-tools"
+  git checkout -q 71c01ec71bbcfa79e052ca23fb0a603b9cf96c04
+  git submodule update --init --recursive --depth 1
+  cmake -S . -B out \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DANDROID_PLATFORM=android-30 \
+    -DANDROID_ABI=arm64-v8a \
+    -DANDROID_STL=none \
+    -DUSE_LIBCXX=ON \
+    -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+    -DANDROID_USE_LEGACY_TOOLCHAIN_FILE=OFF \
+    -DENABLE_FULL_LTO=OFF
+  cmake --build out -j"$(nproc)"
+  install_tool out/src/erofs-utils/mkfs.erofs libmkfserofs.so
+  install_tool out/src/extract/extract.erofs libextracterofs.so
+) || echo "erofs-tools build failed"
 report mkfs.erofs libmkfserofs.so
 report extract.erofs libextracterofs.so
+
+# --------------------------------- lpmake / lpunpack (AOSP)
+# itsNileshHere/android-lptools: AOSP partition_tools +
+# liblp/libbase/libsparse/fmt/boringssl extracted with a
+# standalone make.sh (Apache-2.0). Cross-compile it with
+# the NDK: point CC/CPP/AR/STRIP at aarch64 clang, drop
+# host -static, force the aarch64 boringssl asm branch,
+# and delete the repo's prebuilt host bin/* first so a
+# failed build can never install a wrong-arch binary.
+(
+  set -e
+  git clone https://github.com/itsNileshHere/android-lptools.git "$WORK/lptools"
+  cd "$WORK/lptools"
+  git checkout -q b7b5c09916ab88074692006db7dab34256da6e24
+  rm -f bin/lpmake bin/lpunpack bin/lpadd bin/lpflash bin/lpdump
+  sed -i \
+    -e 's|^CC=clang|CC=aarch64-linux-android30-clang|' \
+    -e 's|^CPP=clang++|CPP=aarch64-linux-android30-clang++|' \
+    -e 's|^AR=ar|AR=llvm-ar|' \
+    -e 's|^STRIP=strip|STRIP=llvm-strip|' \
+    -e 's|^CFLAGS=-static|CFLAGS="-O2 -static-libstdc++"|' \
+    -e 's|case "$HOSTTYPE" in|case aarch64 in|g' \
+    make.sh
+  grep -E '^(CC|CPP|AR|STRIP|CFLAGS)=' make.sh
+  bash make.sh
+  install_tool bin/lpmake liblpmake.so
+  install_tool bin/lpunpack liblpunpack.so
+) || echo "lptools build failed"
 report lpmake liblpmake.so
+report lpunpack liblpunpack.so
 
 ls -la "$DEST"
-echo "Kitchen native tools done (missing tools are honest in-app)"
+
+# ------------------------- V1.5.44 hard gate: all or fail
+fail=0
+for pair in \
+  "mkfs.erofs libmkfserofs.so" \
+  "extract.erofs libextracterofs.so" \
+  "mke2fs libmke2fs.so" \
+  "e2fsck libe2fsck.so" \
+  "lpmake liblpmake.so" \
+  "lpunpack liblpunpack.so" \
+  "magiskboot libmagiskboot.so" \
+  "dtc libdtc.so"; do
+  set -- $pair
+  if [ ! -f "$DEST/$2" ]; then
+    echo "::error::Kitchen tool $1 ($2) MISSING — refusing to ship" >&2
+    fail=1
+    continue
+  fi
+  if ! "$TOOLBIN/llvm-readelf" -h "$DEST/$2" | grep -q "AArch64"; then
+    echo "::error::Kitchen tool $1 ($2) is not arm64 ELF" >&2
+    fail=1
+    continue
+  fi
+  echo "KITCHEN_GATE $1 OK arm64 $(stat -c%s "$DEST/$2") bytes"
+done
+[ "$fail" -eq 0 ] || exit 1
+echo "Kitchen native tools done (all 8 bundled, arm64 verified)"

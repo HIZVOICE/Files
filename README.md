@@ -18,11 +18,11 @@ all from one app with its own word-and-pill interface.
 
 ## Download
 
-**Latest release: V1.5.43**
+**Latest release: V1.5.44**
 
-- Direct APK: https://github.com/HIZVOICE/Files/releases/download/v1.5.43/Files-V1.5.43.apk
+- Direct APK: https://github.com/HIZVOICE/Files/releases/download/v1.5.44/Files-V1.5.44.apk
 - All releases: https://github.com/HIZVOICE/Files/releases
-- SHA-256: `d3c5636a9cf1d458e55d76bbf6ab830574eb8cdaf8228a2ac95052b1c64bd8bf`
+- SHA-256: see the V1.5.44 release notes
 - Package: `com.hizvoice.filemanger`
 
 Download the APK, allow "install unknown apps" for your browser or file
@@ -139,12 +139,12 @@ root browser, permission/SELinux editing, remount and the root terminal.
   payload.bin and logo. Projects live in `Download/FilesKitchen` with
   `parts/` or `tree/` folders plus generated `fs_config.txt` and
   `file_contexts.txt`; repack uses arm64 native tools built in CI from
-  upstream sources (mkfs.erofs, mke2fs, dtc, magiskboot). Workflow
+  upstream sources (mkfs.erofs, extract.erofs, mke2fs, e2fsck, dtc,
+  magiskboot, lpmake, lpunpack). Workflow
   inspired by MIO-KITCHEN by ColdWindScholar; Files' Kitchen is its own
   implementation. Honest limits are shown in-app (payload repack and
   vbmeta editing not wired yet, ext4 SELinux contexts not applied by
-  mke2fs, super repack needs lpmake which is not bundled, boot repack
-  does not re-sign AVB)
+  mke2fs, boot repack does not re-sign AVB)
 - Kernel module viewer/creator, XAPK/APKS/APKM install with OBB copy
 
 ### Network
@@ -210,8 +210,9 @@ by others, credited here and in the app's About screen:
 - **junrar** — RAR extraction
 - **smbj / sshj** by hierynomus (Apache-2.0) — SMB and SFTP
 - **MIO-KITCHEN** by ColdWindScholar — Kitchen workflow reference
-- **erofs-utils** (GPL-2.0), **e2fsprogs** (GPL-2.0), **dtc**
-  (GPL-2.0), **MagiskBoot** by topjohnwu (GPL-3.0) — Kitchen native
+- **erofs-tools** by sekaiacg (GPL-2.0), **e2fsprogs** (GPL-2.0),
+  **dtc** (GPL-2.0), **MagiskBoot** by topjohnwu (GPL-3.0),
+  **lpmake/lpunpack** from AOSP partition_tools (Apache-2.0) — Kitchen native
   repack tools, built/fetched in CI (`scripts/build-kitchen.sh`)
 - Apache Commons Compress, XZ for Java, Coil, ZXing, AndroidX/Media3
   (Apache-2.0 and similar permissive licences)

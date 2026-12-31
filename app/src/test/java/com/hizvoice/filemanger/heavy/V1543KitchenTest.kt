@@ -9,7 +9,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 
-/** V1.5.43 gates: Dev Kitchen + FTP tile removal. */
+/** V1.5.43/V1.5.44 gates: Dev Kitchen + bundled tools. */
 class V1543KitchenTest {
     @get:Rule val tmp = TemporaryFolder()
 
@@ -42,9 +42,9 @@ class V1543KitchenTest {
     fun versionGates() {
         val gradle = listOf(File("app/build.gradle.kts"), File("build.gradle.kts"))
             .first { it.isFile }.readText()
-        assertTrue(gradle.contains("versionCode = 68"))
-        assertTrue(gradle.contains("versionName = \"1.5.43\""))
-        assertTrue(read("ui/settings/SettingsScreen.kt").contains("Files 1.5.43"))
+        assertTrue(gradle.contains("versionCode = 69"))
+        assertTrue(gradle.contains("versionName = \"1.5.44\""))
+        assertTrue(read("ui/settings/SettingsScreen.kt").contains("Files 1.5.44"))
         assertTrue(read("ui/settings/SettingsScreen.kt").contains("ColdWindScholar"))
     }
 
@@ -108,6 +108,26 @@ class V1543KitchenTest {
         } finally {
             KitchenNative.nativeDir = null
         }
+    }
+
+    @Test
+    fun v1544ThreeBinariesWiredEverySurface() {
+        // Tool map carries all three with their lib names.
+        assertEquals("libextracterofs.so", KitchenNative.TOOLS["extract.erofs"])
+        assertEquals("liblpmake.so", KitchenNative.TOOLS["lpmake"])
+        assertEquals("liblpunpack.so", KitchenNative.TOOLS["lpunpack"])
+        val kitchen = read("heavy/Kitchen.kt")
+        // extract.erofs actually extracts (-x), super unpack
+        // runs lpunpack, super repack runs lpmake.
+        assertTrue(kitchen.contains("\"-x\""))
+        assertTrue(kitchen.contains("KitchenNative.run(\n                        \"lpunpack\"") ||
+            kitchen.contains("\"lpunpack\""))
+        assertTrue(kitchen.contains("runChecked(\"lpmake\""))
+        // No surface still claims these three are not bundled.
+        val screen = read("ui/heavy/KitchenScreen.kt")
+        assertFalse(screen.contains("extract.erofs bundled; super"))
+        assertFalse(screen.contains("lpmake bundled; boot"))
+        assertTrue(screen.contains("lpunpack/lpmake"))
     }
 
     @Test

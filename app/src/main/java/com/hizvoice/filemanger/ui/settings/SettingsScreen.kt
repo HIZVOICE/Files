@@ -759,7 +759,7 @@ fun SettingsScreen(
             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
         ) {
             Column(modifier = Modifier.padding(12.dp)) {
-                Text("Files 1.5.43", style = MaterialTheme.typography.bodyLarge)
+                Text("Files 1.5.44", style = MaterialTheme.typography.bodyLarge)
                 Text(
                     "com.hizvoice.filemanger — open-source file manager by Hizvoice",
                     style = MaterialTheme.typography.bodySmall,
@@ -793,9 +793,12 @@ fun SettingsScreen(
                         "ColdWindScholar/MIO-KITCHEN-SOURCE); " +
                         "Files' Kitchen is its own implementation. " +
                         "Native repack tools built in CI from " +
-                        "upstream sources: erofs-utils (GPL-2.0), " +
+                        "upstream sources: erofs-tools by sekaiacg " +
+                    "(extract.erofs + mkfs.erofs, GPL-2.0), " +
                         "e2fsprogs (GPL-2.0), dtc (GPL-2.0), " +
-                        "MagiskBoot by topjohnwu (GPL-3.0).",
+                        "MagiskBoot by topjohnwu (GPL-3.0), " +
+                    "lpmake/lpunpack from AOSP partition_tools " +
+                    "(Apache-2.0, via itsNileshHere/android-lptools).",
                     style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
