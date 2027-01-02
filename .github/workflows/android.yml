@@ -2,7 +2,7 @@ name: Build Files APK
 
 on:
   push:
-    branches: [ main, tmp-v1548-sign ]
+    branches: [ main ]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -35,8 +35,8 @@ jobs:
           # repository (run 48657978166 failed on it).
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;26.3.11579264 cmake;3.22.1'
 
-      # V1.5.48 temp signing branch: custom stripped libvlc.so
-      # (source-built, encoders/streaming/cast/disc removed)
+      # V1.5.48: custom stripped libvlc.so (source-built,
+      # encoders/streaming/cast/disc removed, formats kept)
       # ships xz-compressed in ci-assets; expand into jniLibs
       # and verify exact bytes before building.
       - name: Expand custom stripped libvlc.so
@@ -217,9 +217,9 @@ jobs:
           Files ${VERSION} — open-source Android file manager by Hizvoice.
 
           ## What's new in ${VERSION}
-          - Kitchen safety fixes: projects are keyed by full source identity (canonical path+size+mtime) so a same-named image from another folder/ROM never silently reuses a stale project, re-unpack cleans parts/tree instead of merging (hand-edited fs_config/file_contexts kept aside with a warning), and mismatch is warned in the result. Boot/vendor_boot/dtbo AVB footer is placed at the confirmed/captured partition size or a warned explicit default — never silently the file size — with descriptor name from image type (boot/init_boot/vendor_boot/dtbo) and footer placement verified. Super geometry (device size, groups incl. A/B, metadata slots, partition attributes/sizes) is captured at unpack and preserved at repack; old projects without it get a plain invented/unverified warning, never a preserved claim. ext4/EROFS uid/gid/modes/symlinks (e.g. bin/sh) are saved, fs_config entries are generated at repack for files added after unpack, and every result labels contexts real vs generated/guessed. Outputs stay unique and are written temp-then-rename, so failed/cancelled jobs leave no partial final-name file. Boot Repack + AVB sign uses edited project parts when a matching project exists and states the source used. dtbo entry id/rev/custom are preserved; vendor_boot/dtbo AVB footers are re-signed or plainly warned. Sparse-to-raw verifies expanded size and CRC32 and fails on mismatch. Recent selection Dev pill now works (Kitchen/Run script/Compress), matching Browse.
+          - Smaller APK: 52.5 MB → 39.98 MB. LibVLC is now a custom stripped build (formats, decoders, demuxers, subtitles and hardware decode kept; encoders/transcode, RTSP streaming, Chromecast, UPnP, DVD/Blu-ray and Lua removed — Files plays local files and casts with its own DLNA). Unused BouncyCastle Picnic post-quantum tables removed. DEX is compressed in the APK and extracted by the installer. No feature changes.
           ## Credits and licences
-          - Video/audio playback uses LibVLC 3.6.5 by the VideoLAN team (videolan.org), licensed under the GNU Lesser General Public License v2.1 (LGPL-2.1). LibVLC source: code.videolan.org/videolan/vlc
+          - Video/audio playback uses a custom stripped LibVLC 3.6.5 build (unused encoder/streaming/disc modules removed, playback formats kept) by the VideoLAN team (videolan.org), licensed under the GNU Lesser General Public License v2.1 (LGPL-2.1). LibVLC source: code.videolan.org/videolan/vlc
           - Bundled adb (platform-tools 34, arm64) via termux-adb-fastboot, Apache License 2.0.
           - 7-Zip 7zz by Igor Pavlov (7-zip.org), source github.com/ip7z/7zip (pinned tag in scripts/build-7zz.sh), GNU LGPL v2.1 or later with unRAR restriction.
           - Kitchen workflow inspired by MIO-KITCHEN by ColdWindScholar (github.com/ColdWindScholar/MIO-KITCHEN-SOURCE); Files Kitchen is its own implementation. Native tools: erofs-tools by sekaiacg (extract.erofs + mkfs.erofs, GPL-2.0, github.com/sekaiacg/erofs-tools), e2fsprogs (GPL-2.0), dtc (GPL-2.0), MagiskBoot by topjohnwu (GPL-3.0), lpmake/lpunpack from AOSP partition_tools (Apache-2.0, via github.com/itsNileshHere/android-lptools), e2fsdroid and fastboot from AOSP (static arm64 builds by github.com/lzhiyong/android-sdk-tools, Apache-2.0, pinned + SHA-256 verified), built/fetched in CI (scripts/build-kitchen.sh). AVB signing is Files' own Kotlin avbtool subset using the public AOSP test key (external/avb, Apache-2.0).
