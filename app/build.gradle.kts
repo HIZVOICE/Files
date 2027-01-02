@@ -17,8 +17,8 @@ android {
         ndk {
             abiFilters += "arm64-v8a"
         }
-        versionCode = 72
-        versionName = "1.5.47"
+        versionCode = 73
+        versionName = "1.5.48"
     }
 
     // V1.3.0 fixed signing key (Hizvoice: uninstall before every
@@ -96,6 +96,20 @@ android {
         // storing libvlc.so uncompressed — 67.8MB -> ~35MB.
         jniLibs {
             useLegacyPackaging = true
+            // V1.5.48 custom LibVLC: stripped libvlc.so +
+            // libvlcjni.so from source in jniLibs; exclude
+            // stock AAR copies. Java classes stay from AAR,
+            // libc++_shared stays stock.
+            pickFirsts += setOf(
+                "lib/arm64-v8a/libvlc.so",
+                "lib/arm64-v8a/libvlcjni.so"
+            )
+        }
+        // V1.5.48 DEX compression: dex was stored raw
+        // (12.89 MB); legacy packaging deflates it in the
+        // APK (~5.5 MB), installer extracts at install.
+        dex {
+            useLegacyPackaging = true
         }
         resources {
             // BouncyCastle (smbj/sshj) ships signed multi-release
@@ -105,7 +119,11 @@ android {
                 "META-INF/*.SF",
                 "META-INF/*.DSA",
                 "META-INF/*.RSA",
-                "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
+                "META-INF/versions/9/OSGI-INF/MANIFEST.MF",
+                // V1.5.48: BouncyCastle Picnic post-quantum
+                // tables (1.16 MB) — nothing in Files uses
+                // Picnic; BC is SSH/SMB certs only.
+                "org/bouncycastle/pqc/**"
             )
         }
     }
@@ -199,3 +217,4 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-test-manifest")
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
 }
+

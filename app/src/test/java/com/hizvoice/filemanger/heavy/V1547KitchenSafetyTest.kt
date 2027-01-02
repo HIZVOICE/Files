@@ -31,11 +31,11 @@ class V1547KitchenSafetyTest {
             File("app/build.gradle.kts"),
             File("build.gradle.kts")
         ).first { it.isFile }.readText()
-        assertTrue(gradle.contains("versionCode = 72"))
-        assertTrue(gradle.contains("versionName = \"1.5.47\""))
+        assertTrue(gradle.contains("versionCode = 73"))
+        assertTrue(gradle.contains("versionName = \"1.5.48\""))
         assertTrue(
             read("ui/settings/SettingsScreen.kt")
-                .contains("Files 1.5.47")
+                .contains("Files 1.5.48")
         )
     }
 

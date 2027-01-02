@@ -72,10 +72,10 @@ class V1541Test {
         assertTrue(!vlc.contains("recoverOrStop"))
         assertTrue(
             File(base, "ui/settings/SettingsScreen.kt").readText()
-                .contains("Files 1.5.47")
+                .contains("Files 1.5.48")
         )
         val gradle = File("build.gradle.kts").readText()
-        assertTrue(gradle.contains("versionCode = 72"))
-        assertTrue(gradle.contains("versionName = \"1.5.47\""))
+        assertTrue(gradle.contains("versionCode = 73"))
+        assertTrue(gradle.contains("versionName = \"1.5.48\""))
     }
 }

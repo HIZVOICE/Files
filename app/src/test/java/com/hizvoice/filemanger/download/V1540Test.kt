@@ -66,9 +66,9 @@ class V1540Test {
 
     @Test fun version() {
         if (!base.isDirectory) return
-        assertTrue(read("ui/settings/SettingsScreen.kt").contains("Files 1.5.47"))
+        assertTrue(read("ui/settings/SettingsScreen.kt").contains("Files 1.5.48"))
         val gradle = File("build.gradle.kts").readText()
-        assertTrue(gradle.contains("versionCode = 72"))
-        assertTrue(gradle.contains("versionName = \"1.5.47\""))
+        assertTrue(gradle.contains("versionCode = 73"))
+        assertTrue(gradle.contains("versionName = \"1.5.48\""))
     }
 }
